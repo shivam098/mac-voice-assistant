@@ -129,6 +129,10 @@ public final class InteractionController {
 
     /// Where typing was before each of `segments`, for "scratch that" to put back.
     var placesBefore: [TypingPlace] = []
+
+    /// `needsLeadingSpace` and `endsSentence` were worked out for where the cursor is; false once something else moved
+    /// it (keys, push-to-talk, the brain), when "scratch that" back to there decides the space as Windows does.
+    var placeKnown = true
     var awakeSince = Date.distantPast
     var pendingUnrecognized: (phrase: String, at: Date)?
 
@@ -613,26 +617,28 @@ public final class InteractionController {
         atBoxStart = atBoxStart && DotNet.isNullOrWhiteSpace(text)
     }
 
-    /// What typing knows of the place it types at: whether a space must come first, whether a sentence ended there, and
-    /// `atLineStart` and `atBoxStart`.
+    /// What typing knows of the place it types at: whether a space must come first, whether a sentence ended there,
+    /// `atLineStart`, `atBoxStart`, and whether the first two were worked out for it (`placeKnown`).
     struct TypingPlace {
         var needsLeadingSpace: Bool
         var endsSentence: Bool
         var atLineStart: Bool
         var atBoxStart: Bool
+        var known: Bool
     }
 
     var typingPlace: TypingPlace {
         get {
             TypingPlace(
                 needsLeadingSpace: needsLeadingSpace, endsSentence: endsSentence, atLineStart: atLineStart,
-                atBoxStart: atBoxStart)
+                atBoxStart: atBoxStart, known: placeKnown)
         }
         set {
             needsLeadingSpace = newValue.needsLeadingSpace
             endsSentence = newValue.endsSentence
             atLineStart = newValue.atLineStart
             atBoxStart = newValue.atBoxStart
+            placeKnown = newValue.known
         }
     }
 
@@ -644,11 +650,12 @@ public final class InteractionController {
     }
 
     /// Earlier phrases can no longer be taken back by length, and the cursor is where `textBefore` says, or where it
-    /// isn't known (`noteCursor`).
+    /// isn't known (`noteCursor`, and not `placeKnown`).
     func forgetPhrases(textBefore: String? = nil) {
         segments.removeAll()
         placesBefore.removeAll()
         noteCursor(textBefore)
+        placeKnown = textBefore != nil
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -713,11 +720,14 @@ public final class InteractionController {
             let place = placesBefore.popLast()
             try desktop.backspace(last)
             typedTail = nil
-            if let place {
+            if let place, place.known {
                 typingPlace = place
             } else {
+                // Something else had moved the cursor before the phrase: the space as Windows decides it.
                 needsLeadingSpace = !segments.isEmpty || boxHadText
-                noteCursor(nil)
+                atLineStart = place?.atLineStart ?? true
+                atBoxStart = place?.atBoxStart ?? false
+                placeKnown = false
             }
             report(.success, "Removed the last phrase.", heard)
             return true
@@ -742,6 +752,7 @@ public final class InteractionController {
             needsLeadingSpace = false
             endsSentence = true
             atLineStart = true
+            placeKnown = true
             report(.success, lines == 1 ? "New line." : "New paragraph.", heard)
             return true
         case .stopTyping:
@@ -897,7 +908,7 @@ public final class InteractionController {
         needsLeadingSpace = !rest.isEmpty && !Self.endsWithWhiteSpace(rest)
         let trimmed = DotNet.trimEnd(rest, [" "])
         endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
-        noteCursor(rest)
+        forgetPhrases(textBefore: rest)
         report(.success, Self.describeEdit(edit), heard)
         return true
     }
@@ -1264,6 +1275,7 @@ public final class InteractionController {
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
         endsSentence = Self.endsWithAny(toType, ".!?\n:")
         noteTyped(toType)
+        placeKnown = true
         lastTranscript = formatted
         report(.success, "Typed.", heard)
         return true

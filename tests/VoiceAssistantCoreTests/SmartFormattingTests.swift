@@ -204,7 +204,8 @@ final class SmartFormattingTests: XCTestCase {
     }
 
     /// Keys pressed while typing leave the cursor somewhere typing can't tell, and "scratch that" afterwards doesn't
-    /// bring back the box's start: a greeting said next, below the text, isn't laid out as an email.
+    /// bring back the box's start: a greeting said next, below the text, isn't laid out as an email. The space before
+    /// it is decided as Windows does (none, with no phrases left and no text in the box when typing started).
     func testAfterPressedKeysScratchThatDoesntBringBackTheBoxsStart() async throws {
         let (desktop, controller) = try await startTyping(DictationTarget(multiLine: nil, textBefore: "", email: true))
         let greeting = "Hi Sam, the report is attached."
@@ -212,9 +213,7 @@ final class SmartFormattingTests: XCTestCase {
             try await controller.handleTranscript(phrase, 0.9)
         }
 
-        // Typed where the phrase it replaces was, as that was, and not laid out.
-        XCTAssertEqual("lines(Shift+Enter): More news later.", desktop.actions[2])
-        XCTAssertEqual("lines(Shift+Enter): \(greeting)", desktop.actions.last)
+        XCTAssertEqual("lines(Shift+Enter):\(greeting)", desktop.actions.last)
     }
 
     /// A search box the desktop can't read types a spoken line break as before, with the app's new-line keys.

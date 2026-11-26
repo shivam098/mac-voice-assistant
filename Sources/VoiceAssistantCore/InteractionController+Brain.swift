@@ -504,10 +504,8 @@ extension InteractionController {
             return .stop
         }
 
-        // "Scratch that" goes back to a box taken as empty, as below (`boxHadText`), with the cursor where it was.
         forgetPhrases()
-        let empty = TypingPlace(needsLeadingSpace: false, endsSentence: true, atLineStart: true, atBoxStart: false)
-        noteSegment(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"), at: empty)
+        noteSegment(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"), at: typingPlace)
 
         // Bound like "start typing" (without switching to typing), so "send", "scratch that" and "new line" act on it.
         target = window
@@ -520,6 +518,7 @@ extension InteractionController {
         targetMultiLine = nil
         targetEmail = false
         noteTyped(text)
+        placeKnown = true
         run.typedChars += length
         if !search {
             run.messageTypedIn.insert(window.handle)
