@@ -504,8 +504,10 @@ extension InteractionController {
             return .stop
         }
 
-        segments.removeAll()
-        segments.append(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"))
+        // "Scratch that" goes back to a box taken as empty, as below (`boxHadText`), with the cursor where it was.
+        forgetPhrases()
+        let empty = TypingPlace(needsLeadingSpace: false, endsSentence: true, atLineStart: true, atBoxStart: false)
+        noteSegment(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"), at: empty)
 
         // Bound like "start typing" (without switching to typing), so "send", "scratch that" and "new line" act on it.
         target = window
@@ -515,10 +517,9 @@ extension InteractionController {
         needsLeadingSpace = !Self.endsWithWhiteSpace(text)
         endsSentence = Self.endsWithAny(text, ".!?")
         searchField = search
-        targetMultiLine = search ? false : nil
+        targetMultiLine = nil
         targetEmail = false
-        noteCursor(text, unknown: false)
-        boxStart = (true, true)
+        noteTyped(text)
         run.typedChars += length
         if !search {
             run.messageTypedIn.insert(window.handle)
@@ -697,7 +698,7 @@ extension InteractionController {
         }
 
         try desktop.pressKeys(toPress)
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
         if Self.tabChangingChords(.windows).contains(chord) {
             unbind()

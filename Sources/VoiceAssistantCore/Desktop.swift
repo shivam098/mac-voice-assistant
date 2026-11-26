@@ -186,7 +186,8 @@ public protocol JarvisDesktop: AnyObject {
     func readTextBeforeCaret() -> CaretText?
 
     /// The focused box as dictation's smart formatting sees it (`DictationTarget`); nil when it can't be read. Default:
-    /// nil, so a desktop that doesn't read it types dictation as before.
+    /// nil. Without it, dictation is shaped as for a box that takes line breaks, with unknown text before the cursor:
+    /// only smart formatting, when it's on, changes what's typed.
     func dictationTarget() -> DictationTarget?
 
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.

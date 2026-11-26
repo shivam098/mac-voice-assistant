@@ -501,7 +501,7 @@ extension InteractionController {
     func unbind() {
         target = nil
         targetProfile = nil
-        segments.removeAll()
+        forgetPhrases()
         if mode == .dictation {
             awake()
         }

@@ -21,7 +21,7 @@ private final class BoxDesktop: JarvisDesktop {
     }
 
     func focusSearchBox(_ window: WindowInfo) async throws -> TextTargetResult {
-        TextTargetResult(success: false, message: "no search box")
+        TextTargetResult(success: true, message: "")
     }
 
     func checkFocusedField() -> AssistantFieldCheck { .safe }
@@ -187,6 +187,47 @@ final class SmartFormattingTests: XCTestCase {
             DictationTarget(multiLine: true, textBefore: "We met on Monday"), boxHasText: true)
         try await controller.handleTranscript("And talked about the launch.", 0.9)
         XCTAssertEqual(["lines(Shift+Enter): and talked about the launch."], desktop.actions)
+    }
+
+    /// "Scratch that" puts the cursor back where the phrase started: a list said again after a new paragraph starts no
+    /// extra line.
+    func testScratchThatPutsTheCursorBackWhereThePhraseStarted() async throws {
+        let (desktop, controller) = try await startTyping(DictationTarget(multiLine: true, textBefore: ""))
+        let list = "My shopping list: milk, eggs, bread and butter."
+        for phrase in ["Hello there.", "New paragraph.", list, "Scratch that.", list] {
+            try await controller.handleTranscript(phrase, 0.9)
+        }
+
+        let laidOut = "lines(Shift+Enter):My shopping list:\n- Milk.\n- Eggs.\n- Bread and butter."
+        XCTAssertEqual(laidOut, desktop.actions[2])
+        XCTAssertEqual(laidOut, desktop.actions.last)
+    }
+
+    /// Keys pressed while typing leave the cursor somewhere typing can't tell, and "scratch that" afterwards doesn't
+    /// bring back the box's start: a greeting said next, below the text, isn't laid out as an email.
+    func testAfterPressedKeysScratchThatDoesntBringBackTheBoxsStart() async throws {
+        let (desktop, controller) = try await startTyping(DictationTarget(multiLine: nil, textBefore: "", email: true))
+        let greeting = "Hi Sam, the report is attached."
+        for phrase in ["The build is green.", "Press enter.", "More news later.", "Scratch that.", greeting] {
+            try await controller.handleTranscript(phrase, 0.9)
+        }
+
+        // Typed where the phrase it replaces was, as that was, and not laid out.
+        XCTAssertEqual("lines(Shift+Enter): More news later.", desktop.actions[2])
+        XCTAssertEqual("lines(Shift+Enter): \(greeting)", desktop.actions.last)
+    }
+
+    /// A search box the desktop can't read types a spoken line break as before, with the app's new-line keys.
+    func testASearchBoxThatCantBeReadTypesLineBreaksAsBefore() async throws {
+        let (desktop, controller) = make(box: nil)
+        try await controller.handleTranscript("Go to the search box.", 0.9)
+        XCTAssertEqual(.dictation, controller.mode)
+        let phrase = "Cheap flights new line to Paris."
+        try await controller.handleTranscript(phrase, 0.9)
+
+        let formatted = DictationFormatter().format(phrase, searchField: true)
+        XCTAssertTrue(formatted.contains("\n"), formatted)
+        XCTAssertEqual(["lines(Shift+Enter):\(formatted)"], desktop.actions)
     }
 
     func testVoiceTypingWithSmartFormattingOffTypesTheFormattersText() async throws {

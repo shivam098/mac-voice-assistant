@@ -119,15 +119,16 @@ public final class InteractionController {
     var endsSentence = true
     var searchField = false
 
-    /// Voice typing's box, read when typing starts: whether it takes line breaks (nil when it doesn't say) and whether
-    /// it's an email. Where the cursor is, for smart formatting: at a line's start (a list there needs no line break
-    /// first) and at the box's start, only white space before it (where an email may begin). `boxStart` is both as
-    /// typing found them, for "scratch that" back to there.
+    /// Voice typing's box, read when typing starts: whether it takes line breaks (nil when it doesn't say, or couldn't
+    /// be read) and whether it's an email. Where the cursor is, for smart formatting: at a line's start (a list there
+    /// needs no line break first) and at the box's start, only white space before it (where an email may begin).
     var targetMultiLine: Bool?
     var targetEmail = false
     var atLineStart = true
     var atBoxStart = true
-    var boxStart = (line: true, blank: true)
+
+    /// Where typing was before each of `segments`, for "scratch that" to put back.
+    var placesBefore: [TypingPlace] = []
     var awakeSince = Date.distantPast
     var pendingUnrecognized: (phrase: String, at: Date)?
 
@@ -573,9 +574,10 @@ public final class InteractionController {
     }
 
     /// `layOutDictation` for one voice-typed phrase, with where the cursor is as typing keeps track of it
-    /// (`atBoxStart`, `atLineStart`): the box's text isn't read again between phrases.
+    /// (`atBoxStart`, `atLineStart`): the box's text isn't read again between phrases. Line breaks become spaces only
+    /// in a box read as taking none; one that couldn't be read types them, as before.
     func layOutTyped(_ formatted: String) -> String {
-        let singleLine = searchField || targetMultiLine == false
+        let singleLine = targetMultiLine == false
         var text = formatted
         if options.smartFormatting && !searchField {
             let corrected = SelfCorrection.apply(formatted)
@@ -589,11 +591,12 @@ public final class InteractionController {
         return singleLine ? Insertion.forField(text, FieldInfo(multiLine: false)) : text
     }
 
-    /// Where the cursor is, from the text before it; when that isn't known, `unknown` for both.
-    func noteCursor(_ textBefore: String?, unknown: Bool) {
+    /// Where the cursor is, from the text before it. Where that isn't known, as ThumbFree takes it: not at the box's
+    /// start (no email layout) and not in the middle of a line (no line break before a list).
+    func noteCursor(_ textBefore: String?) {
         guard let before = Insertion.normalizeLineEnds(textBefore) else {
-            atLineStart = unknown
-            atBoxStart = unknown
+            atLineStart = true
+            atBoxStart = false
             return
         }
 
@@ -608,6 +611,44 @@ public final class InteractionController {
         }
 
         atBoxStart = atBoxStart && DotNet.isNullOrWhiteSpace(text)
+    }
+
+    /// What typing knows of the place it types at: whether a space must come first, whether a sentence ended there, and
+    /// `atLineStart` and `atBoxStart`.
+    struct TypingPlace {
+        var needsLeadingSpace: Bool
+        var endsSentence: Bool
+        var atLineStart: Bool
+        var atBoxStart: Bool
+    }
+
+    var typingPlace: TypingPlace {
+        get {
+            TypingPlace(
+                needsLeadingSpace: needsLeadingSpace, endsSentence: endsSentence, atLineStart: atLineStart,
+                atBoxStart: atBoxStart)
+        }
+        set {
+            needsLeadingSpace = newValue.needsLeadingSpace
+            endsSentence = newValue.endsSentence
+            atLineStart = newValue.atLineStart
+            atBoxStart = newValue.atBoxStart
+        }
+    }
+
+    /// A phrase or line breaks `length` long were typed at `place`: "scratch that" takes them back, and typing back
+    /// there.
+    func noteSegment(_ length: Int, at place: TypingPlace) {
+        segments.append(length)
+        placesBefore.append(place)
+    }
+
+    /// Earlier phrases can no longer be taken back by length, and the cursor is where `textBefore` says, or where it
+    /// isn't known (`noteCursor`).
+    func forgetPhrases(textBefore: String? = nil) {
+        segments.removeAll()
+        placesBefore.removeAll()
+        noteCursor(textBefore)
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -669,24 +710,26 @@ public final class InteractionController {
                 return false
             }
 
+            let place = placesBefore.popLast()
             try desktop.backspace(last)
             typedTail = nil
-            needsLeadingSpace = !segments.isEmpty || boxHadText
-            atLineStart = segments.isEmpty && boxStart.line
-            atBoxStart = segments.isEmpty && boxStart.blank
+            if let place {
+                typingPlace = place
+            } else {
+                needsLeadingSpace = !segments.isEmpty || boxHadText
+                noteCursor(nil)
+            }
             report(.success, "Removed the last phrase.", heard)
             return true
         case .clearBox:
             guard ensureTargetFocused(heard, nil) else { return false }
             try desktop.pressKeys(keys.selectAll)
             try desktop.backspace(1)
-            segments.removeAll()
+            forgetPhrases(textBefore: "")
             typedTail = nil
             boxHadText = false
             needsLeadingSpace = false
             endsSentence = true
-            noteCursor("", unknown: true)
-            boxStart = (true, true)
             report(.success, "Cleared.", heard)
             return true
         case .newLine, .newParagraph:
@@ -695,7 +738,7 @@ public final class InteractionController {
 
             // A typing, so it's refused where typing is (the Mac's secure input), unlike "press enter".
             try desktop.typeText(String(repeating: "\n", count: lines), newLineKeys: newLineKeys)
-            segments.append(lines)
+            noteSegment(lines, at: typingPlace)
             needsLeadingSpace = false
             endsSentence = true
             atLineStart = true
@@ -854,15 +897,14 @@ public final class InteractionController {
         needsLeadingSpace = !rest.isEmpty && !Self.endsWithWhiteSpace(rest)
         let trimmed = DotNet.trimEnd(rest, [" "])
         endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
-        noteCursor(rest, unknown: false)
-        boxStart = (atLineStart, atBoxStart)
+        noteCursor(rest)
         report(.success, Self.describeEdit(edit), heard)
         return true
     }
 
     /// Lengths of earlier phrases no longer match the text, so "scratch that" can't undo by length any more.
     private func forgetTypedLengths() {
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
     }
 
@@ -1102,7 +1144,6 @@ public final class InteractionController {
         clearPending()
         target = window
         targetProfile = profile
-        segments.removeAll()
         typedTail = nil
         self.boxHadText = boxHadText
         needsLeadingSpace = boxHadText
@@ -1112,14 +1153,13 @@ public final class InteractionController {
         // first phrase continues a sentence the text before the cursor leaves open ("and then" stays lowercase).
         let box = desktop.dictationTarget()
         self.searchField = searchField || box?.search == true
-        targetMultiLine = self.searchField ? false : box?.multiLine
+        targetMultiLine = box == nil ? nil : self.searchField ? false : box?.multiLine
         targetEmail = !self.searchField && box?.email == true
         if let before = Insertion.normalizeLineEnds(box?.textBefore) {
             endsSentence = !Insertion.continuesSentence(before)
         }
 
-        noteCursor(box?.textBefore, unknown: !boxHadText)
-        boxStart = (atLineStart, atBoxStart)
+        forgetPhrases(textBefore: box?.textBefore)
         mode = .dictation
     }
 
@@ -1148,7 +1188,7 @@ public final class InteractionController {
         try desktop.pressKeys(chord)
 
         // Keys can move the cursor or change the text, so earlier phrases can no longer be undone by length.
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
         report(.success, "Pressed \(chord).", heard)
         return true
@@ -1189,13 +1229,11 @@ public final class InteractionController {
         }
 
         try desktop.pressKeys(submitKeys)
-        segments.removeAll()
+        forgetPhrases(textBefore: "")
         typedTail = nil
         boxHadText = false
         needsLeadingSpace = false
         endsSentence = true
-        noteCursor("", unknown: true)
-        boxStart = (true, true)
         if mode == .dictation && options.returnToCommandModeAfterSend {
             awake()
         }
@@ -1221,7 +1259,7 @@ public final class InteractionController {
 
         let formatted = layOutTyped(shaped)
         let toType = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " + formatted : formatted
-        segments.append(try typeWithNewLines(toType, newLineKeys))
+        noteSegment(try typeWithNewLines(toType, newLineKeys), at: typingPlace)
         typedTail = Self.tail(toType) ?? typedTail
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
         endsSentence = Self.endsWithAny(toType, ".!?\n:")
@@ -1273,7 +1311,7 @@ public final class InteractionController {
         _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
 
         // Push-to-talk text isn't part of the voice "scratch that" history.
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
         lastTranscript = text
         report(.success, "Typed.", heard)
