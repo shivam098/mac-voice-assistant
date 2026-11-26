@@ -5,9 +5,9 @@ import VoiceAssistantCore
 
 /// The status panel below the notch (windows-voice-assistant `OverlayWindow`): whether the assistant is
 /// waiting for "Hey Jarvis", listening for a command, typing or paused; a dictation's level meter, the words heard so
-/// far and "Transcribing…"; and messages, with what was heard and where the assistant acted. It's on screen all the
-/// time unless minimized, and then only while there's something to show. `Model` decides what it shows, with the same
-/// states, texts, colours and timings as Windows; `Panel` puts that on screen. ThumbFree's pill (ThumbFreeMac `Pill`)
+/// far and "Transcribing…"; and messages, with what was heard and where the assistant acted. The glass notch is
+/// visible only during an interaction; the plain panel can also stay on in standby. `Model` decides what it shows,
+/// with the same states, texts, colours and timings as Windows; `Panel` puts that on screen. ThumbFree's pill (ThumbFreeMac `Pill`)
 /// is the dictation-only version of the same Windows pill and shares its colours.
 public enum StatusPill {
     /// The activity while a dictation records: the level meter, the words heard so far and how to finish (Windows'
@@ -21,6 +21,13 @@ public enum StatusPill {
     public static let minimizedNote =
         "The status pill now appears only while you dictate or give a command. "
         + "Menu bar icon › Always show status pill brings it back."
+
+    static let expandedGlassTitle = "Show expanded notch details"
+    static let compactGlassNote =
+        "The notch still shows your live words and results. Menu bar icon › Show expanded notch details "
+        + "also shows what Jarvis heard and where it acted."
+
+    enum Surface { case hidden, wakeTarget, plain, glass }
 
     /// The pill's colours (OverlayWindow.xaml), with ThumbFree's names where the pills share one.
     public enum Colours {
@@ -127,7 +134,22 @@ public enum StatusPill {
         /// "Transcribing" with its moving dots is showing.
         public var isTranscribing: Bool { activity == StatusPill.transcribing }
 
-        var waitingForWake: Bool { started && mode == .standby && !dictating && activity == nil }
+        private var confirmedWake = false
+
+        mutating func woke() {
+            fadeStatus()
+            showMode(.command)
+            confirmedWake = true
+        }
+
+        func surface(glassEnabled: Bool, canWake: Bool) -> Surface {
+            guard glassEnabled else { return isShown ? .plain : .hidden }
+            if dictating || mode == .dictation { return .glass }
+            if mode == .command && (commandModeIsIdle ? activity != nil || heard != nil : confirmedWake) {
+                return .glass
+            }
+            return canWake && started && mode == .standby ? .wakeTarget : .hidden
+        }
 
         /// Minimizes the pill or brings it back (Windows' `Minimized`). True when that changed it.
         @discardableResult
@@ -160,6 +182,7 @@ public enum StatusPill {
             let wasTranscribing = self.activity == StatusPill.transcribing
             let wasDictationTranscribing = dictating && wasTranscribing
             self.mode = mode
+            if mode == .standby || mode == .paused { confirmedWake = false }
             self.activity = activity
             started = true
             let listening = activity == StatusPill.listening

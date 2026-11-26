@@ -90,6 +90,46 @@ final class StatusPillTests: XCTestCase {
         XCTAssertFalse(pill.isShown)
     }
 
+    func testGlassRequiresAnInteractionNotBackgroundSpeechOrAStatusMessage() {
+        var pill = StatusPill.Model(keyName: "Right Option")
+        func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
+        XCTAssertEqual(surface(), .hidden)
+        pill.showMode(.standby, activity: "Hearing you…")
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showMode(.standby, activity: StatusPill.transcribing)
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showStatus(AssistantStatus(mode: .standby, kind: .warning, message: "Say the wake word first."))
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.woke()
+        XCTAssertEqual(surface(), .glass)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .info, message: "Thinking…"))
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.dictation)
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.standby)
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showMode(.paused, activity: StatusPill.listening)
+        XCTAssertEqual(surface(), .glass, "a deliberate key recording works even with the wake word paused")
+        pill.showMode(.paused, activity: StatusPill.transcribing)
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.paused)
+        XCTAssertEqual(surface(), .hidden)
+
+        var alwaysListening = StatusPill.Model(commandModeIsIdle: true)
+        alwaysListening.showMode(.command)
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden)
+        alwaysListening.showMode(.command, activity: "Hearing you…")
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .glass)
+        alwaysListening.showMode(.command)
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden)
+        alwaysListening.woke()
+        alwaysListening.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened Notes.", heard: "open Notes"))
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .glass)
+        alwaysListening.fadeStatus()
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden,
+                       "an optional wake phrase must not pin the glass in always-listening mode")
+    }
+
     func testADictationShowsTheLevelMeterAndHowToFinish() throws {
         var pill = StatusPill.Model()
         pill.showMode(.standby, activity: StatusPill.listening)

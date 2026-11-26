@@ -24,7 +24,7 @@ public struct MenuState: Equatable, Sendable {
     /// Dictation is in Hindi + English, with the fast model or, when `accurate`, the larger one.
     public var hinglish: Bool
     public var accurate: Bool
-    /// The pill is always on screen: it isn't minimized.
+    /// Full details for the active glass; always shown for the plain panel.
     public var pillAlwaysShown: Bool
     /// "Start when I log in" is on.
     public var startsAtLogin: Bool
@@ -32,16 +32,19 @@ public struct MenuState: Equatable, Sendable {
     /// host's `untypedTextChanged` last said: "Copy text that wasn't typed" shows only then. The menu never holds the
     /// text itself.
     public var hasUntypedText: Bool
+    /// The menu offers compact/expanded details, never a permanent idle bubble.
+    public var glassEnabled: Bool
 
     public init(
         hinglish: Bool = false, accurate: Bool = false, pillAlwaysShown: Bool = true, startsAtLogin: Bool = false,
-        hasUntypedText: Bool = false
+        hasUntypedText: Bool = false, glassEnabled: Bool = false
     ) {
         self.hinglish = hinglish
         self.accurate = accurate
         self.pillAlwaysShown = pillAlwaysShown
         self.startsAtLogin = startsAtLogin
         self.hasUntypedText = hasUntypedText
+        self.glassEnabled = glassEnabled
     }
 }
 
@@ -256,6 +259,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     /// Brings the menu up to date before it opens (Windows' `menu.Opening`): the ticks, and the text that wasn't typed.
     public func prepare() {
         let state = actions.state()
+        showPill.title = state.glassEnabled ? StatusPill.expandedGlassTitle : "Always show status pill"
         showPill.state = state.pillAlwaysShown ? .on : .off
         startAtLogin.state = state.startsAtLogin ? .on : .off
         english.state = state.hinglish ? .off : .on

@@ -78,11 +78,12 @@ page is the board. The settings are in `~/Library/Application Support/VoiceAssis
 also opens the app on the runner and checks that it starts into its UI (`scripts/launch-check.sh`), keeping its log
 and a screenshot as the run's artifact (`launch-check`).
 
-In this development build (not v0.1.0), the status panel hangs from the camera notch. In standby, click **Jarvis**
-or say “Hey Jarvis”. Small colored bubbles float around the sides and base of the camera; they brighten and move
-faster on a confirmed wake. The language badge sits beside the name, and live words and results expand downward.
-Minimize it to leave a clickable orb in standby. A ring marks a control Jarvis clicks. On a display without a notch
-the bubbles sit below the menu bar. Reduce Motion keeps them still; Settings › General can turn the effects off.
+In this development build (not v0.1.0), **nothing is drawn at the notch in standby**. Say “Hey Jarvis”, click just
+below the middle of the camera, or start dictating with your configured key. One translucent glass bubble opens
+under the camera, with a thin rainbow reflection. Your words and results expand downward without taking focus.
+The bubble disappears when the interaction ends; ambient speech doesn't bring it back. Without a notch it opens
+below the middle of the menu bar. Reduce Motion keeps the reflection still. Menu › **Show expanded notch details**
+adds what Jarvis heard and where it acted. Settings › General can turn off the glass, click-to-wake and click ripples.
 
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab

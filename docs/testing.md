@@ -67,11 +67,11 @@ down.
 
 ### First run and permissions
 
-- [ ] **Open it the first time** (step 4 above). The window opens at Home with "Permissions needed", the status pill
-  appears below the notch (below the menu bar on displays without one; by the Dock in v0.1.0), and its icon in the
-  menu bar (there's no Dock icon).
-- [ ] **Watch the first run's download.** The pill shows its progress; then macOS asks for the microphone. Allow it: the
-  pill says it's waiting for "Hey Jarvis", and macOS's orange microphone dot is on. Afterwards
+- [ ] **Open it the first time** (step 4 above). The window opens at Home with "Permissions needed" and an icon
+  appears in the menu bar (there's no Dock icon). In v0.1.0 the status pill is by the Dock; in the glass preview
+  the notch stays clear until an interaction.
+- [ ] **Watch the first run's download.** In v0.1.0 the pill shows progress; then macOS asks for the microphone. Allow it:
+  the menu reports it's waiting for "Hey Jarvis", and macOS's orange microphone dot is on. Afterwards
   `ls ~/Library/Application\ Support/VoiceAssistant/models` lists `ggml-small.en-q8_0.bin` and
   `ggml-silero-v6.2.0.bin`. How long did it take? With ThumbFree for Mac's models already on the Mac, the ones it has
   aren't downloaded again.
@@ -88,15 +88,16 @@ down.
 
 - [ ] **Click the menu bar icon.** Its menu opens: Open Voice Assistant, Idea board, the status, Pause listening (or
   Start listening), Paste last dictation, Dictation language (English, Hindi + English — fast, and — accurate), What
-  you can say, Settings…, Always show status pill, Start when I log in and Quit Voice Assistant; Copy text that wasn't
+  you can say, Settings…, Always show status pill (Show expanded notch details in the glass preview), Start when I
+  log in and Quit Voice Assistant; Copy text that wasn't
   typed shows only while there's some. The icon reads well on light and dark menu bars, and its dot follows the mode.
 - [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, Settings and What you
   can say.
-- [ ] **Use it for a while.** The pill shows each state: waiting for "Hey Jarvis", listening for a command, typing,
-  dictating (a level meter and your words), transcribing, paused. Messages go after a few seconds.
-- [ ] **Click the pill's minimize button.** The status text hides until it's needed for dictation, commands or
-  messages. In this build, a small clickable orb stays in standby when wake feedback is on. Menu › Always show
-  status pill restores the full panel.
+- [ ] **Use it for a while.** The menu follows standby and pause. The active bubble shows listening for a command,
+  typing, dictating (a level meter and your words) and transcribing. Messages go after a few seconds.
+- [ ] **Click the active bubble's minimize button.** Live words and results stay readable; the extra lines showing
+  what Jarvis heard and where it acted go away. Menu › Show expanded notch details restores them. Neither setting
+  leaves anything visible in standby. With effects off, the plain panel still has its original minimize behavior.
 - [ ] **Try a full-screen app, and a second display if you have one.** The panel stays with the notched display when
   connected, or below the main screen's menu bar otherwise. It shows over full-screen apps and never takes the
   keyboard from the app you're typing in.
@@ -107,16 +108,17 @@ down.
 
 - [ ] **Say "Hey Jarvis".** A short tone, and the pill shows it's listening for a command. Commands then work for 30
   seconds without saying it again. Talk without "Hey Jarvis" does nothing.
-- [ ] **Watch the notch, then wake Jarvis by hand.** Bubbles float around the sides and base in standby. On a confirmed
-  wake they brighten and move faster; the panel reads “Listening for a command”. Once back in standby, click
-  **Jarvis** (the orb when minimized), then speak without "Hey Jarvis". Focus stays in your app. With no cutout the
-  bubbles float below the menu bar. Reduce Motion holds them still, with a brighter color on wake.
-  Check that the transcript grows down from the same top edge, with no second pill above the Dock. Pausing disables
-  the wake control; Right Option/Fn dictation does not trigger a wake glow.
+- [ ] **Watch the notch, then wake Jarvis by hand.** In standby, the notch looks just like the bare camera; there
+  is no orb or outline, even during background speech. Say “Hey Jarvis”: one glass lens opens with a narrow rainbow
+  reflection. Once back in standby, click just below the centre of the notch and speak without "Hey Jarvis".
+  Focus stays in your app. On a notchless display try the middle just below the menu bar. Reduce Motion keeps the
+  reflection still. Tap the dictation key: the same lens shows the meter and live words, not a command wake. Cancel
+  with Esc; if no command is active the lens disappears. No second pill appears by the Dock. Pausing disables the
+  wake target.
 - [ ] **Ask Jarvis to click a named button.** A ring appears at the centre of the control after a successful click.
   A proposed click awaiting "yes" has an outline, not a ring. With Reduce Motion on the ring appears without
-  movement. To keep only the status panel and outlines, turn off **Show notch bubbles, click to wake, and click
-  ripples** in Settings and restart.
+  movement. To keep only the plain status panel and outlines, turn off **Show glass notch while active, click to wake,
+  and click ripples** in Settings and restart.
 - [ ] **"Hey Jarvis, open Notes".** Notes opens, or comes to the front, with a new note. **"Switch to Safari"** brings
   Safari to the front.
 - [ ] **In Notes: "start typing", say a sentence or two, then "send", then "stop typing".** The words are typed into

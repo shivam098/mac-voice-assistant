@@ -49,12 +49,13 @@ final class AppUITests: XCTestCase {
         let copied = await rig.until { rig.window.statuses.contains("There's no untyped text.") }
         XCTAssertTrue(copied)
 
-        // The pill only while it has something to show: its flag, and once a word on what that does.
+        // The notch only shows during an interaction; its saved setting controls the amount of detail.
+        XCTAssertEqual(menu.showPill.title, StatusPill.expandedGlassTitle)
         XCTAssertEqual(menu.showPill.state, .on)
         menu.click(menu.showPill)
         XCTAssertTrue(rig.ui.pill.minimized)
         XCTAssertTrue(StateFlags.isSet(rig.paths.overlayMinimizedFlag))
-        XCTAssertEqual(rig.menuBar.balloons, [MenuBarRecorder.Shown(StatusPill.minimizedNote, warning: false)])
+        XCTAssertEqual(rig.menuBar.balloons, [MenuBarRecorder.Shown(StatusPill.compactGlassNote, warning: false)])
         menu.prepare()
         XCTAssertEqual(menu.showPill.state, .off)
         menu.click(menu.showPill)
@@ -143,75 +144,71 @@ final class AppUITests: XCTestCase {
             XCTAssertEqual(panel.maxY, 1088, "flush with the bottom of the physical cutout at every height")
             XCTAssertEqual(panel.midX, -820, "centre on the reported camera gap, not half the screen")
         }
-        XCTAssertLessThan(cutout.glow.minX, -910)
-        XCTAssertGreaterThan(cutout.glow.maxX, -730)
-        XCTAssertEqual(cutout.glow.maxY, frame.maxY)
         let flat = WakeNotchLayout(screen: frame, visibleTop: 1096, topInset: 0, left: nil, right: nil)
         XCTAssertFalse(flat.wrapsCutout)
         let fallback = flat.statusFrame(CGSize(width: 2000, height: 33))
         XCTAssertEqual(fallback.midX, frame.midX)
         XCTAssertEqual(fallback.maxY, 1096)
         XCTAssertTrue(frame.contains(fallback))
-        XCTAssertEqual(flat.glow.maxY, 1096)
     }
 
     @MainActor
-    func testNotchButtonWakesWithoutFocusAndGlowLetsClicksThrough() async throws {
+    func testInvisibleNotchTargetWakesOneGlassPanelWithoutTakingFocus() async throws {
         let rig = try AppUIRig()
         rig.makeUI()
-        let notch = try XCTUnwrap(rig.ui.notch)
-        let ready = await rig.startListening()
-        XCTAssertTrue(ready)
         let pill = rig.ui.pill
         let panel = pill.panel
+        XCTAssertFalse(panel.isVisible, "no startup bubble")
+        let ready = await rig.startListening()
+        XCTAssertTrue(ready)
         let layout = try XCTUnwrap(WakeNotchLayout.current())
-        XCTAssertTrue(notch.panel.isVisible)
-        XCTAssertEqual(notch.phase, .standby, "standby has bubbles, not the brighter accepted-wake state")
-        XCTAssertTrue(notch.panel.ignoresMouseEvents, "only the status panel takes a wake click")
         XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
         XCTAssertEqual(panel.frame.midX, layout.anchor.x, accuracy: 1)
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertFalse(panel.canBecomeMain)
-        let fullHeight = panel.frame.height
-        let fullControl = await rig.until { Self.wakeButton(in: panel.contentView) != nil }
-        XCTAssertTrue(fullControl)
-        let header = try XCTUnwrap(Self.wakeButton(in: panel.contentView))
-        let hit = panel.convertToScreen(header.convert(header.bounds, to: nil))
-        XCTAssertTrue(hit.contains(CGPoint(x: layout.anchor.x, y: hit.midY)), "click just below the camera to wake")
-        XCTAssertGreaterThanOrEqual(panel.frame.maxX - hit.maxX, 20, "Minimize has its own hit target")
-        pill.minimizeClicked()
-        XCTAssertLessThan(panel.frame.height, fullHeight)
-        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
-        let compactControl = await rig.until { Self.wakeButton(in: panel.contentView) != nil }
-        XCTAssertTrue(compactControl)
+        let idleFrame = panel.frame
+        for compact in [false, true] {
+            pill.minimized = compact
+            XCTAssertFalse(pill.isOnScreen, "neither detail setting should paint anything in standby")
+            XCTAssertEqual(panel.frame, idleFrame)
+            let view = try XCTUnwrap(panel.contentView)
+            view.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            XCTAssertTrue(Renderer.isBlank(image), "no idle dot, rim, or pill")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(image.colorAt(x: 0, y: 0)).alphaComponent, 1.0 / 255)
+        }
         let button = try XCTUnwrap(Self.wakeButton(in: panel.contentView))
+        let hit = panel.convertToScreen(button.convert(button.bounds, to: nil))
+        let point = CGPoint(x: layout.anchor.x, y: idleFrame.minY + 1)
+        XCTAssertTrue(hit.contains(point))
+        let hittable = await rig.until { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == panel.windowNumber }
+        XCTAssertTrue(hittable, "the native wake control must be reachable by the WindowServer, not just VoiceOver")
         XCTAssertEqual(button.accessibilityLabel(), "Wake Jarvis")
+        XCTAssertNil(button.toolTip, "hovering should not reveal a standby tooltip")
         XCTAssertTrue(button.acceptsFirstMouse(for: nil))
         XCTAssertTrue(button.accessibilityPerformPress())
-        let awake = await rig.until { notch.phase == .listening && rig.host.mode == .command && pill.model.isShown }
+        let awake = await rig.until { rig.host.mode == .command && pill.surface == .glass && pill.isOnScreen }
         XCTAssertTrue(awake)
-        XCTAssertTrue(notch.panel.ignoresMouseEvents)
-        if let screen = NSScreen.screens.first(where: { WakeNotchLayout($0).wrapsCutout }) ?? NSScreen.main {
-            let expected = WakeNotchLayout(screen).glow
-            XCTAssertEqual(notch.panel.frame.midX, expected.midX, accuracy: 1 / screen.backingScaleFactor)
-            XCTAssertEqual(notch.panel.frame.maxY, expected.maxY)
-            XCTAssertEqual(notch.panel.frame.size, expected.size)
-        }
-        let drewLight = await rig.until {
-            guard let view = notch.panel.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        let drewGlass = await rig.until {
+            guard let view = panel.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
             else { return false }
             view.cacheDisplay(in: view.bounds, to: image)
             return !Renderer.isBlank(image)
         }
-        XCTAssertTrue(drewLight, "the panel draws visible pixels, not just a correctly placed transparent window")
-        notch.update(.standby, dictating: true)
-        XCTAssertFalse(notch.panel.isVisible, "push-to-talk must not look like a voice wake")
-        pill.showMode(.command, activity: StatusPill.listening)
+        XCTAssertTrue(drewGlass)
+        pill.showStatus(AssistantStatus(mode: .standby, kind: .info, message: HostRig.listening))
+        XCTAssertEqual(panel.frame, idleFrame, "return to standby even while the status message is fresh")
+        XCTAssertFalse(pill.isOnScreen)
+        pill.showMode(.standby, activity: StatusPill.listening)
         pill.showPreview("Preview words from the test microphone.")
-        XCTAssertGreaterThan(panel.frame.height, 16)
+        XCTAssertEqual(pill.surface, .glass)
+        XCTAssertGreaterThan(panel.frame.height, idleFrame.height)
         XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1, "the transcript grows down, never by the Dock")
+        pill.showMode(.standby)
+        XCTAssertFalse(pill.isOnScreen)
         rig.menuBar.menu.click(rig.menuBar.menu.toggle)
-        let paused = await rig.until { rig.host.mode == .paused && !notch.panel.isVisible }
+        let paused = await rig.until { rig.host.mode == .paused && !panel.isVisible }
         XCTAssertTrue(paused)
         await rig.close()
     }
@@ -230,7 +227,7 @@ final class AppUITests: XCTestCase {
         var settings = AppSettings()
         settings.wakeAndClickEffects = false
         rig.makeUI(settings: settings)
-        XCTAssertNil(rig.ui.notch)
+        XCTAssertEqual(rig.ui.pill.surface, .plain)
         let rect = ScreenRect(x: 10, y: 20, width: 30, height: 40)
         rig.host.raise(rig.host.highlight, rect)
         rig.host.raise(rig.host.clicked, rect)
@@ -324,6 +321,7 @@ final class AppUITests: XCTestCase {
     func testClosingTakesTheUIAwayAndStopsListening() async throws {
         let rig = try AppUIRig()
         rig.makeUI()
+        rig.ui.pill.showMode(.dictation)
         XCTAssertTrue(rig.ui.pill.isOnScreen)
         rig.ui.close()
         XCTAssertEqual(rig.window.finishedEditing, 1, "a note being edited is saved first")

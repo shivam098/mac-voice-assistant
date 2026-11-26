@@ -74,32 +74,40 @@ final class UIRenderTests: XCTestCase {
     }
 
     @MainActor
-    func testNotchBubblesOnTheCameraAndMenuBar() {
-        for (name, cutout, awake) in [
-            ("bubbles-standby", true, false), ("bubbles-listening", true, true),
-            ("bubbles-no-cutout", false, false),
+    func testGlassIsAbsentInStandbyAndAttachedWhileActive() {
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        for (name, cutout, awake, recording) in [
+            ("glass-standby", true, false, false), ("glass-listening", true, true, false),
+            ("glass-dictation", true, false, true), ("glass-no-cutout", false, true, false),
         ] {
             var model = StatusPill.Model(keyName: "Right Option", minimized: true)
-            model.showMode(awake ? .command : .standby)
-            model.setDictationLanguage(hinglish: true, accurate: true)
+            model.showMode(.standby)
+            if awake { model.woke() }
+            if recording {
+                model.showMode(.standby, activity: StatusPill.listening)
+                model.showInputLevel(0.7) { 0.5 }
+                model.showPreview("A few words from the microphone.")
+            }
             let layout = WakeNotchLayout(screen: CGRect(x: 0, y: 0, width: 400, height: 200), visibleTop: 168,
                                          topInset: cutout ? 32 : 0,
                                          left: CGRect(x: 0, y: 168, width: 107.5, height: 32),
                                          right: CGRect(x: 292.5, y: 168, width: 107.5, height: 32))
-            let wake: (@MainActor () -> Void)?
-            if awake { wake = nil } else { wake = {} }
-            let status = StatusPill.Content(model: model, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
-                                            languageHelp: "", wake: wake, minimize: {})
-            let sample = ZStack(alignment: .top) {
-                VStack(spacing: 0) {
-                    if cutout { Rectangle().fill(.black).frame(width: layout.neckWidth, height: 32) }
-                    status
+            let sample = VStack(spacing: 0) {
+                if cutout {
+                    RoundedRectangle(cornerRadius: 8).fill(.black).frame(width: layout.neckWidth, height: 40)
+                        .frame(height: 32, alignment: .bottom).clipped()
+                } else {
+                    Rectangle().fill(.white.opacity(0.20)).frame(height: 22)
                 }
-                NotchBubbles(wrapsCutout: cutout, listening: awake)
-                    .frame(width: layout.glow.width, height: layout.glow.height)
+                StatusPill.Content(model: model, surface: model.surface(glassEnabled: true, canWake: true),
+                                   neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                                   languageHelp: "", wake: {}, minimize: {})
             }
-            .frame(width: 400, height: 115, alignment: .top)
-            .background(LinearGradient(colors: [Color(white: 0.21), Color(white: 0.44)],
+            .frame(width: 400, height: 150, alignment: .top)
+            .background(LinearGradient(colors: [Color(red: 0.18, green: 0.28, blue: 0.48),
+                                                Color(red: 0.69, green: 0.53, blue: 0.57)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))
             Renderer.render(sample, name)
         }
@@ -164,7 +172,8 @@ final class UIRenderTests: XCTestCase {
     private static func pillScene(_ model: StatusPill.Model) -> some View {
         VStack(spacing: 0) {
             Rectangle().fill(.black).frame(width: 185, height: 30)
-            StatusPill.Content(model: model, neckWidth: 185, widthLimit: 560, languageHelp: "", wake: nil, minimize: {})
+            StatusPill.Content(model: model, surface: .plain, neckWidth: 185, widthLimit: 560,
+                               languageHelp: "", wake: nil, minimize: {})
         }
         .frame(width: 600, height: 160, alignment: .top)
         .background(LinearGradient(colors: [Color(white: 0.82), Color(white: 0.52)],

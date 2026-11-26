@@ -116,7 +116,6 @@ final class AppUI {
     }
 
     let pill: StatusPill.Panel
-    let notch: WakeNotch?
     private(set) var menuBar: MenuBarItem!
     private(set) var window: AppWindow!
     private(set) var reminders: ReminderCards!
@@ -141,13 +140,12 @@ final class AppUI {
         self.paths = paths
         self.parts = parts
         let hasWakeControl = settings.wakeAndClickEffects && settings.wakeWordEnabled
-        notch = hasWakeControl ? WakeNotch() : nil
         let wake: (@MainActor () -> Void)?
         if hasWakeControl { wake = { host.wakeFromNotch() } } else { wake = nil }
         let keys = Self.keyNames(settings)
         pill = StatusPill.Panel(
             commandModeIsIdle: !settings.wakeWordEnabled, keyName: keys.dictation, languageKeys: keys.hotkeys.language,
-            minimized: StateFlags.isSet(paths.overlayMinimizedFlag), wake: wake)
+            minimized: StateFlags.isSet(paths.overlayMinimizedFlag), glassEnabled: settings.wakeAndClickEffects, wake: wake)
         menuBar = parts.menuBar(keys.hotkeys, menuActions())
         window = parts.window({ [weak self] (message: String, warning: Bool) in
             self?.menuBar.showBalloon(message, warning: warning)
@@ -204,7 +202,6 @@ final class AppUI {
         }
 
         subscriptions = []
-        notch?.close()
         pill.close()
         menuBar.remove()
     }
@@ -213,7 +210,7 @@ final class AppUI {
     var menuState: MenuState {
         MenuState(
             hinglish: host.hinglishDictation, accurate: host.hinglishAccurate, pillAlwaysShown: !pill.minimized,
-            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText)
+            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText, glassEnabled: pill.glassEnabled)
     }
 
     // MARK: Wiring
@@ -244,13 +241,11 @@ final class AppUI {
         })
         keep(host.activity.subscribe { [weak self] activity in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.pill.showMode(activity.mode, activity: activity.label)
-                self.notch?.update(activity.mode, dictating: self.pill.model.dictating)
+                self?.pill.showMode(activity.mode, activity: activity.label)
             }
         })
         keep(host.woke.subscribe { [weak self] _ in
-            MainActor.assumeIsolated { self?.notch?.woke() }
+            MainActor.assumeIsolated { self?.pill.woke() }
         })
         keep(host.dictationPreview.subscribe { [weak self] text in
             MainActor.assumeIsolated { self?.pill.showPreview(text) }
@@ -307,7 +302,6 @@ final class AppUI {
     /// A status line: the pill shows it, the menu bar item and Home follow the mode (Windows' `Status` handlers).
     private func showStatus(_ update: AssistantStatus) {
         pill.showStatus(update)
-        notch?.update(update.mode, dictating: pill.model.dictating)
         menuBar.update(update.mode)
         window.showStatus(update)
     }
@@ -322,7 +316,7 @@ final class AppUI {
     private func pillMinimizedChanged(_ minimized: Bool) {
         StateFlags.set(paths.overlayMinimizedFlag, minimized)
         if minimized {
-            menuBar.showBalloon(StatusPill.minimizedNote, warning: false)
+            menuBar.showBalloon(pill.glassEnabled ? StatusPill.compactGlassNote : StatusPill.minimizedNote, warning: false)
         }
     }
 

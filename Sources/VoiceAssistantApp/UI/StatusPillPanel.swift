@@ -15,6 +15,7 @@ extension StatusPill {
 
         private let languageKeys: String
         let panel: FloatingPanel
+        let glassEnabled: Bool
         private let wake: (@MainActor () -> Void)?
         private var layout: WakeNotchLayout?
         private let host: FirstClickHostingView<Content>
@@ -31,13 +32,15 @@ extension StatusPill {
         ///   - minimized: Starts minimized (the pill's state flag), without showing first.
         public init(
             commandModeIsIdle: Bool = false, keyName: String = "Fn", languageKeys: String = "⌃⇧H",
-            minimized: Bool = false, wake: (@MainActor () -> Void)? = nil
+            minimized: Bool = false, glassEnabled: Bool = false, wake: (@MainActor () -> Void)? = nil
         ) {
             let model = Model(commandModeIsIdle: commandModeIsIdle, keyName: keyName, minimized: minimized)
-            let content = Content(model: model, neckWidth: 0, widthLimit: 560, languageHelp: "", wake: nil, minimize: {})
+            let content = Content(model: model, surface: .hidden, neckWidth: 0, widthLimit: 560, languageHelp: "",
+                                  wake: nil, minimize: {})
             let host = FirstClickHostingView(rootView: content)
             self.model = model
             self.languageKeys = languageKeys
+            self.glassEnabled = glassEnabled
             self.wake = wake
             self.host = host
             measure = NSHostingController(rootView: content)
@@ -49,7 +52,7 @@ extension StatusPill {
             render()
         }
 
-        /// Shown only while there's something to show (and then it's said through `onMinimizedChanged`), or always.
+        /// Compact or expanded details for the active glass; auto-hide or always show for the plain panel.
         public var minimized: Bool {
             get { model.minimized }
             set {
@@ -61,7 +64,15 @@ extension StatusPill {
 
         /// The mode, or `activity` instead (Windows' `ShowMode`): see `Model.showMode`.
         public func showMode(_ mode: InteractionMode, activity: String? = nil) {
+            if glassEnabled, activity == StatusPill.listening, !model.dictating { model.fadeStatus() }
             model.showMode(mode, activity: activity)
+            syncDots()
+            render()
+        }
+
+        func woke() {
+            guard glassEnabled else { return }
+            model.woke()
             syncDots()
             render()
         }
@@ -109,11 +120,13 @@ extension StatusPill {
         }
 
         /// The pill is on the screen, and not fading out (tests).
-        var isOnScreen: Bool { panel.isVisible && !hiding }
+        var isOnScreen: Bool { panel.isVisible && !hiding && (surface == .glass || surface == .plain) }
 
-        /// The minimize button (Windows' `MinimizeButton.Click`): minimized, and off the screen at once.
+        var surface: Surface { model.surface(glassEnabled: glassEnabled, canWake: wake != nil) }
+
+        /// Compacts the glass, or hides the plain panel at once.
         func minimizeClicked() {
-            let changed = model.minimizeNow()
+            let changed = glassEnabled ? model.setMinimized(true) : model.minimizeNow()
             render()
             if changed {
                 onMinimizedChanged?(true)
@@ -122,7 +135,7 @@ extension StatusPill {
 
         /// The dots after "Transcribing" move while it shows.
         private func syncDots() {
-            guard model.isTranscribing else {
+            guard model.isTranscribing && (!glassEnabled || surface == .glass) else {
                 dots?.invalidate()
                 dots = nil
                 return
@@ -160,32 +173,37 @@ extension StatusPill {
                 panel.orderOut(nil)
                 return
             }
-            let wakeAction = model.waitingForWake ? wake : nil
-            let content = Content(
-                model: model, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
-                languageHelp: "Dictation is in Hindi + English (\(languageKeys) switches back to English)",
-                wake: wakeAction,
-                minimize: { [weak self] in self?.minimizeClicked() })
-            host.rootView = content
-            guard model.isShown || wakeAction != nil else {
+            let previous = host.rootView.surface, surface = self.surface
+            if surface == .hidden && !glassEnabled {
                 hideSmoothly()
                 return
             }
+            let content = Content(
+                model: model, surface: surface, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                languageHelp: "Dictation is in Hindi + English (\(languageKeys) switches back to English)",
+                wake: wake,
+                minimize: { [weak self] in self?.minimizeClicked() })
+            host.rootView = content
+            guard surface != .hidden else {
+                measure.rootView = content
+                panel.orderOut(nil)
+                return
+            }
 
-            if resize || !panel.isVisible || hiding {
+            if resize || previous != surface || !panel.isVisible || hiding {
                 measure.rootView = content
                 let size = measure.sizeThatFits(in: CGSize(width: layout.widthLimit, height: 10_000))
                 let frame = layout.statusFrame(size)
                 if frame != panel.frame { panel.setFrame(frame, display: true) }
             }
 
-            if !panel.isVisible || hiding {
+            if !panel.isVisible || hiding || (previous == .wakeTarget && surface == .glass) {
                 hiding = false
                 if !panel.isVisible {
                     panel.orderFrontRegardless()
                 }
 
-                panel.fadeIn(milliseconds: Model.fadeInMilliseconds)
+                if surface != .wakeTarget { panel.fadeIn(milliseconds: Model.fadeInMilliseconds) }
             }
         }
 
@@ -204,6 +222,7 @@ extension StatusPill {
 
     struct Content: View {
         let model: Model
+        let surface: Surface
         let neckWidth: CGFloat
         let widthLimit: CGFloat
         let languageHelp: String
@@ -218,42 +237,58 @@ extension StatusPill {
                 .compactMap { $0 }.joined(separator: ". ")
         }
 
-        var body: some View {
-            let edge = IslandEdge(neckWidth: neckWidth)
-            Group {
-                if !model.isShown, let wake {
-                    WakeOrb()
-                        .frame(width: 11, height: 11)
+        @ViewBuilder var body: some View {
+            switch surface {
+            case .hidden:
+                Color.clear.frame(width: 0, height: 0)
+            case .wakeTarget:
+                if let wake {
+                    WakeTarget(wake: wake, help: wakeHelp)
                         .frame(width: min(48, widthLimit), height: 16)
-                        .overlay { WakeTarget(wake: wake, help: wakeHelp) }
-                } else {
-                    Limited(width: widthLimit) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            header
-                            if display.place != nil || display.preview != nil || display.hint != nil
-                                || display.message != nil || display.heard != nil {
-                                details
-                                    .padding(.leading, 9)
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(accent.opacity(0.5)).frame(width: 2)
-                                    }
-                            }
-                        }
-                        .padding(EdgeInsets(top: 8, leading: 13, bottom: 7, trailing: 11))
-                        .frame(minWidth: min(neckWidth, widthLimit))
-                    }
-                    .fixedSize()
+                        // WindowServer passes clicks through zero-alpha pixels. One alpha step keeps only this
+                        // small button hittable without a visible handle, rim, or hover effect.
+                        .background(Color.black.opacity(1.0 / 255))
                 }
+            case .glass:
+                status.background { NotchGlass(neckWidth: neckWidth) }
+            case .plain:
+                plainStatus
             }
-            .background {
-                edge.fill(LinearGradient(colors: [.black, Color(red: 0.045, green: 0.05, blue: 0.09)],
-                                         startPoint: .top, endPoint: .bottom))
+        }
+
+        private var status: some View {
+            Limited(width: widthLimit) {
+                VStack(alignment: .leading, spacing: 5) {
+                    header
+                    if display.preview != nil || display.hint != nil || display.message != nil
+                        || (expanded && (display.place != nil || display.heard != nil)) {
+                        details
+                            .padding(.leading, 9)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(accent.opacity(0.5)).frame(width: 2)
+                            }
+                    }
+                }
+                .padding(EdgeInsets(top: 8, leading: 14, bottom: surface == .glass ? 12 : 7, trailing: 12))
+                .frame(minWidth: min(neckWidth, widthLimit))
             }
-            .overlay {
-                edge.stroke(LinearGradient(colors: [accent.opacity(0.55), .white.opacity(0.12), .purple.opacity(0.6)],
-                                           startPoint: .bottomLeading, endPoint: .topTrailing), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
+            .fixedSize()
+        }
+
+        private var expanded: Bool { surface != .glass || !model.minimized }
+
+        private var plainStatus: some View {
+            let edge = IslandEdge(neckWidth: neckWidth)
+            return status
+                .background {
+                    edge.fill(LinearGradient(colors: [.black, Color(red: 0.045, green: 0.05, blue: 0.09)],
+                                             startPoint: .top, endPoint: .bottom))
+                }
+                .overlay {
+                    edge.stroke(LinearGradient(colors: [accent.opacity(0.55), .white.opacity(0.12), .purple.opacity(0.6)],
+                                               startPoint: .bottomLeading, endPoint: .topTrailing), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
         }
 
         private var header: some View {
@@ -261,15 +296,12 @@ extension StatusPill {
                 HStack(spacing: 6) {
                     indicator.accessibilityHidden(true)
                     HStack(spacing: 0) {
-                        Text(model.waitingForWake ? "Jarvis" : display.mode)
+                        Text(display.mode)
                         if let dots = display.dots { Text(dots).frame(width: 13, alignment: .leading) }
                     }
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    if model.waitingForWake {
-                        Text("Standby").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
-                    }
                     if let badge = display.badge {
                         Text(badge)
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -281,10 +313,9 @@ extension StatusPill {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(display.mode)
-                .overlay {
-                    if let wake { WakeTarget(wake: wake, help: wakeHelp) }
+                if expanded {
+                    MinimizeButton(action: minimize, compactGlass: surface == .glass)
                 }
-                MinimizeButton(action: minimize)
             }
         }
 
@@ -298,8 +329,8 @@ extension StatusPill {
                     }
                 }
                 .frame(height: 18)
-            } else if model.waitingForWake {
-                WakeOrb().frame(width: 15, height: 15)
+            } else if surface == .glass && !display.dotPulses {
+                Image(systemName: "waveform").font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
             } else if let dot = display.dot, display.dotPulses, !reduceMotion && Motion.isEnabled {
                 PulsingDot(colour: dot)
             } else if let dot = display.dot {
@@ -309,7 +340,7 @@ extension StatusPill {
 
         private var details: some View {
             VStack(alignment: .leading, spacing: 2) {
-                if let place = display.place {
+                if expanded, let place = display.place {
                     line(place, size: 11, colour: Colours.place)
                 }
 
@@ -328,7 +359,7 @@ extension StatusPill {
                     line(message, size: 12, colour: display.messageColour)
                 }
 
-                if let heard = display.heard {
+                if expanded, let heard = display.heard {
                     line(heard, size: 11, colour: Colour.muted, italic: true)
                 }
             }
@@ -346,19 +377,8 @@ extension StatusPill {
         }
     }
 
-    private struct WakeOrb: View {
-        var body: some View {
-            Circle()
-                .fill(AngularGradient(colors: [.mint, .cyan, .indigo, .pink, .purple, .mint], center: .center))
-                .overlay {
-                    Circle().fill(RadialGradient(colors: [.white.opacity(0.95), .white.opacity(0.1), .clear],
-                                                  center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 8))
-                }
-        }
-    }
-
     /// Open at the top: the black fill meets the physical notch without drawing a seam across it.
-    private struct IslandEdge: Shape {
+    struct IslandEdge: Shape {
         let neckWidth: CGFloat
 
         func path(in r: CGRect) -> Path {
@@ -382,7 +402,7 @@ extension StatusPill {
         }
     }
 
-    /// A native first-click and VoiceOver target over the visible standby header, separate from Minimize.
+    /// A native first-click and VoiceOver target just below the notch. Standby draws no bubble or tooltip.
     private struct WakeTarget: NSViewRepresentable {
         let wake: @MainActor () -> Void
         let help: String
@@ -400,7 +420,6 @@ extension StatusPill {
 
         func updateNSView(_ button: Button, context: Context) {
             button.wake = wake
-            button.toolTip = help
             button.setAccessibilityHelp(help)
         }
 
@@ -426,6 +445,7 @@ extension StatusPill {
             + "Show it again from the menu bar icon."
 
         let action: @MainActor () -> Void
+        var compactGlass = false
         @State private var hovering = false
 
         var body: some View {
@@ -440,8 +460,8 @@ extension StatusPill {
             }
             .buttonStyle(.plain)
             .background(HoverTracker { hovering = $0 })
-            .accessibilityLabel("Minimize status panel")
-            .help(Self.help)
+            .accessibilityLabel(compactGlass ? "Use compact notch details" : "Minimize status panel")
+            .help(compactGlass ? "Show fewer details while active" : Self.help)
         }
     }
 
