@@ -43,7 +43,11 @@ how to record results.
 6. **Each new test build** needs Accessibility given again, because a test build's signature changes every time. If
    Accessibility looks on but Voice Assistant can't use it, run
    `tccutil reset Accessibility io.github.shivam098.voiceassistant` (or remove Voice Assistant from the list), then
-   turn it on again.
+   turn it on again. To keep the permissions across builds you make yourself, sign them with a code-signing
+   certificate of your own: make one once (Keychain Access › Certificate Assistant › Create a Certificate…, type
+   **Code Signing**; macOS calls it not trusted, which doesn't matter here), then build with
+   `CODESIGN_IDENTITY="<its name>" scripts/make-app.sh`. Give the first build signed with it its permissions; the
+   next ones keep them.
 7. **If Fn already does something** (System Settings › Keyboard › "Press 🌐 key to"), set it to **Do Nothing**. Or
    dictate with Right Option instead: quit Voice Assistant, set `"dictationKey": "RightOption"` in its settings.json,
    and open it again.

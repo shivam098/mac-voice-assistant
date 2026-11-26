@@ -3,15 +3,26 @@
 # VoiceAssistant-<version>.dmg with the app and a link to Applications, both in dist/. The app's Contents/Resources has
 # the licenses of what's linked in: THIRD-PARTY-NOTICES.md and the speech engines' notices. Needs a Mac with Xcode.
 #
-#   scripts/make-app.sh [version]
+#   [CODESIGN_IDENTITY=<name>] scripts/make-app.sh [version]
 #
 # The version is a number such as 0.1.0: by default the latest v* tag's, else 0.1.0. An ad-hoc signature is enough to
 # test on a Mac: the first time, try to open the app, then choose System Settings › Privacy & Security › Open Anyway.
 # A normal install needs Developer ID signing and notarization (docs/design.md, phase 6).
+#
+# macOS gives permissions (Accessibility, Input Monitoring, the microphone) to the app's signature, and an ad-hoc one
+# changes with every build. CODESIGN_IDENTITY names a code-signing certificate in the keychain to sign with instead,
+# such as a local one made on this Mac (docs/testing.md, "Each new test build"): builds signed with the same one keep
+# the permissions. Releases stay ad hoc.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+identity="${CODESIGN_IDENTITY:--}"
+signer="ad hoc"
+if [[ "$identity" != "-" ]]; then
+  signer="$identity"
+fi
 
 version="${1:-}"
 if [[ -z "$version" ]]; then
@@ -146,13 +157,18 @@ for engine in CSherpaOnnx CWhisper; do
 done
 echo "Notices: $(cd "$app/Contents/Resources" && ls -- *NOTICE* | tr '\n' ' ')"
 
-echo "== Signing (ad hoc)"
-codesign --force --sign - "$app"
+echo "== Signing ($signer)"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signature="$(codesign --display --verbose=2 "$app" 2>&1)"
-echo "$signature" | grep -E '^(Identifier|Format|Signature)=' || true
-if ! grep -q '^Signature=adhoc' <<<"$signature"; then
-  echo "error: $name.app isn't signed ad hoc" >&2
+echo "$signature" | grep -E '^(Identifier|Format|Signature|Authority)=' || true
+if [[ "$identity" == "-" ]]; then
+  if ! grep -q '^Signature=adhoc' <<<"$signature"; then
+    echo "error: $name.app isn't signed ad hoc" >&2
+    exit 1
+  fi
+elif ! grep -qxF "Authority=$identity" <<<"$signature"; then
+  echo "error: $name.app isn't signed by $identity" >&2
   exit 1
 fi
 if ! grep -qx "Identifier=$identifier" <<<"$signature"; then
