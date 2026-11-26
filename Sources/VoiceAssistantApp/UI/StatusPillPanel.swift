@@ -222,9 +222,8 @@ extension StatusPill {
             let edge = IslandEdge(neckWidth: neckWidth)
             Group {
                 if !model.isShown, let wake {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(accent)
+                    WakeOrb()
+                        .frame(width: 11, height: 11)
                         .frame(width: min(48, widthLimit), height: 16)
                         .overlay { WakeTarget(wake: wake, help: wakeHelp) }
                 } else {
@@ -300,7 +299,7 @@ extension StatusPill {
                 }
                 .frame(height: 18)
             } else if model.waitingForWake {
-                Image(systemName: "waveform").font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+                WakeOrb().frame(width: 15, height: 15)
             } else if let dot = display.dot, display.dotPulses, !reduceMotion && Motion.isEnabled {
                 PulsingDot(colour: dot)
             } else if let dot = display.dot {
@@ -344,6 +343,17 @@ extension StatusPill {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+        }
+    }
+
+    private struct WakeOrb: View {
+        var body: some View {
+            Circle()
+                .fill(AngularGradient(colors: [.mint, .cyan, .indigo, .pink, .purple, .mint], center: .center))
+                .overlay {
+                    Circle().fill(RadialGradient(colors: [.white.opacity(0.95), .white.opacity(0.1), .clear],
+                                                  center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 8))
+                }
         }
     }
 

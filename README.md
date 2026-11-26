@@ -79,11 +79,10 @@ also opens the app on the runner and checks that it starts into its UI (`scripts
 and a screenshot as the run's artifact (`launch-check`).
 
 In this development build (not v0.1.0), the status panel hangs from the camera notch. In standby, click **Jarvis**
-or say “Hey Jarvis”; a light traces the cutout. The language badge sits beside the name, and live words and results
-expand downward.
-Minimize it to leave just a small wake handle in standby. A ring marks a control Jarvis clicks. On a display without
-a notch, the panel attaches below the menu bar. Settings › General lets you turn off the wake and click effects
-without moving the panel.
+or say “Hey Jarvis”. Small colored bubbles float around the sides and base of the camera; they brighten and move
+faster on a confirmed wake. The language badge sits beside the name, and live words and results expand downward.
+Minimize it to leave a clickable orb in standby. A ring marks a control Jarvis clicks. On a display without a notch
+the bubbles sit below the menu bar. Reduce Motion keeps them still; Settings › General can turn the effects off.
 
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab

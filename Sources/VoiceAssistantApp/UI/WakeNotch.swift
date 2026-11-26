@@ -15,13 +15,12 @@ struct WakeNotchLayout {
             let bottom = screen.maxY - topInset
             anchor = CGPoint(x: (left.maxX + right.minX) / 2, y: bottom)
             neckWidth = right.minX - left.maxX
-            glow = CGRect(x: left.maxX - 10, y: bottom - 8,
-                          width: neckWidth + 20, height: topInset + 8)
+            glow = CGRect(x: left.maxX - 23, y: bottom - 14, width: neckWidth + 46, height: topInset + 14)
             wrapsCutout = true
         } else {
             anchor = CGPoint(x: screen.midX, y: visibleTop)
             neckWidth = 80
-            glow = CGRect(x: anchor.x - 40, y: visibleTop - 7, width: 80, height: 7)
+            glow = CGRect(x: anchor.x - 54, y: visibleTop - 14, width: 108, height: 14)
             wrapsCutout = false
         }
 
@@ -49,13 +48,16 @@ struct WakeNotchLayout {
 /// Only the light around the physical cutout. The status panel below it owns the wake control and all the text.
 @MainActor
 final class WakeNotch: NSObject {
+    enum Phase { case hidden, standby, listening }
     let panel: FloatingPanel
     private var registeredWindow: Int?
     private var commandSession = false
-    private var showing = false
+    private(set) var phase: Phase = .hidden
+    private let light = NSHostingView(rootView: NotchBubbles(wrapsCutout: false, listening: false, visible: false))
 
     override init() {
-        panel = FloatingPanel.make(view: NSView())
+        light.sizingOptions = []
+        panel = FloatingPanel.make(view: light)
         super.init()
         panel.ignoresMouseEvents = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
@@ -66,40 +68,38 @@ final class WakeNotch: NSObject {
 
     func update(_ mode: InteractionMode, dictating: Bool) {
         if mode != .command { commandSession = false }
-        let next = commandSession && !dictating
-        guard next != showing else { return }
-        showing = next
+        let next: Phase = dictating ? .hidden : (commandSession ? .listening : (mode == .standby ? .standby : .hidden))
+        guard next != phase else { return }
+        phase = next
         place()
     }
 
     func woke() {
         commandSession = true
-        showing = true
-        place(sweep: true)
+        phase = .listening
+        place()
     }
 
     func close() {
         NotificationCenter.default.removeObserver(self)
-        showing = false
+        phase = .hidden
         place()
     }
 
     @objc private func screensChanged(_ notification: Notification) { place() }
 
-    private func place(sweep: Bool = false) {
+    private func place() {
         if let number = registeredWindow {
             ClickThroughWindows.shared.remove(number)
             registeredWindow = nil
         }
-        guard showing, let layout = WakeNotchLayout.current() else {
+        guard phase != .hidden, let layout = WakeNotchLayout.current() else {
+            light.rootView = NotchBubbles(wrapsCutout: false, listening: false, visible: false)
             panel.orderOut(nil)
             return
         }
 
-        let outline = Sweep(wrapsCutout: layout.wrapsCutout, animate: sweep).accessibilityHidden(true)
-        let light = NSHostingView(rootView: outline)
-        light.sizingOptions = []
-        panel.contentView = light
+        light.rootView = NotchBubbles(wrapsCutout: layout.wrapsCutout, listening: phase == .listening)
         panel.setFrame(layout.glow, display: false)
         panel.orderFrontRegardless()
         if panel.windowNumber > 0 {
@@ -107,49 +107,80 @@ final class WakeNotch: NSObject {
             ClickThroughWindows.shared.insert(panel.windowNumber)
         }
     }
+}
 
-    private struct Sweep: View {
-        let wrapsCutout: Bool
-        let animate: Bool
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var progress: CGFloat = 0
+/// Floats on the two visible sides and just below the camera; none of it takes clicks or keyboard focus.
+struct NotchBubbles: View {
+    let wrapsCutout: Bool
+    let listening: Bool
+    var visible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let colours: [Color] = [.cyan, .mint, .blue, .purple, .pink, .indigo]
 
-        var body: some View {
-            ZStack {
-                ForEach([false, true], id: \.self) { right in
-                    Wing(right: right, wrapsCutout: wrapsCutout)
-                        .trim(from: 0, to: !animate || reduceMotion ? 1 : progress)
-                        .stroke(
-                            LinearGradient(colors: [.cyan, .purple], startPoint: right ? .trailing : .leading,
-                                           endPoint: .center),
-                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .shadow(color: .cyan.opacity(0.8), radius: 3)
+    var body: some View {
+        Group {
+            if !visible {
+                Color.clear
+            } else if reduceMotion || !Motion.isEnabled {
+                frame(at: 0)
+            } else {
+                TimelineView(.animation(minimumInterval: listening ? 1 / 28.0 : 1 / 12.0)) { clock in
+                    frame(at: clock.date.timeIntervalSinceReferenceDate)
                 }
             }
-            .onAppear {
-                withAnimation(animate && !reduceMotion ? Motion.animation(460) : nil) { progress = 1 }
-            }
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
-    private struct Wing: Shape {
-        let right: Bool
-        let wrapsCutout: Bool
+    private func frame(at time: TimeInterval) -> some View {
+        Canvas { context, size in
+            let baseline = wrapsCutout ? size.height - 14 : 1
+            let left: CGFloat = wrapsCutout ? 23 : 8
+            let right = size.width - left
+            let period = listening ? 3.2 : 8.0
+            let phase = time.truncatingRemainder(dividingBy: period) * 2 * .pi / period
+            let colours = Self.colours
+            let spectrum = Gradient(colors: [.mint, .cyan, .blue, .purple, .pink])
+            var rim = Path()
+            let corner = min(9, baseline)
+            rim.move(to: CGPoint(x: left, y: wrapsCutout ? 0 : baseline))
+            rim.addLine(to: CGPoint(x: left, y: baseline - corner))
+            rim.addQuadCurve(to: CGPoint(x: left + corner, y: baseline + 1), control: CGPoint(x: left, y: baseline + 1))
+            rim.addLine(to: CGPoint(x: right - corner, y: baseline + 1))
+            rim.addQuadCurve(to: CGPoint(x: right, y: baseline - corner), control: CGPoint(x: right, y: baseline + 1))
+            rim.addLine(to: CGPoint(x: right, y: wrapsCutout ? 0 : baseline))
+            let ink = GraphicsContext.Shading.linearGradient(spectrum, startPoint: CGPoint(x: left, y: 0),
+                                                             endPoint: CGPoint(x: right, y: 0))
+            var haze = context
+            haze.opacity = listening ? 0.9 : 0.55
+            haze.addFilter(.blur(radius: 3))
+            haze.stroke(rim, with: ink, lineWidth: listening ? 6 : 3)
+            context.stroke(rim, with: ink, lineWidth: listening ? 2 : 1.2)
 
-        func path(in rect: CGRect) -> Path {
-            let edge = right ? rect.maxX - 8 : rect.minX + 8
-            let bottom = rect.maxY - 5
-            var path = Path()
-            if wrapsCutout {
-                path.move(to: CGPoint(x: edge, y: 0))
-                path.addLine(to: CGPoint(x: edge, y: bottom - 8))
-                path.addQuadCurve(to: CGPoint(x: right ? edge - 8 : edge + 8, y: bottom),
-                                  control: CGPoint(x: edge, y: bottom))
-            } else {
-                path.move(to: CGPoint(x: edge, y: bottom))
+            for i in 0..<(wrapsCutout ? 10 : 6) {
+                let angle = phase + Double(i) * 1.73
+                let x: CGFloat, y: CGFloat
+                if wrapsCutout && i < 4 {
+                    let inset = 5 + 2.5 * cos(angle)
+                    x = i < 2 ? left - inset : right + inset
+                    y = max(6, baseline * (i.isMultiple(of: 2) ? 0.35 : 0.78)) + 2 * sin(angle)
+                } else {
+                    let index = wrapsCutout ? i - 4 : i
+                    x = left + (CGFloat(index) + 0.5) * (right - left) / 6 + 3 * cos(angle)
+                    y = baseline + 3.4 + 1.4 * sin(angle)
+                }
+                let r = (listening ? 4.7 : 3.1) + 1.2 * sin(angle)
+                let centre = CGPoint(x: x, y: y)
+                let colour = colours[i % colours.count]
+                let disc = CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)
+                let glow = Gradient(colors: [colour.opacity(0.58), colour.opacity(0.16), .clear])
+                context.fill(Path(ellipseIn: disc.insetBy(dx: -r, dy: -r)),
+                             with: .radialGradient(glow, center: centre, startRadius: 0, endRadius: 2 * r))
+                let pearl = Gradient(colors: [.white.opacity(0.95), colour, colour.opacity(0.48)])
+                context.fill(Path(ellipseIn: disc), with: .radialGradient(pearl,
+                    center: CGPoint(x: x - r * 0.3, y: y - r * 0.36), startRadius: 0, endRadius: 1.4 * r))
             }
-            path.addLine(to: CGPoint(x: rect.midX, y: bottom))
-            return path
         }
     }
 }

@@ -95,7 +95,7 @@ down.
 - [ ] **Use it for a while.** The pill shows each state: waiting for "Hey Jarvis", listening for a command, typing,
   dictating (a level meter and your words), transcribing, paused. Messages go after a few seconds.
 - [ ] **Click the pill's minimize button.** The status text hides until it's needed for dictation, commands or
-  messages. In this build, a small clickable waveform stays in standby when wake feedback is on. Menu › Always show
+  messages. In this build, a small clickable orb stays in standby when wake feedback is on. Menu › Always show
   status pill restores the full panel.
 - [ ] **Try a full-screen app, and a second display if you have one.** The panel stays with the notched display when
   connected, or below the main screen's menu bar otherwise. It shows over full-screen apps and never takes the
@@ -107,16 +107,16 @@ down.
 
 - [ ] **Say "Hey Jarvis".** A short tone, and the pill shows it's listening for a command. Commands then work for 30
   seconds without saying it again. Talk without "Hey Jarvis" does nothing.
-- [ ] **Watch the notch, then wake Jarvis by hand.** A recognized wake sweeps cyan to violet around the cutout; the
-  line stays while Jarvis listens. After it returns to standby, click **Jarvis** in the status panel below the notch
-  and give a command without saying "Hey Jarvis". Focus stays in your app. With no cutout the cue is a short line
-  below the menu bar. Minimize to leave only the small wake handle in standby; a command brings the panel back.
+- [ ] **Watch the notch, then wake Jarvis by hand.** Bubbles float around the sides and base in standby. On a confirmed
+  wake they brighten and move faster; the panel reads “Listening for a command”. Once back in standby, click
+  **Jarvis** (the orb when minimized), then speak without "Hey Jarvis". Focus stays in your app. With no cutout the
+  bubbles float below the menu bar. Reduce Motion holds them still, with a brighter color on wake.
   Check that the transcript grows down from the same top edge, with no second pill above the Dock. Pausing disables
   the wake control; Right Option/Fn dictation does not trigger a wake glow.
 - [ ] **Ask Jarvis to click a named button.** A ring appears at the centre of the control after a successful click.
-  A proposed click awaiting "yes" has an outline, not a ring. With Reduce Motion on, both the wake line and click
-  ring appear without movement. To keep only the status panel and outlines, turn off **Show the notch wake button,
-  glow and click ripples** in Settings and restart.
+  A proposed click awaiting "yes" has an outline, not a ring. With Reduce Motion on the ring appears without
+  movement. To keep only the status panel and outlines, turn off **Show notch bubbles, click to wake, and click
+  ripples** in Settings and restart.
 - [ ] **"Hey Jarvis, open Notes".** Notes opens, or comes to the front, with a new note. **"Switch to Safari"** brings
   Safari to the front.
 - [ ] **In Notes: "start typing", say a sentence or two, then "send", then "stop typing".** The words are typed into

@@ -165,7 +165,9 @@ final class AppUITests: XCTestCase {
         let pill = rig.ui.pill
         let panel = pill.panel
         let layout = try XCTUnwrap(WakeNotchLayout.current())
-        XCTAssertFalse(notch.panel.isVisible, "standby has one panel, not a second wake widget")
+        XCTAssertTrue(notch.panel.isVisible)
+        XCTAssertEqual(notch.phase, .standby, "standby has bubbles, not the brighter accepted-wake state")
+        XCTAssertTrue(notch.panel.ignoresMouseEvents, "only the status panel takes a wake click")
         XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
         XCTAssertEqual(panel.frame.midX, layout.anchor.x, accuracy: 1)
         XCTAssertFalse(panel.canBecomeKey)
@@ -186,7 +188,7 @@ final class AppUITests: XCTestCase {
         XCTAssertEqual(button.accessibilityLabel(), "Wake Jarvis")
         XCTAssertTrue(button.acceptsFirstMouse(for: nil))
         XCTAssertTrue(button.accessibilityPerformPress())
-        let awake = await rig.until { notch.panel.isVisible && rig.host.mode == .command && pill.model.isShown }
+        let awake = await rig.until { notch.phase == .listening && rig.host.mode == .command && pill.model.isShown }
         XCTAssertTrue(awake)
         XCTAssertTrue(notch.panel.ignoresMouseEvents)
         if let screen = NSScreen.screens.first(where: { WakeNotchLayout($0).wrapsCutout }) ?? NSScreen.main {
@@ -202,6 +204,8 @@ final class AppUITests: XCTestCase {
             return !Renderer.isBlank(image)
         }
         XCTAssertTrue(drewLight, "the panel draws visible pixels, not just a correctly placed transparent window")
+        notch.update(.standby, dictating: true)
+        XCTAssertFalse(notch.panel.isVisible, "push-to-talk must not look like a voice wake")
         pill.showMode(.command, activity: StatusPill.listening)
         pill.showPreview("Preview words from the test microphone.")
         XCTAssertGreaterThan(panel.frame.height, 16)

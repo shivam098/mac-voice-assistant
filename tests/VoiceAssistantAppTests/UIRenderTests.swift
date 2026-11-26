@@ -74,6 +74,38 @@ final class UIRenderTests: XCTestCase {
     }
 
     @MainActor
+    func testNotchBubblesOnTheCameraAndMenuBar() {
+        for (name, cutout, awake) in [
+            ("bubbles-standby", true, false), ("bubbles-listening", true, true),
+            ("bubbles-no-cutout", false, false),
+        ] {
+            var model = StatusPill.Model(keyName: "Right Option", minimized: true)
+            model.showMode(awake ? .command : .standby)
+            model.setDictationLanguage(hinglish: true, accurate: true)
+            let layout = WakeNotchLayout(screen: CGRect(x: 0, y: 0, width: 400, height: 200), visibleTop: 168,
+                                         topInset: cutout ? 32 : 0,
+                                         left: CGRect(x: 0, y: 168, width: 107.5, height: 32),
+                                         right: CGRect(x: 292.5, y: 168, width: 107.5, height: 32))
+            let wake: (@MainActor () -> Void)?
+            if awake { wake = nil } else { wake = {} }
+            let status = StatusPill.Content(model: model, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                                            languageHelp: "", wake: wake, minimize: {})
+            let sample = ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    if cutout { Rectangle().fill(.black).frame(width: layout.neckWidth, height: 32) }
+                    status
+                }
+                NotchBubbles(wrapsCutout: cutout, listening: awake)
+                    .frame(width: layout.glow.width, height: layout.glow.height)
+            }
+            .frame(width: 400, height: 115, alignment: .top)
+            .background(LinearGradient(colors: [Color(white: 0.21), Color(white: 0.44)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            Renderer.render(sample, name)
+        }
+    }
+
+    @MainActor
     func testTheMenuAndTheMenuBarIcon() {
         let recorder = MenuRecorder()
         recorder.state = MenuState(

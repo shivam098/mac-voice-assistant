@@ -282,7 +282,7 @@ public final class SettingsModel: ObservableObject {
                 "listenOnStartup", "Start listening for “Hey Jarvis” when the app starts", \.listenOnStartup,
                 settings))
         fields.append(check("soundFeedback", "Short sounds when listening starts and stops", \.soundFeedback, settings))
-        fields.append(check("wakeAndClickEffects", "Show the notch wake button, glow and click ripples",
+        fields.append(check("wakeAndClickEffects", "Show notch bubbles, click to wake, and click ripples",
                             \.wakeAndClickEffects, settings))
         fields.append(check("learnFromUsage", "Learn my rephrasings and favourite apps", \.learnFromUsage, settings))
 
