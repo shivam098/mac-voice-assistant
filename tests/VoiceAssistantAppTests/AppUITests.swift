@@ -122,11 +122,84 @@ final class AppUITests: XCTestCase {
         let badges = [ChoiceBadge(number: 1, rect: rect, label: "Issues")]
         host.raise(host.choicesChanged, badges)
         host.raise(host.highlight, rect)
+        host.raise(host.clicked, rect)
         host.raise(host.choicesChanged, nil)
         let drawn = await rig.until { rig.badges.shown.count == 2 }
         XCTAssertTrue(drawn)
         XCTAssertEqual(rig.badges.shown, [badges, nil])
         XCTAssertEqual(rig.badges.flashed, [rect])
+        XCTAssertEqual(rig.badges.ripples, [rect])
+        await rig.close()
+    }
+
+    func testNotchGeometryKeepsTheButtonBelowTheMenuOnOffsetDisplays() {
+        let frame = CGRect(x: -1600, y: 120, width: 1600, height: 1000)
+        let cutout = WakeNotchLayout(
+            screen: frame, visibleTop: 1087, topInset: 32, left: CGRect(x: -1600, y: 1088, width: 690, height: 32),
+            right: CGRect(x: -730, y: 1088, width: 730, height: 32))
+        XCTAssertTrue(cutout.wrapsCutout)
+        XCTAssertLessThan(cutout.button.maxY, 1087)
+        XCTAssertEqual(cutout.button.midX, -820, "centre on the reported camera gap, not half the screen")
+        XCTAssertLessThan(cutout.glow.minX, -910)
+        XCTAssertGreaterThan(cutout.glow.maxX, -730)
+        XCTAssertEqual(cutout.glow.maxY, frame.maxY)
+        let flat = WakeNotchLayout(screen: frame, visibleTop: 1096, topInset: 0, left: nil, right: nil)
+        XCTAssertFalse(flat.wrapsCutout)
+        XCTAssertEqual(flat.button.midX, frame.midX)
+        XCTAssertLessThan(flat.button.maxY, 1096)
+        XCTAssertLessThanOrEqual(flat.glow.maxY, 1096)
+    }
+
+    @MainActor
+    func testNotchButtonWakesWithoutFocusAndGlowLetsClicksThrough() async throws {
+        let rig = try AppUIRig()
+        rig.makeUI()
+        let notch = try XCTUnwrap(rig.ui.notch)
+        let ready = await rig.startListening()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(notch.state, .standby)
+        XCTAssertFalse(notch.panel.ignoresMouseEvents)
+        XCTAssertFalse(notch.panel.canBecomeKey)
+        XCTAssertFalse(notch.panel.canBecomeMain)
+        let button = try XCTUnwrap(notch.panel.contentView as? NSButton)
+        XCTAssertEqual(button.accessibilityLabel(), "Wake Jarvis")
+        XCTAssertTrue(button.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(button.accessibilityPerformPress())
+        let awake = await rig.until { notch.state == .listening && rig.host.mode == .command }
+        XCTAssertTrue(awake)
+        XCTAssertTrue(notch.panel.ignoresMouseEvents)
+        if let screen = NSScreen.screens.first(where: { WakeNotchLayout($0).wrapsCutout }) ?? NSScreen.main {
+            let expected = WakeNotchLayout(screen).glow
+            XCTAssertEqual(notch.panel.frame.midX, expected.midX, accuracy: 1 / screen.backingScaleFactor)
+            XCTAssertEqual(notch.panel.frame.maxY, expected.maxY)
+            XCTAssertEqual(notch.panel.frame.size, expected.size)
+        }
+        let drewLight = await rig.until {
+            guard let view = notch.panel.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { return false }
+            view.cacheDisplay(in: view.bounds, to: image)
+            return !Renderer.isBlank(image)
+        }
+        XCTAssertTrue(drewLight, "the panel draws visible pixels, not just a correctly placed transparent window")
+        rig.menuBar.menu.click(rig.menuBar.menu.toggle)
+        let paused = await rig.until { rig.host.mode == .paused && !notch.panel.isVisible }
+        XCTAssertTrue(paused)
+        await rig.close()
+    }
+
+    @MainActor
+    func testTurningEffectsOffKeepsTheOriginalClickOutlineOnly() async throws {
+        let rig = try AppUIRig()
+        var settings = AppSettings()
+        settings.wakeAndClickEffects = false
+        rig.makeUI(settings: settings)
+        XCTAssertNil(rig.ui.notch)
+        let rect = ScreenRect(x: 10, y: 20, width: 30, height: 40)
+        rig.host.raise(rig.host.highlight, rect)
+        rig.host.raise(rig.host.clicked, rect)
+        await rig.drainMain()
+        XCTAssertEqual(rig.badges.flashed, [rect])
+        XCTAssertTrue(rig.badges.ripples.isEmpty)
         await rig.close()
     }
 
@@ -354,6 +427,7 @@ final class AppUIRig {
     /// makes, rather than the recorder, when it's given.
     func makeUI(
         thumbFreeRunsToo: Bool = false,
+        settings: AppSettings = AppSettings(),
         window: (@MainActor (_ notice: @escaping @MainActor (String, Bool) -> Void) -> AppWindow)? = nil
     ) {
         let events = AppUI.AppEvents(
@@ -364,7 +438,7 @@ final class AppUIRig {
             parts.window = window
         }
 
-        ui = AppUI(host: host, app: events, settings: AppSettings(), paths: paths, board: board, parts: parts)
+        ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
     }
 
     /// Starts the host, and waits until it listens for the wake word: the window has its status.
@@ -546,6 +620,7 @@ final class CardRecorder: ReminderCardWindow {
 final class BadgeRecorder: NumberBadges {
     private(set) var shown: [[ChoiceBadge]?] = []
     private(set) var flashed: [ScreenRect] = []
+    private(set) var ripples: [ScreenRect] = []
 
     func showBadges(_ badges: [ChoiceBadge]?) {
         shown.append(badges)
@@ -553,5 +628,9 @@ final class BadgeRecorder: NumberBadges {
 
     func flash(_ rect: ScreenRect) {
         flashed.append(rect)
+    }
+
+    func ripple(_ rect: ScreenRect) {
+        ripples.append(rect)
     }
 }

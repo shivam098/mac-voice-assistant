@@ -167,14 +167,15 @@ final class SettingsTests: XCTestCase {
           "addressBarKeys": "Cmd\u002BL"
         }
       ],
+      "wakeAndClickEffects": true,
       "dictationKey": "Fn"
     }
     """#
 
-    /// Windows' file as the Mac writes it back: the same, with the Mac's dictation key added at the end.
+    /// Windows' file as the Mac writes it back, with its display effects and dictation key.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
-        return String(windowsFile.dropLast(2)) + ",\n  \"dictationKey\": \"\(key)\"\n}"
+        return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\"\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {

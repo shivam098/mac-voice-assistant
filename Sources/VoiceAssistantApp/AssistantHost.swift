@@ -89,6 +89,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// Something to outline briefly: just clicked, selected or focused.
     public let highlight = HostEvent<ScreenRect>()
 
+    public let clicked = HostEvent<ScreenRect>()
+    public let woke = HostEvent<Void>()
+
     /// "Show my ideas" and the like: open the window on the idea board (that list, or the whole board for nil).
     public let showBoardRequested = HostEvent<BoardList?>()
 
@@ -233,6 +236,8 @@ public final class AssistantHost: @unchecked Sendable {
         controller.onTrace = { Log.info($0) }
         controller.onChoicesChanged = { [unowned self] badges in self.raise(self.choicesChanged, badges) }
         controller.onHighlight = { [unowned self] rect in self.raise(self.highlight, rect) }
+        controller.onClicked = { [unowned self] rect in self.raise(self.clicked, rect) }
+        controller.onWake = { [unowned self] in self.raise(self.woke, ()) }
         controller.board = board
         controller.onShowBoardRequested = { [unowned self] list in self.raise(self.showBoardRequested, list) }
         if let brain = parts.brain {
@@ -387,6 +392,20 @@ public final class AssistantHost: @unchecked Sendable {
             if controller.mode == .paused {
                 await startListening()
             }
+        }
+    }
+
+    /// Only a live standby session can be woken. Audio collected before the click isn't a request.
+    func wakeFromNotch() {
+        let session = generation.value
+        guard mode == .standby, !dictationBusy.value, !isStale(session) else { return }
+        enqueue { [self] in
+            guard controller.mode == .standby, !dictationBusy.value, !isStale(session) else { return }
+            segmenterLock.withLock {
+                generation.update { $0 += 1 }
+                segmenter.reset()
+            }
+            controller.wakeFromStandby()
         }
     }
 

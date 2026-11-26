@@ -58,6 +58,7 @@ protocol NumberBadges: AnyObject {
 
     /// Outlines what was just clicked, selected or focused, for under a second.
     func flash(_ rect: ScreenRect)
+    func ripple(_ rect: ScreenRect)
 }
 
 extension MarkerOverlay: NumberBadges {}
@@ -115,6 +116,7 @@ final class AppUI {
     }
 
     let pill: StatusPill.Panel
+    let notch: WakeNotch?
     private(set) var menuBar: MenuBarItem!
     private(set) var window: AppWindow!
     private(set) var reminders: ReminderCards!
@@ -138,6 +140,7 @@ final class AppUI {
         self.host = host
         self.paths = paths
         self.parts = parts
+        notch = settings.wakeAndClickEffects && settings.wakeWordEnabled ? WakeNotch(wake: host.wakeFromNotch) : nil
         let keys = Self.keyNames(settings)
         pill = StatusPill.Panel(
             commandModeIsIdle: !settings.wakeWordEnabled, keyName: keys.dictation, languageKeys: keys.hotkeys.language,
@@ -159,7 +162,7 @@ final class AppUI {
 
         pill.setDictationLanguage(hinglish: host.hinglishDictation, accurate: host.hinglishAccurate)
         showThumbFreeWarning(app.thumbFreeRunsToo)
-        subscribeToHost()
+        subscribeToHost(clickRipples: settings.wakeAndClickEffects)
         subscribeToApp(app)
         reminders.start()
     }
@@ -198,6 +201,7 @@ final class AppUI {
         }
 
         subscriptions = []
+        notch?.close()
         pill.close()
         menuBar.remove()
     }
@@ -230,13 +234,20 @@ final class AppUI {
     }
 
     /// The host's events (Windows' App, TrayIcon and MainWindow subscriptions), on the main thread.
-    private func subscribeToHost() {
+    private func subscribeToHost(clickRipples: Bool) {
         let host = self.host
         keep(host.status.subscribe { [weak self] update in
             MainActor.assumeIsolated { self?.showStatus(update) }
         })
         keep(host.activity.subscribe { [weak self] activity in
-            MainActor.assumeIsolated { self?.pill.showMode(activity.mode, activity: activity.label) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pill.showMode(activity.mode, activity: activity.label)
+                self.notch?.update(activity.mode, dictating: self.pill.model.dictating)
+            }
+        })
+        keep(host.woke.subscribe { [weak self] _ in
+            MainActor.assumeIsolated { self?.notch?.woke() }
         })
         keep(host.dictationPreview.subscribe { [weak self] text in
             MainActor.assumeIsolated { self?.pill.showPreview(text) }
@@ -262,6 +273,11 @@ final class AppUI {
         keep(host.highlight.subscribe { [weak self] rect in
             MainActor.assumeIsolated { self?.badges?.flash(rect) }
         })
+        if clickRipples {
+            keep(host.clicked.subscribe { [weak self] rect in
+                MainActor.assumeIsolated { self?.badges?.ripple(rect) }
+            })
+        }
     }
 
     /// The app's events: notices as balloons, ThumbFree's warning in the menu while it holds, permissions for Home, and
@@ -288,6 +304,7 @@ final class AppUI {
     /// A status line: the pill shows it, the menu bar item and Home follow the mode (Windows' `Status` handlers).
     private func showStatus(_ update: AssistantStatus) {
         pill.showStatus(update)
+        notch?.update(update.mode, dictating: pill.model.dictating)
         menuBar.update(update.mode)
         window.showStatus(update)
     }

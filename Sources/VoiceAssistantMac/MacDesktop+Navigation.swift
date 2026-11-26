@@ -483,32 +483,37 @@ extension MacDesktop {
             return .fail("That changed on screen. Try again.")
         }
 
-        let outcome = try await Background.run(Self.accessibilityTimeout) { [self] token -> String? in
+        let outcome = try await Background.run(Self.accessibilityTimeout) { [self] token -> (String?, ScreenRect) in
             // The confirmed name must still be the element's name: a page drawn again must not turn "click 7" or a
             // confirmed "yes" into a click on something else.
             guard let node = try? ax.node(live.element),
                   clickableName(live.element, node, inPage: live.inPage) == element.name else {
-                return Self.changedOnScreen
+                return (Self.changedOnScreen, element.rect)
             }
 
-            return activateElement(
-                live.element, element.rect, preferSelect: element.role == .tab, inPage: live.inPage, front, token)
+            var bounds = node.frame.flatMap { $0.isEmpty ? nil : ScreenRect($0) } ?? element.rect
+            let error = activateElement(
+                live.element, element.rect, preferSelect: element.role == .tab, inPage: live.inPage, front, token,
+                aimedAt: { bounds = $0 })
+            return (error, bounds)
         }
 
         let error: String?
+        let bounds: ScreenRect?
         switch outcome {
         case .finished(let result):
-            error = result
+            (error, bounds) = result
         case .timedOut:
             log("click timed out")
             error = Self.timedOut
+            bounds = nil
         }
 
         if error == Self.unanswered {
             return .fail("\(label(front)) didn't answer, so I didn't click again.")
         }
 
-        return error.map { DesktopResult.fail("I couldn't click that (\($0)).") } ?? .ok("Clicked.")
+        return error.map { DesktopResult.fail("I couldn't click that (\($0)).") } ?? .ok("Clicked.", clickedRect: bounds)
     }
 
     /// C#'s `Activate`. A web grid's row or cell is clicked for real (`clickGridItem`), and so is an app's table or
@@ -520,7 +525,7 @@ extension MacDesktop {
     /// not.
     func activateElement(
         _ element: AnyObject, _ rect: ScreenRect, preferSelect: Bool, inPage: Bool, _ window: WindowInfo,
-        _ token: WorkToken
+        _ token: WorkToken, aimedAt: (ScreenRect) -> Void = { _ in }
     ) -> String? {
         let role: String?
         do {
@@ -533,13 +538,13 @@ extension MacDesktop {
         let isRow: Bool = role == kAXRowRole || role == kAXCellRole
         if isRow && inPage && !preferSelect {
             // Web grid rows (chat lists) only highlight when selected through Accessibility; they open on a real click.
-            return token.isCancelled ? Self.timedOut : clickGridItem(element, rect, window, token, native: false)
+            return token.isCancelled ? Self.timedOut : clickGridItem(element, rect, window, token, native: false, aimedAt)
         }
 
         if isRow && !preferSelect && !token.isCancelled {
             // An app's rows take AXSelected, but some act only on a real click (Finder's sidebar goes to the folder):
             // clicked for real when the click lands on the row itself, else selected below.
-            let clicked = clickGridItem(element, rect, window, token, native: true)
+            let clicked = clickGridItem(element, rect, window, token, native: true, aimedAt)
             if clicked == nil || clicked == Self.timedOut {
                 return clicked
             }
@@ -603,6 +608,7 @@ extension MacDesktop {
             return Self.timedOut
         }
 
+        aimedAt(rect)
         return clickAt(CGPoint(x: rect.centerX, y: rect.centerY), window, token)
     }
 
@@ -614,7 +620,8 @@ extension MacDesktop {
     /// there is asked of the window's app, where the C# asks the whole screen: `clickAt` checks no other window covers
     /// the point. Nil when it clicked, else why not.
     func clickGridItem(
-        _ element: AnyObject, _ rect: ScreenRect, _ window: WindowInfo, _ token: WorkToken, native: Bool
+        _ element: AnyObject, _ rect: ScreenRect, _ window: WindowInfo, _ token: WorkToken, native: Bool,
+        _ aimedAt: (ScreenRect) -> Void
     ) -> String? {
         if ((try? ax.actions(of: element)) ?? []).contains(AXName.scrollToVisible) {
             if token.isCancelled {
@@ -633,6 +640,7 @@ extension MacDesktop {
             target = now
         }
 
+        aimedAt(target)
         let point = CGPoint(x: target.centerX, y: target.centerY)
         var accepted = [element]
         var parent = try? ax.element(kAXParentAttribute, of: element)

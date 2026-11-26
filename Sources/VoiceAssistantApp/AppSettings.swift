@@ -148,6 +148,8 @@ public struct AppSettings: Equatable, Sendable {
     /// Windows ignores it (and leaves it out when it saves the file).
     public var dictationKey = FnTapKeys.TapKey.fn
 
+    public var wakeAndClickEffects = true
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -440,6 +442,7 @@ extension AppSettings {
         pairs("replacements", \.replacements),
         pairs("snippets", \.snippets),
         appsField,
+        flag("wakeAndClickEffects", \.wakeAndClickEffects),
         dictationKeyField,
     ]
 

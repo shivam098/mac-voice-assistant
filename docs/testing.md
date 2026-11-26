@@ -104,6 +104,14 @@ down.
 
 - [ ] **Say "Hey Jarvis".** A short tone, and the pill shows it's listening for a command. Commands then work for 30
   seconds without saying it again. Talk without "Hey Jarvis" does nothing.
+- [ ] **Watch the notch, then wake Jarvis by hand.** A recognized wake sweeps cyan to violet around the cutout; the
+  line stays while Jarvis listens. After it returns to standby, click the small button directly below the notch
+  and give a command without saying "Hey Jarvis". Focus stays in your app. With no cutout the cue is a short line
+  below the menu bar. Pausing hides the button; Right Option/Fn dictation does not trigger a wake glow.
+- [ ] **Ask Jarvis to click a named button.** A ring appears at the centre of the control after a successful click.
+  A proposed click awaiting "yes" has an outline, not a ring. With Reduce Motion on, both the wake line and click
+  ring appear without movement. To keep only the original pill and outlines, turn off **Show the notch wake button,
+  glow and click ripples** in Settings and restart.
 - [ ] **"Hey Jarvis, open Notes".** Notes opens, or comes to the front, with a new note. **"Switch to Safari"** brings
   Safari to the front.
 - [ ] **In Notes: "start typing", say a sentence or two, then "send", then "stop typing".** The words are typed into

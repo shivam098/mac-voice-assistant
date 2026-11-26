@@ -103,6 +103,25 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    func testButtonDropsSpeechFromBeforeTheWakeAndAddressesTheNextRequestToTheBrain() async throws {
+        let brain = FakeBrain()
+        let rig = HostRig(brain: brain)
+        _ = await rig.startListening()
+        rig.speech.english.always = "Tell me a joke."
+        rig.microphone.feed(TestAudio.silence(0.5) + TestAudio.tone(1))
+        rig.host.wakeFromNotch()
+        try await rig.settle()
+        rig.microphone.feed(TestAudio.silence(1))
+        try await rig.settle()
+        XCTAssertEqual(rig.speech.english.calls.count, 0)
+        XCTAssertEqual(brain.requests, 0)
+        rig.microphone.feed(TestAudio.phrase())
+        let requested = await eventually { brain.requests == 1 }
+        XCTAssertTrue(requested)
+        rig.host.cancelBrainAction()
+        await rig.close()
+    }
+
     /// Whisper's usual words for noise ("you", "thanks for watching") aren't typed from a short phrase, as on Windows;
     /// from a phrase long enough to have been said, they are.
     func testWhispersWordsForNoiseArentTypedFromAShortPhrase() async throws {

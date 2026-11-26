@@ -282,6 +282,8 @@ public final class SettingsModel: ObservableObject {
                 "listenOnStartup", "Start listening for “Hey Jarvis” when the app starts", \.listenOnStartup,
                 settings))
         fields.append(check("soundFeedback", "Short sounds when listening starts and stops", \.soundFeedback, settings))
+        fields.append(check("wakeAndClickEffects", "Show the notch wake button, glow and click ripples",
+                            \.wakeAndClickEffects, settings))
         fields.append(check("learnFromUsage", "Learn my rephrasings and favourite apps", \.learnFromUsage, settings))
 
         fields.append(
@@ -556,7 +558,7 @@ struct SettingsContent: View {
                     Theme.label(problem, size: 12, colour: Theme.danger).padding(.bottom, 10)
                 }
 
-                rows("listenOnStartup", "soundFeedback", "learnFromUsage")
+                rows("listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage")
             }
 
             section("Dictation") {

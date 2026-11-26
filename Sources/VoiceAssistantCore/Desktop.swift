@@ -20,14 +20,18 @@ public struct DesktopResult: Equatable, Sendable {
     /// The window it acted on, when known.
     public var window: WindowInfo?
 
-    public init(success: Bool, message: String, window: WindowInfo? = nil) {
+    /// Bounds at the time of a successful click; a row may have scrolled since it was listed.
+    public var clickedRect: ScreenRect?
+
+    public init(success: Bool, message: String, window: WindowInfo? = nil, clickedRect: ScreenRect? = nil) {
         self.success = success
         self.message = message
         self.window = window
+        self.clickedRect = clickedRect
     }
 
-    public static func ok(_ message: String, window: WindowInfo? = nil) -> DesktopResult {
-        DesktopResult(success: true, message: message, window: window)
+    public static func ok(_ message: String, window: WindowInfo? = nil, clickedRect: ScreenRect? = nil) -> DesktopResult {
+        DesktopResult(success: true, message: message, window: window, clickedRect: clickedRect)
     }
 
     public static func fail(_ message: String) -> DesktopResult { DesktopResult(success: false, message: message) }

@@ -23,7 +23,7 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(
             model.fields.map(\.id),
             [
-                "listenOnStartup", "soundFeedback", "learnFromUsage", "pushToTalk", "dictationKey",
+                "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
                 "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "insertMethod",
                 "dictationEndSilenceMs", "dictationVocabulary", "replacements", "snippets", "wakeWordEnabled",
                 "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey", "brainEnabled",
@@ -75,12 +75,14 @@ final class SettingsPageTests: XCTestCase {
 
         rig.now.update { $0 = PageRig.date("2026-11-26 17:05") }
         model.fields[model.index("soundFeedback")].text = "False"
+        model.fields[model.index("wakeAndClickEffects")].text = "False"
         model.fields[model.index("pasteLastHotkey")].text = "  Ctrl+Alt+V "
         XCTAssertTrue(model.save())
         XCTAssertEqual(model.message, "Saved at 17:05. Restart to apply dictation and hotkey changes.")
         XCTAssertEqual(model.messageColour, Theme.muted)
         let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
         XCTAssertFalse(saved.soundFeedback)
+        XCTAssertFalse(saved.wakeAndClickEffects)
         XCTAssertEqual(saved.pasteLastHotkey, "Ctrl+Alt+V")
         XCTAssertEqual(saved.awakeSeconds, 45, "the page showed 30, but the file's 45 wasn't edited here")
         XCTAssertEqual(saved.threads, 3)

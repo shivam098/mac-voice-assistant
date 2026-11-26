@@ -118,7 +118,7 @@ public final class InteractionController {
     var brainRequest: String?
     let brainActivity = BrainActivity()
 
-    /// The last utterance was "Hey Jarvis" on its own: the next one is addressed to Jarvis.
+    /// An explicit wake without a command: the next utterance is addressed to Jarvis.
     var brainAddressed = false
 
     /// The public call running now, to catch one that overlaps it (the class's contract).
@@ -166,6 +166,12 @@ public final class InteractionController {
 
     /// Briefly outline what was just clicked, selected or focused.
     public var onHighlight: ((ScreenRect) -> Void)?
+
+    /// Unlike a highlight, this is emitted only after the desktop successfully clicks a control.
+    public var onClicked: ((ScreenRect) -> Void)?
+
+    /// An accepted wake phrase or the explicit wake button, never just microphone activity.
+    public var onWake: (() -> Void)?
 
     /// The on-device model for requests the fixed commands don't cover; nil keeps the fixed commands only.
     public var brain: BrainModel?
@@ -234,6 +240,27 @@ public final class InteractionController {
         defer { calls.leave() }
         untypedText = nil
         return true
+    }
+
+    /// The wake button addresses the next request just like the wake phrase alone, without inventing a transcript.
+    public func wakeFromStandby() {
+        guard beginCall("wakeFromStandby") else { return }
+        defer { calls.leave() }
+        guard mode == .standby else { return }
+        clearPending()
+        onWake?()
+        listenForRequest(heard: nil)
+    }
+
+    private func listenForRequest(heard: String?) {
+        awake()
+        brainAddressed = true
+        if brainTakes {
+            brain?.prepare()
+        }
+
+        trace(heard == nil ? "wake: button" : "wake")
+        report(.info, "Yes? Say a command.", heard)
     }
 
     /// Call periodically: returns to standby when the wake word's command window has expired. False if another call
@@ -333,17 +360,13 @@ public final class InteractionController {
             return
         }
 
+        if parsed.wokeUp && mode != .dictation && confidence >= options.minCommandConfidence {
+            onWake?()
+        }
+
         if parsed.isWakeOnly {
             if mode != .dictation {
-                awake()
-                brainAddressed = true
-                if brainTakes {
-                    // A request is probably next: a sleeping model starts loading while it's said.
-                    brain?.prepare()
-                }
-
-                trace("wake")
-                report(.info, "Yes? Say a command.", heard)
+                listenForRequest(heard: heard)
             }
 
             return

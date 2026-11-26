@@ -293,7 +293,9 @@ extension InteractionController {
             return false
         }
 
-        onHighlight?(element.rect)
+        let bounds = result.clickedRect ?? element.rect
+        onHighlight?(bounds)
+        onClicked?(bounds)
         setPlace(window, appLabel(window, apps.findProfileForProcess(window.processName, window.title)))
         report(.success, "Clicked “\(label)”.", heard, place: place)
         return true

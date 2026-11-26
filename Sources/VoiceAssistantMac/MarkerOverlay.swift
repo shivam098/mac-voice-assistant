@@ -70,11 +70,11 @@ public final class ClickThroughWindows: @unchecked Sendable {
 
     public init() {}
 
-    func insert(_ number: Int) {
+    package func insert(_ number: Int) {
         lock.withLock { _ = numbers.insert(number) }
     }
 
-    func remove(_ number: Int) {
+    package func remove(_ number: Int) {
         lock.withLock { _ = numbers.remove(number) }
     }
 
@@ -148,6 +148,13 @@ public final class MarkerOverlay {
         render(newFlash: true)
     }
 
+    /// Marks a completed click, not a focus change or a proposed click awaiting confirmation.
+    public func ripple(_ rect: ScreenRect) {
+        guard !rect.isEmpty else { return }
+        if flashed != rect { flash(rect) }
+        canvas.showRipple(animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
     /// The panel's window number while it shows; nil while it's hidden.
     var windowNumber: Int? { panel.isVisible ? panel.windowNumber : nil }
 
@@ -194,6 +201,7 @@ final class OverlayCanvas: NSView {
 
     private(set) var layout: OverlayLayout?
     private let outline = NSView(frame: .zero)
+    let ring = NSView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -201,6 +209,12 @@ final class OverlayCanvas: NSView {
         outline.wantsLayer = true
         outline.isHidden = true
         addSubview(outline)
+        ring.wantsLayer = true
+        ring.isHidden = true
+        ring.layer?.cornerRadius = 15
+        ring.layer?.borderWidth = 2.5
+        ring.layer?.borderColor = NSColor.systemCyan.cgColor
+        addSubview(ring)
     }
 
     @available(*, unavailable)
@@ -213,8 +227,13 @@ final class OverlayCanvas: NSView {
     /// Draws `layout`; a new flash fades from the start again.
     func show(_ layout: OverlayLayout?, newFlash: Bool) {
         self.layout = layout
+        if newFlash || layout?.outline == nil {
+            ring.isHidden = true
+            ring.layer?.removeAllAnimations()
+        }
         if let rect = layout?.outline {
             outline.frame = rect
+            ring.frame = CGRect(x: rect.midX - 15, y: rect.midY - 15, width: 30, height: 30)
             outline.isHidden = false
             if newFlash {
                 fade()
@@ -227,6 +246,29 @@ final class OverlayCanvas: NSView {
         needsDisplay = true
     }
 
+    func showRipple(animated: Bool) {
+        guard layout?.outline != nil, let layer = ring.layer else { return }
+        ring.isHidden = false
+        layer.removeAnimation(forKey: "click")
+        guard animated else { return }
+        let duration = 0.55
+        let expand = CABasicAnimation(keyPath: "transform.scale")
+        expand.duration = duration
+        expand.fromValue = 0.35
+        expand.toValue = 1.4
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.duration = duration
+        fade.fromValue = 1
+        fade.toValue = 0
+        let ripple = CAAnimationGroup()
+        ripple.animations = [expand, fade]
+        ripple.duration = duration
+        ripple.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        ripple.fillMode = .forwards
+        ripple.isRemovedOnCompletion = false
+        layer.add(ripple, forKey: "click")
+    }
+
     /// The outline: 3 points wide, rounded, fully there for 150 ms, then fading over 850 ms.
     private func fade() {
         guard let layer = outline.layer else { return }
@@ -234,6 +276,7 @@ final class OverlayCanvas: NSView {
         layer.borderColor = Self.flashStroke.cgColor
         layer.cornerRadius = 6
         layer.removeAllAnimations()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let fading = CABasicAnimation(keyPath: "opacity")
         fading.fromValue = 1
         fading.toValue = 0

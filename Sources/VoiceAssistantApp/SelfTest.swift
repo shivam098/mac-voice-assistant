@@ -31,6 +31,7 @@ public struct SelfTestPlatform: Sendable {
 
     /// Outlines what was just clicked, selected or focused, as the app does; nil outlines nothing.
     public var flash: (@Sendable (ScreenRect) -> Void)?
+    public var ripple: (@Sendable (ScreenRect) -> Void)?
 
     public init(
         focusedText: @escaping @Sendable () -> (kind: String, text: String),
@@ -38,7 +39,8 @@ public struct SelfTestPlatform: Sendable {
         setInsertMethod: @escaping @Sendable (String) -> Void,
         missingPermissions: @escaping @Sendable () -> [String] = { [] },
         showBadges: (@Sendable ([ChoiceBadge]?) -> Void)? = nil,
-        flash: (@Sendable (ScreenRect) -> Void)? = nil
+        flash: (@Sendable (ScreenRect) -> Void)? = nil,
+        ripple: (@Sendable (ScreenRect) -> Void)? = nil
     ) {
         self.focusedText = focusedText
         self.clipboardFingerprint = clipboardFingerprint
@@ -46,6 +48,7 @@ public struct SelfTestPlatform: Sendable {
         self.missingPermissions = missingPermissions
         self.showBadges = showBadges
         self.flash = flash
+        self.ripple = ripple
     }
 
     /// This Mac: the Accessibility API, the general pasteboard, the insertion method the desktop reads, the
@@ -57,12 +60,16 @@ public struct SelfTestPlatform: Sendable {
         let missing = desktop.missingPermissions
         var showBadges: (@Sendable ([ChoiceBadge]?) -> Void)?
         var flash: (@Sendable (ScreenRect) -> Void)?
+        var ripple: (@Sendable (ScreenRect) -> Void)?
         if let overlay {
             showBadges = { badges in
                 DispatchQueue.main.async { MainActor.assumeIsolated { overlay.showBadges(badges) } }
             }
             flash = { rect in
                 DispatchQueue.main.async { MainActor.assumeIsolated { overlay.flash(rect) } }
+            }
+            ripple = { rect in
+                DispatchQueue.main.async { MainActor.assumeIsolated { overlay.ripple(rect) } }
             }
         }
 
@@ -76,7 +83,8 @@ public struct SelfTestPlatform: Sendable {
             setInsertMethod: { insertMethod.value = $0 },
             missingPermissions: { missing?().map(\.rawValue) ?? [] },
             showBadges: showBadges,
-            flash: flash)
+            flash: flash,
+            ripple: ripple)
     }
 }
 
@@ -162,6 +170,9 @@ public enum SelfTest {
             platform.showBadges?(badges)
         }
         host.highlight.subscribe { rect in platform.flash?(rect) }
+        if settings.wakeAndClickEffects {
+            host.clicked.subscribe { rect in platform.ripple?(rect) }
+        }
         await host.startForSelfTest()
         do {
             var stopOnFail = false

@@ -641,11 +641,15 @@ final class NavigationTests: XCTestCase {
 
     func testDestructiveClickWaitsForYes() async throws {
         addDeleteSession()
+        let clicked = Recorder<ScreenRect>()
+        controller.onClicked = clicked.add
         try await say("Click delete session.")
         XCTAssertEqual([], desktop.actions)
+        XCTAssertEqual(clicked.all, [], "a confirmation outline is not a click")
         XCTAssertTrue(NetText.containsOrdinalIgnoreCase(statuses.last?.message ?? "", "say “yes”"))
         try await say("Yes.")
         XCTAssertEqual(["click:50"], desktop.actions)
+        XCTAssertEqual(clicked.all, [rect(900, 400)])
     }
 
     func testDestructiveClickIsDroppedOnNoOrAnotherCommand() async throws {
@@ -658,10 +662,13 @@ final class NavigationTests: XCTestCase {
 
     func testClickRefusesWhenFocusMovedBeforeConfirmation() async throws {
         addDeleteSession()
+        let clicked = Recorder<ScreenRect>()
+        controller.onClicked = clicked.add
         try await say("Click delete session.")
         desktop.foreground = chrome
         try await say("Yes.")
         XCTAssertEqual([], desktop.actions)
+        XCTAssertTrue(clicked.all.isEmpty)
     }
 
     func testGoToAButtonNameClicksItWhenNoAppOrTabMatches() async throws {

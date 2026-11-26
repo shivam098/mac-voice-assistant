@@ -78,6 +78,11 @@ page is the board. The settings are in `~/Library/Application Support/VoiceAssis
 also opens the app on the runner and checks that it starts into its UI (`scripts/launch-check.sh`), keeping its log
 and a screenshot as the run's artifact (`launch-check`).
 
+In development builds with **notch wake feedback** (not v0.1.0), say “Hey Jarvis” or click the small waveform below
+the camera notch. A light sweeps around the notch when Jarvis wakes, and a ring marks the control it clicks. On a
+display without a notch the wake light sits below the menu bar. Both effects respect Reduce Motion; Settings ›
+General lets you turn them off.
+
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab
 runs the voice navigation acceptance tests (N1–N9) on its pages in Chrome or Safari, so leave the Mac alone while they
