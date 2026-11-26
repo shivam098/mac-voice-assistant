@@ -132,22 +132,27 @@ final class AppUITests: XCTestCase {
         await rig.close()
     }
 
-    func testNotchGeometryKeepsTheButtonBelowTheMenuOnOffsetDisplays() {
+    func testStatusGrowsDownFromTheCutoutOrTheVisibleMenuOnOffsetDisplays() {
         let frame = CGRect(x: -1600, y: 120, width: 1600, height: 1000)
         let cutout = WakeNotchLayout(
             screen: frame, visibleTop: 1087, topInset: 32, left: CGRect(x: -1600, y: 1088, width: 690, height: 32),
             right: CGRect(x: -730, y: 1088, width: 730, height: 32))
         XCTAssertTrue(cutout.wrapsCutout)
-        XCTAssertLessThan(cutout.button.maxY, 1087)
-        XCTAssertEqual(cutout.button.midX, -820, "centre on the reported camera gap, not half the screen")
+        for size in [CGSize(width: 48, height: 16), CGSize(width: 215, height: 34), CGSize(width: 420, height: 110)] {
+            let panel = cutout.statusFrame(size)
+            XCTAssertEqual(panel.maxY, 1088, "flush with the bottom of the physical cutout at every height")
+            XCTAssertEqual(panel.midX, -820, "centre on the reported camera gap, not half the screen")
+        }
         XCTAssertLessThan(cutout.glow.minX, -910)
         XCTAssertGreaterThan(cutout.glow.maxX, -730)
         XCTAssertEqual(cutout.glow.maxY, frame.maxY)
         let flat = WakeNotchLayout(screen: frame, visibleTop: 1096, topInset: 0, left: nil, right: nil)
         XCTAssertFalse(flat.wrapsCutout)
-        XCTAssertEqual(flat.button.midX, frame.midX)
-        XCTAssertLessThan(flat.button.maxY, 1096)
-        XCTAssertLessThanOrEqual(flat.glow.maxY, 1096)
+        let fallback = flat.statusFrame(CGSize(width: 2000, height: 33))
+        XCTAssertEqual(fallback.midX, frame.midX)
+        XCTAssertEqual(fallback.maxY, 1096)
+        XCTAssertTrue(frame.contains(fallback))
+        XCTAssertEqual(flat.glow.maxY, 1096)
     }
 
     @MainActor
@@ -157,15 +162,31 @@ final class AppUITests: XCTestCase {
         let notch = try XCTUnwrap(rig.ui.notch)
         let ready = await rig.startListening()
         XCTAssertTrue(ready)
-        XCTAssertEqual(notch.state, .standby)
-        XCTAssertFalse(notch.panel.ignoresMouseEvents)
-        XCTAssertFalse(notch.panel.canBecomeKey)
-        XCTAssertFalse(notch.panel.canBecomeMain)
-        let button = try XCTUnwrap(notch.panel.contentView as? NSButton)
+        let pill = rig.ui.pill
+        let panel = pill.panel
+        let layout = try XCTUnwrap(WakeNotchLayout.current())
+        XCTAssertFalse(notch.panel.isVisible, "standby has one panel, not a second wake widget")
+        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
+        XCTAssertEqual(panel.frame.midX, layout.anchor.x, accuracy: 1)
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        let fullHeight = panel.frame.height
+        let fullControl = await rig.until { Self.wakeButton(in: panel.contentView) != nil }
+        XCTAssertTrue(fullControl)
+        let header = try XCTUnwrap(Self.wakeButton(in: panel.contentView))
+        let hit = panel.convertToScreen(header.convert(header.bounds, to: nil))
+        XCTAssertTrue(hit.contains(CGPoint(x: layout.anchor.x, y: hit.midY)), "click just below the camera to wake")
+        XCTAssertGreaterThanOrEqual(panel.frame.maxX - hit.maxX, 20, "Minimize has its own hit target")
+        pill.minimizeClicked()
+        XCTAssertLessThan(panel.frame.height, fullHeight)
+        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
+        let compactControl = await rig.until { Self.wakeButton(in: panel.contentView) != nil }
+        XCTAssertTrue(compactControl)
+        let button = try XCTUnwrap(Self.wakeButton(in: panel.contentView))
         XCTAssertEqual(button.accessibilityLabel(), "Wake Jarvis")
         XCTAssertTrue(button.acceptsFirstMouse(for: nil))
         XCTAssertTrue(button.accessibilityPerformPress())
-        let awake = await rig.until { notch.state == .listening && rig.host.mode == .command }
+        let awake = await rig.until { notch.panel.isVisible && rig.host.mode == .command && pill.model.isShown }
         XCTAssertTrue(awake)
         XCTAssertTrue(notch.panel.ignoresMouseEvents)
         if let screen = NSScreen.screens.first(where: { WakeNotchLayout($0).wrapsCutout }) ?? NSScreen.main {
@@ -181,10 +202,22 @@ final class AppUITests: XCTestCase {
             return !Renderer.isBlank(image)
         }
         XCTAssertTrue(drewLight, "the panel draws visible pixels, not just a correctly placed transparent window")
+        pill.showMode(.command, activity: StatusPill.listening)
+        pill.showPreview("Preview words from the test microphone.")
+        XCTAssertGreaterThan(panel.frame.height, 16)
+        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1, "the transcript grows down, never by the Dock")
         rig.menuBar.menu.click(rig.menuBar.menu.toggle)
         let paused = await rig.until { rig.host.mode == .paused && !notch.panel.isVisible }
         XCTAssertTrue(paused)
         await rig.close()
+    }
+
+    @MainActor
+    private static func wakeButton(in view: NSView?) -> NSButton? {
+        guard let view else { return nil }
+        view.layoutSubtreeIfNeeded()
+        if let button = view as? NSButton, button.accessibilityLabel() == "Wake Jarvis" { return button }
+        return view.subviews.lazy.compactMap { wakeButton(in: $0) }.first
     }
 
     @MainActor

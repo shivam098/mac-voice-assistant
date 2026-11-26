@@ -15,6 +15,10 @@ final class UIRenderTests: XCTestCase {
         var states: [(String, StatusPill.Model)] = [("pill-01-starting", pill)]
         pill.showMode(.standby)
         states.append(("pill-02-waiting-for-hey-jarvis", pill))
+        var bilingual = pill
+        bilingual.keyName = "Right Option"
+        bilingual.setDictationLanguage(hinglish: true, accurate: true)
+        states.append(("pill-02b-standby-hi-en-accurate", bilingual))
         pill.showMode(.standby, activity: "Hearing you…")
         states.append(("pill-03-hearing-you", pill))
         pill.showMode(.command)
@@ -123,15 +127,16 @@ final class UIRenderTests: XCTestCase {
             "logo")
     }
 
-    /// The pill over a light backdrop, as on a desktop.
+    /// The real panel directly beneath a 185-point camera cutout, on a contrasting desktop.
     @MainActor
     private static func pillScene(_ model: StatusPill.Model) -> some View {
-        StatusPill.Content(display: model.display, languageHelp: "", minimize: {})
-            .padding(20)
-            .background(
-                LinearGradient(
-                    colors: [Color(white: 0.93), Color(white: 0.62)], startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
+        VStack(spacing: 0) {
+            Rectangle().fill(.black).frame(width: 185, height: 30)
+            StatusPill.Content(model: model, neckWidth: 185, widthLimit: 560, languageHelp: "", wake: nil, minimize: {})
+        }
+        .frame(width: 600, height: 160, alignment: .top)
+        .background(LinearGradient(colors: [Color(white: 0.82), Color(white: 0.52)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 
     @MainActor

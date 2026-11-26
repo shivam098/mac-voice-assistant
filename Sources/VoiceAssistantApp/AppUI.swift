@@ -140,11 +140,14 @@ final class AppUI {
         self.host = host
         self.paths = paths
         self.parts = parts
-        notch = settings.wakeAndClickEffects && settings.wakeWordEnabled ? WakeNotch(wake: host.wakeFromNotch) : nil
+        let hasWakeControl = settings.wakeAndClickEffects && settings.wakeWordEnabled
+        notch = hasWakeControl ? WakeNotch() : nil
+        let wake: (@MainActor () -> Void)?
+        if hasWakeControl { wake = { host.wakeFromNotch() } } else { wake = nil }
         let keys = Self.keyNames(settings)
         pill = StatusPill.Panel(
             commandModeIsIdle: !settings.wakeWordEnabled, keyName: keys.dictation, languageKeys: keys.hotkeys.language,
-            minimized: StateFlags.isSet(paths.overlayMinimizedFlag))
+            minimized: StateFlags.isSet(paths.overlayMinimizedFlag), wake: wake)
         menuBar = parts.menuBar(keys.hotkeys, menuActions())
         window = parts.window({ [weak self] (message: String, warning: Bool) in
             self?.menuBar.showBalloon(message, warning: warning)

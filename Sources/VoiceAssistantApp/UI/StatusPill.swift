@@ -3,12 +3,12 @@ import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
 
-/// The status pill at the bottom of the screen (windows-voice-assistant `OverlayWindow`): whether the assistant is
+/// The status panel below the notch (windows-voice-assistant `OverlayWindow`): whether the assistant is
 /// waiting for "Hey Jarvis", listening for a command, typing or paused; a dictation's level meter, the words heard so
 /// far and "Transcribing…"; and messages, with what was heard and where the assistant acted. It's on screen all the
 /// time unless minimized, and then only while there's something to show. `Model` decides what it shows, with the same
 /// states, texts, colours and timings as Windows; `Panel` puts that on screen. ThumbFree's pill (ThumbFreeMac `Pill`)
-/// is the dictation-only version of the same Windows pill: its colours and its placing are used here.
+/// is the dictation-only version of the same Windows pill and shares its colours.
 public enum StatusPill {
     /// The activity while a dictation records: the level meter, the words heard so far and how to finish (Windows'
     /// `DictationLabels.Listening`, which the assistant host sends).
@@ -126,6 +126,8 @@ public enum StatusPill {
 
         /// "Transcribing" with its moving dots is showing.
         public var isTranscribing: Bool { activity == StatusPill.transcribing }
+
+        var waitingForWake: Bool { started && mode == .standby && !dictating && activity == nil }
 
         /// Minimizes the pill or brings it back (Windows' `Minimized`). True when that changed it.
         @discardableResult

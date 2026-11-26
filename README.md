@@ -69,7 +69,7 @@ never replaced.
 `VoiceAssistant-<version>.dmg` in `dist/`. The App workflow runs it for every pull request and every change to `main`
 that touches the app, and keeps the `.dmg` as the run's artifact (`VoiceAssistant-dmg`). To try one, open the `.dmg`,
 drag the app to Applications, open it, and the first time choose System Settings › Privacy & Security › Open Anyway.
-It opens at Home, with its icon in the menu bar and the status pill at the bottom of the screen. Home lists what macOS
+It opens at Home, with its icon in the menu bar and a floating status panel. Home lists what macOS
 hasn't allowed yet, each with a button that asks for it: the microphone, and Accessibility (System Settings › Privacy &
 Security › Accessibility) to open apps and type. The first time, it downloads the speech model (about 264 MB). Then
 "Hey Jarvis" and tap-to-dictate with Fn work, reminders pop up as cards, and what happens is in the log
@@ -78,10 +78,12 @@ page is the board. The settings are in `~/Library/Application Support/VoiceAssis
 also opens the app on the runner and checks that it starts into its UI (`scripts/launch-check.sh`), keeping its log
 and a screenshot as the run's artifact (`launch-check`).
 
-In development builds with **notch wake feedback** (not v0.1.0), say “Hey Jarvis” or click the small waveform below
-the camera notch. A light sweeps around the notch when Jarvis wakes, and a ring marks the control it clicks. On a
-display without a notch the wake light sits below the menu bar. Both effects respect Reduce Motion; Settings ›
-General lets you turn them off.
+In this development build (not v0.1.0), the status panel hangs from the camera notch. In standby, click **Jarvis**
+or say “Hey Jarvis”; a light traces the cutout. The language badge sits beside the name, and live words and results
+expand downward.
+Minimize it to leave just a small wake handle in standby. A ring marks a control Jarvis clicks. On a display without
+a notch, the panel attaches below the menu bar. Settings › General lets you turn off the wake and click effects
+without moving the panel.
 
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab
