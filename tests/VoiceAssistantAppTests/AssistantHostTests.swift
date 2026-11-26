@@ -307,6 +307,34 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    func testNotchPauseNeverResumesEvenWhenOnlyTheDictationKeyOpenedTheMic() async throws {
+        var settings = HostRig.settings()
+        settings.listenOnStartup = false
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        rig.host.start()
+        try await rig.settle()
+        rig.host.beginDictationCapture(8)
+        try await rig.settle()
+        XCTAssertEqual(rig.host.mode, .paused)
+        XCTAssertTrue(rig.microphone.isRunning)
+        rig.microphone.feed(TestAudio.tone(1))
+
+        rig.host.pauseFromNotch()
+        rig.host.pauseFromNotch()
+        try await rig.settle()
+        XCTAssertFalse(rig.microphone.isRunning)
+        XCTAssertEqual(rig.log.stopped, [8])
+        XCTAssertTrue(rig.desktop.typed.isEmpty)
+        XCTAssertTrue(rig.speech.english.calls.isEmpty)
+
+        rig.host.toggleListening()
+        try await rig.settle()
+        XCTAssertEqual(rig.host.mode, .standby)
+        XCTAssertTrue(rig.microphone.isRunning)
+        await rig.close()
+    }
+
     func testADictationBeforeTheModelHasLoadedSaysSoAndStopsTheKeys() async throws {
         let rig = HostRig()
         await rig.host.startForSelfTest()

@@ -103,6 +103,9 @@ down.
   keyboard from the app you're typing in.
 - [ ] **Turn on Reduce motion** (System Settings › Accessibility › Display). The pill and the reminder cards appear
   without fading.
+- [ ] **Check the active glass over light and dark windows.** There's one native glass surface on macOS 26+
+  when built with the 26 SDK. Its labels and Pause button stay legible; Reduce Transparency makes it opaque and
+  Increase Contrast strengthens its outline. None of these settings reveals the idle bubble.
 
 ### "Hey Jarvis" and commands
 
@@ -174,6 +177,9 @@ the dictation engine in much more depth (microphones, keyboard layouts, the clip
 
 ### Pause, paste last and the hotkeys
 
+- [ ] **Click Pause (Ⅱ) in the active bubble.** The bubble disappears and the microphone turns off without taking
+  keyboard focus. Try during a Right Option recording too: it discards that recording without typing. The button
+  never resumes listening; use the menu bar or ⌃⇧Space. Esc's existing cancellation behavior is unchanged.
 - [ ] **⌃⇧Space.** Listening pauses: the pill says so, the orange microphone dot goes, and "Hey Jarvis" does nothing.
   ⌃⇧Space again resumes.
 - [ ] **Pause listening, then tap Fn.** Dictation still works while paused.

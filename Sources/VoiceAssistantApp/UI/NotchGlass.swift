@@ -38,44 +38,60 @@ struct WakeNotchLayout {
     }
 }
 
-/// One lens beneath the real camera: a dark neck, a translucent face and a thin band of refracted light.
-struct NotchGlass: View {
+/// The camera is the dark cap. The system draws one material behind the controls, never glass on each button.
+struct NotchGlass: ViewModifier {
     let neckWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    var body: some View {
-        Group {
-            if reduceMotion || !Motion.isEnabled {
-                lens(shift: 0)
-            } else {
-                TimelineView(.animation(minimumInterval: 1 / 20.0)) { clock in
-                    let t = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5)
-                    lens(shift: 0.09 * sin(t * 2 * .pi / 5))
+    func body(content: Content) -> some View {
+        let edge = StatusPill.IslandEdge(neckWidth: neckWidth)
+        content
+            .background { material(in: edge).allowsHitTesting(false).accessibilityHidden(true) }
+            .overlay {
+                if contrast == .increased {
+                    edge.stroke(.primary.opacity(0.75), lineWidth: 2).clipShape(edge)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+            .overlay(alignment: .bottom) {
+                reflection.frame(height: 10).clipShape(Capsule())
+                    .padding(.horizontal, 12).allowsHitTesting(false).accessibilityHidden(true)
+            }
     }
 
-    private func lens(shift: CGFloat) -> some View {
+    @ViewBuilder private func material(in edge: StatusPill.IslandEdge) -> some View {
+        if reduceTransparency {
+            edge.fill(.background)
+        } else {
+            // CI still supports Xcode 16.4, whose SwiftUI SDK predates Liquid Glass.
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                Color.clear.glassEffect(.regular, in: edge)
+            } else {
+                edge.fill(.regularMaterial)
+            }
+            #else
+            edge.fill(.regularMaterial)
+            #endif
+        }
+    }
+
+    @ViewBuilder private var reflection: some View {
+        if reduceMotion || !Motion.isEnabled {
+            prism(shift: 0)
+        } else {
+            TimelineView(.animation(minimumInterval: 1 / 20.0)) { clock in
+                let t = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5)
+                prism(shift: 0.09 * sin(t * 2 * .pi / 5))
+            }
+        }
+    }
+
+    private func prism(shift: CGFloat) -> some View {
         Canvas { context, size in
             let w = size.width, h = size.height
-            let edge = StatusPill.IslandEdge(neckWidth: neckWidth).path(in: CGRect(origin: .zero, size: size))
-            context.clip(to: edge)
-            let slate = Color(red: 0.16, green: 0.18, blue: 0.24)
-            let body = Gradient(stops: [
-                .init(color: .black, location: 0),
-                .init(color: .black.opacity(reduceTransparency ? 1 : 0.83), location: 0.34),
-                .init(color: slate.opacity(reduceTransparency ? 1 : 0.62), location: 0.83),
-                .init(color: .black.opacity(reduceTransparency ? 1 : 0.78), location: 1),
-            ])
-            context.fill(edge, with: .linearGradient(body, startPoint: .zero, endPoint: CGPoint(x: 0, y: h)))
-            let rim = Gradient(colors: [.clear, .white.opacity(0.10), .white.opacity(0.58), .white.opacity(0.17)])
-            context.stroke(edge, with: .linearGradient(rim, startPoint: .zero, endPoint: CGPoint(x: 0, y: h)),
-                           lineWidth: 1.8)
-
             var band = Path()
             band.move(to: CGPoint(x: 6, y: h - 10))
             band.addCurve(to: CGPoint(x: w - 6, y: h - 10),
@@ -84,7 +100,7 @@ struct NotchGlass: View {
             let prism = GraphicsContext.Shading.linearGradient(spectrum,
                 startPoint: CGPoint(x: w * shift, y: h), endPoint: CGPoint(x: w * (1 + shift), y: h))
             var bloom = context
-            bloom.opacity = 0.65
+            bloom.opacity = 0.35
             bloom.addFilter(.blur(radius: 3))
             bloom.stroke(band, with: prism, lineWidth: 4)
             context.stroke(band, with: prism, lineWidth: 1.5)

@@ -395,6 +395,21 @@ public final class AssistantHost: @unchecked Sendable {
         }
     }
 
+    /// The notch button is pause-only, including during a tap recording that started with voice listening off.
+    func pauseFromNotch() {
+        cancelPendingWork()
+        enqueue { [self] in
+            if capturing.value {
+                let id = captureId.value
+                try await endCapture(cancel: true)
+                raise(captureStopped, id)
+            } else if parts.microphone.isRunning {
+                await stopMicrophone()
+            }
+            setListening(false)
+        }
+    }
+
     /// Only a live standby session can be woken. Audio collected before the click isn't a request.
     func wakeFromNotch() {
         let session = generation.value

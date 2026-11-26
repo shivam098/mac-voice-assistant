@@ -105,13 +105,15 @@ extension AssistantHost {
             releaseAccurateIfUnused()
         }
 
-        await stopPreview()
-        let audio = captured.exchange([])
         if captureStartedMicrophone || pausePending.value || controller.mode == .paused {
-            // Close the microphone if the dictation opened it, or if listening was paused while recording.
+            // Release the microphone before waiting for a live preview pass that might still be transcribing.
             captureStartedMicrophone = false
             await stopMicrophone()
-        } else {
+        }
+
+        await stopPreview()
+        let audio = captured.exchange([])
+        if parts.microphone.isRunning {
             // Voice listening carries on; drop any half-heard phrase from before the key was tapped, and any phrase
             // the segmenter finished while the live preview was being stopped.
             generation.update { $0 += 1 }

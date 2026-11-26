@@ -74,13 +74,14 @@ final class UIRenderTests: XCTestCase {
     }
 
     @MainActor
-    func testGlassIsAbsentInStandbyAndAttachedWhileActive() {
+    func testGlassIsAbsentInStandbyAndAttachedWhileActive() async throws {
         let reduceMotion = Motion.reduceMotion
         Motion.reduceMotion = { true }
         defer { Motion.reduceMotion = reduceMotion }
-        for (name, cutout, awake, recording) in [
-            ("glass-standby", true, false, false), ("glass-listening", true, true, false),
-            ("glass-dictation", true, false, true), ("glass-no-cutout", false, true, false),
+        for (name, cutout, awake, recording, scheme) in [
+            ("glass-standby", true, false, false, ColorScheme.light), ("glass-listening", true, true, false, .light),
+            ("glass-listening-dark", true, true, false, .dark), ("glass-dictation", true, false, true, .dark),
+            ("glass-no-cutout", false, true, false, .light),
         ] {
             var model = StatusPill.Model(keyName: "Right Option", minimized: true)
             model.showMode(.standby)
@@ -103,13 +104,18 @@ final class UIRenderTests: XCTestCase {
                 }
                 StatusPill.Content(model: model, surface: model.surface(glassEnabled: true, canWake: true),
                                    neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
-                                   languageHelp: "", wake: {}, minimize: {})
+                                   languageHelp: "", wake: {}, minimize: {}, pause: {})
             }
+            .environment(\.colorScheme, scheme)
             .frame(width: 400, height: 150, alignment: .top)
             .background(LinearGradient(colors: [Color(red: 0.18, green: 0.28, blue: 0.48),
                                                 Color(red: 0.69, green: 0.53, blue: 0.57)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))
-            Renderer.render(sample, name)
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(sample, name, scheme: scheme)
+            } else {
+                Renderer.render(sample, name)
+            }
         }
     }
 

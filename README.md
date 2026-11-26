@@ -80,7 +80,11 @@ and a screenshot as the run's artifact (`launch-check`).
 
 In this development build (not v0.1.0), **nothing is drawn at the notch in standby**. Say “Hey Jarvis”, click just
 below the middle of the camera, or start dictating with your configured key. One translucent glass bubble opens
-under the camera, with a thin rainbow reflection. Your words and results expand downward without taking focus.
+under the camera, with a thin rainbow reflection. On macOS 26 and later, builds made with the macOS 26 SDK use
+[Apple's Liquid Glass](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views);
+older systems and SDKs use a standard system material. Your words and results expand downward without taking focus.
+Click **Pause** (Ⅱ) in the bubble to turn off the microphone, discarding a dictation still being recorded.
+Resume from the menu bar or with **Control–Shift–Space**. Esc still cancels dictation or an AI action.
 The bubble disappears when the interaction ends; ambient speech doesn't bring it back. Without a notch it opens
 below the middle of the menu bar. Reduce Motion keeps the reflection still. Menu › **Show expanded notch details**
 adds what Jarvis heard and where it acted. Settings › General can turn off the glass, click-to-wake and click ripples.

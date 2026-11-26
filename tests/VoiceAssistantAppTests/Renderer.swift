@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import SwiftUI
 import XCTest
 
@@ -35,6 +36,40 @@ enum Renderer {
     static func render(_ view: NSView, size: CGSize, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
         guard let bitmap = draw(view, size: size, name, file: file, line: line) else { return }
         save(bitmap, name, file: file, line: line)
+    }
+
+    /// AppKit's cached drawing exposes the compositor's intermediate maps, not the finished Liquid Glass.
+    /// Capture only this test's opaque fixture window, including its synthetic backdrop, never the display.
+    @available(macOS 14.4, *)
+    static func renderGlassFixture<Content: View>(_ view: Content, _ name: String, scheme: ColorScheme) async throws {
+        let host = NSHostingView(rootView: view)
+        let size = host.fittingSize
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        let frame = CGRect(x: screen.minX + 8, y: screen.minY + 8, width: size.width, height: size.height)
+        let window = NSPanel(contentRect: frame,
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.isOpaque = true
+        window.backgroundColor = .windowBackgroundColor
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let content = try await SCShareableContent.currentProcess
+        let fixture = try XCTUnwrap(content.windows.first { Int($0.windowID) == window.windowNumber }, name)
+        let config = SCStreamConfiguration()
+        let filter = SCContentFilter(desktopIndependentWindow: fixture)
+        config.width = Int(size.width * CGFloat(filter.pointPixelScale))
+        config.height = Int(size.height * CGFloat(filter.pointPixelScale))
+        config.ignoreShadowsSingleWindow = true
+        config.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        save(NSBitmapImageRep(cgImage: image), name, file: #filePath, line: #line)
     }
 
     private static func draw(

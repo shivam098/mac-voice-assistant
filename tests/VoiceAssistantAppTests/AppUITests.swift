@@ -178,7 +178,8 @@ final class AppUITests: XCTestCase {
             XCTAssertTrue(Renderer.isBlank(image), "no idle dot, rim, or pill")
             XCTAssertLessThanOrEqual(try XCTUnwrap(image.colorAt(x: 0, y: 0)).alphaComponent, 1.0 / 255)
         }
-        let button = try XCTUnwrap(Self.wakeButton(in: panel.contentView))
+        XCTAssertNil(Self.notchButton("Pause listening", in: panel.contentView))
+        let button = try XCTUnwrap(Self.notchButton("Wake Jarvis", in: panel.contentView))
         let hit = panel.convertToScreen(button.convert(button.bounds, to: nil))
         let point = CGPoint(x: layout.anchor.x, y: idleFrame.minY + 1)
         XCTAssertTrue(hit.contains(point))
@@ -197,28 +198,38 @@ final class AppUITests: XCTestCase {
             return !Renderer.isBlank(image)
         }
         XCTAssertTrue(drewGlass)
-        pill.showStatus(AssistantStatus(mode: .standby, kind: .info, message: HostRig.listening))
-        XCTAssertEqual(panel.frame, idleFrame, "return to standby even while the status message is fresh")
-        XCTAssertFalse(pill.isOnScreen)
-        pill.showMode(.standby, activity: StatusPill.listening)
+        let pause = try XCTUnwrap(Self.notchButton("Pause listening", in: panel.contentView))
+        XCTAssertGreaterThanOrEqual(pause.bounds.width, 28)
+        XCTAssertTrue(pause.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(pause.accessibilityPerformPress())
+        let paused = await rig.until { rig.host.mode == .paused && !rig.hostRig.microphone.isRunning && !panel.isVisible }
+        XCTAssertTrue(paused)
+        rig.menuBar.menu.click(rig.menuBar.menu.toggle)
+        let resumed = await rig.until { rig.host.mode == .standby && pill.surface == .wakeTarget }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(panel.frame, idleFrame, "no visible bubble on resume")
+        rig.host.beginDictationCapture(19)
+        let recording = await rig.until { pill.model.dictating }
+        XCTAssertTrue(recording)
         pill.showPreview("Preview words from the test microphone.")
         XCTAssertEqual(pill.surface, .glass)
         XCTAssertGreaterThan(panel.frame.height, idleFrame.height)
         XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1, "the transcript grows down, never by the Dock")
-        pill.showMode(.standby)
-        XCTAssertFalse(pill.isOnScreen)
-        rig.menuBar.menu.click(rig.menuBar.menu.toggle)
-        let paused = await rig.until { rig.host.mode == .paused && !panel.isVisible }
-        XCTAssertTrue(paused)
+        let pauseRecording = try XCTUnwrap(Self.notchButton("Pause listening", in: panel.contentView))
+        XCTAssertTrue(pauseRecording.accessibilityPerformPress())
+        let ended = await rig.until { rig.host.mode == .paused && !rig.hostRig.microphone.isRunning && !panel.isVisible }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(rig.hostRig.log.stopped, [19])
+        XCTAssertTrue(rig.hostRig.desktop.typed.isEmpty)
         await rig.close()
     }
 
     @MainActor
-    private static func wakeButton(in view: NSView?) -> NSButton? {
+    private static func notchButton(_ label: String, in view: NSView?) -> NSButton? {
         guard let view else { return nil }
         view.layoutSubtreeIfNeeded()
-        if let button = view as? NSButton, button.accessibilityLabel() == "Wake Jarvis" { return button }
-        return view.subviews.lazy.compactMap { wakeButton(in: $0) }.first
+        if let button = view as? NSButton, button.accessibilityLabel() == label { return button }
+        return view.subviews.lazy.compactMap { notchButton(label, in: $0) }.first
     }
 
     @MainActor

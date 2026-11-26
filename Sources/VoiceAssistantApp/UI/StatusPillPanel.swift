@@ -17,6 +17,7 @@ extension StatusPill {
         let panel: FloatingPanel
         let glassEnabled: Bool
         private let wake: (@MainActor () -> Void)?
+        private let pause: (@MainActor () -> Void)?
         private var layout: WakeNotchLayout?
         private let host: FirstClickHostingView<Content>
         private let measure: NSHostingController<Content>
@@ -32,7 +33,8 @@ extension StatusPill {
         ///   - minimized: Starts minimized (the pill's state flag), without showing first.
         public init(
             commandModeIsIdle: Bool = false, keyName: String = "Fn", languageKeys: String = "⌃⇧H",
-            minimized: Bool = false, glassEnabled: Bool = false, wake: (@MainActor () -> Void)? = nil
+            minimized: Bool = false, glassEnabled: Bool = false, wake: (@MainActor () -> Void)? = nil,
+            pause: (@MainActor () -> Void)? = nil
         ) {
             let model = Model(commandModeIsIdle: commandModeIsIdle, keyName: keyName, minimized: minimized)
             let content = Content(model: model, surface: .hidden, neckWidth: 0, widthLimit: 560, languageHelp: "",
@@ -42,9 +44,11 @@ extension StatusPill {
             self.languageKeys = languageKeys
             self.glassEnabled = glassEnabled
             self.wake = wake
+            self.pause = pause
             self.host = host
             measure = NSHostingController(rootView: content)
             panel = FloatingPanel.make(host)
+            if glassEnabled { panel.appearance = nil }
             super.init()
             NotificationCenter.default.addObserver(
                 self, selector: #selector(screensChanged(_:)), name: NSApplication.didChangeScreenParametersNotification,
@@ -181,8 +185,7 @@ extension StatusPill {
             let content = Content(
                 model: model, surface: surface, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
                 languageHelp: "Dictation is in Hindi + English (\(languageKeys) switches back to English)",
-                wake: wake,
-                minimize: { [weak self] in self?.minimizeClicked() })
+                wake: wake, minimize: { [weak self] in self?.minimizeClicked() }, pause: pause)
             host.rootView = content
             guard surface != .hidden else {
                 measure.rootView = content
@@ -228,6 +231,7 @@ extension StatusPill {
         let languageHelp: String
         let wake: (@MainActor () -> Void)?
         let minimize: @MainActor () -> Void
+        var pause: (@MainActor () -> Void)? = nil
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var display: Display { model.display }
@@ -243,14 +247,14 @@ extension StatusPill {
                 Color.clear.frame(width: 0, height: 0)
             case .wakeTarget:
                 if let wake {
-                    WakeTarget(wake: wake, help: wakeHelp)
-                        .frame(width: min(48, widthLimit), height: 16)
+                    NotchButton(label: "Wake Jarvis", help: wakeHelp, action: wake)
+                        .frame(width: min(48, widthLimit), height: 20)
                         // WindowServer passes clicks through zero-alpha pixels. One alpha step keeps only this
                         // small button hittable without a visible handle, rim, or hover effect.
                         .background(Color.black.opacity(1.0 / 255))
                 }
             case .glass:
-                status.background { NotchGlass(neckWidth: neckWidth) }
+                status.modifier(NotchGlass(neckWidth: neckWidth))
             case .plain:
                 plainStatus
             }
@@ -300,19 +304,26 @@ extension StatusPill {
                         if let dots = display.dots { Text(dots).frame(width: 13, alignment: .leading) }
                     }
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(surface == .glass ? Color.primary : .white)
                     .lineLimit(1)
                     if let badge = display.badge {
                         Text(badge)
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color(Colour.badgeText))
+                            .foregroundStyle(surface == .glass ? Color.primary : Color(Colour.badgeText))
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background { Capsule().fill(Color(Colour.badge)) }
+                            .background { Capsule().fill(surface == .glass ? Color.primary.opacity(0.10) : Color(Colour.badge)) }
                             .help(languageHelp)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(display.mode)
+                if surface == .glass, let pause {
+                    NotchButton(label: "Pause listening",
+                                help: model.dictating && !model.isTranscribing
+                                    ? "Discard this recording and turn off the microphone." : "Turn off the microphone.",
+                                action: pause, symbol: "pause.fill")
+                        .frame(width: 28, height: 28)
+                }
                 if expanded {
                     MinimizeButton(action: minimize, compactGlass: surface == .glass)
                 }
@@ -330,7 +341,7 @@ extension StatusPill {
                 }
                 .frame(height: 18)
             } else if surface == .glass && !display.dotPulses {
-                Image(systemName: "waveform").font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+                Image(systemName: "waveform").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
             } else if let dot = display.dot, display.dotPulses, !reduceMotion && Motion.isEnabled {
                 PulsingDot(colour: dot)
             } else if let dot = display.dot {
@@ -346,13 +357,14 @@ extension StatusPill {
 
                 if let preview = display.preview {
                     Limited(width: 440) {
-                        Text(preview).font(.system(size: 13)).foregroundStyle(Color(Colour.text)).lineLimit(3)
+                        Text(preview).font(.system(size: 13))
+                            .foregroundStyle(surface == .glass ? Color.primary : Color(Colour.text)).lineLimit(3)
                     }
                     .opacity(display.previewOpacity)
                 }
 
                 if let hint = display.hint {
-                    Text(hint).font(.system(size: 11)).foregroundStyle(Color(Colour.muted))
+                    Text(hint).font(.system(size: 11)).foregroundStyle(surface == .glass ? Color.secondary : Color(Colour.muted))
                 }
 
                 if let message = display.message {
@@ -370,7 +382,7 @@ extension StatusPill {
             Limited(width: 500) {
                 Text(text)
                     .font(italic ? Font.system(size: size).italic() : Font.system(size: size))
-                    .foregroundStyle(Color(colour))
+                    .foregroundStyle(surface == .glass ? (italic ? Color.secondary : .primary) : Color(colour))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -402,34 +414,40 @@ extension StatusPill {
         }
     }
 
-    /// A native first-click and VoiceOver target just below the notch. Standby draws no bubble or tooltip.
-    private struct WakeTarget: NSViewRepresentable {
-        let wake: @MainActor () -> Void
+    /// Both buttons respond on the first click without taking focus. Only the active control has a visible label.
+    private struct NotchButton: NSViewRepresentable {
+        let label: String
         let help: String
+        let action: @MainActor () -> Void
+        var symbol: String? = nil
 
         func makeNSView(context: Context) -> Button {
             let button = Button()
-            button.isBordered = false
-            button.isTransparent = true
             button.refusesFirstResponder = true
-            button.setAccessibilityLabel("Wake Jarvis")
+            button.bezelStyle = .toolbar
+            button.imagePosition = .imageOnly
             button.target = button
             button.action = #selector(Button.press)
             return button
         }
 
         func updateNSView(_ button: Button, context: Context) {
-            button.wake = wake
+            button.pressAction = action
+            button.isTransparent = symbol == nil
+            button.isBordered = symbol != nil
+            button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            button.setAccessibilityLabel(label)
             button.setAccessibilityHelp(help)
+            button.toolTip = symbol == nil ? nil : "\(label): \(help)"
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: Button, context: Context) -> CGSize? {
-            proposal.replacingUnspecifiedDimensions(by: CGSize(width: 44, height: 16))
+            proposal.replacingUnspecifiedDimensions(by: CGSize(width: 28, height: 28))
         }
 
         final class Button: NSButton {
-            var wake: (@MainActor () -> Void)?
-            @objc func press() { wake?() }
+            var pressAction: (@MainActor () -> Void)?
+            @objc func press() { pressAction?() }
             override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
             override func accessibilityPerformPress() -> Bool {
                 guard isEnabled, let action else { return false }
