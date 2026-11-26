@@ -295,6 +295,10 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
   dashes and spelling.
 - [ ] **VoiceOver (⌘F5) on Home and Settings.** The menus, boxes and buttons say what they're for ("Dictation
   language", "Allow Microphone"), and the sidebar says which page is open.
+- [ ] **Switch System Settings › Appearance between Light and Dark** with the window open. It follows at once: the
+  sidebar, cards, text and buttons stay legible, and the board's notes stay paper-coloured with dark text. With
+  **Increase contrast** on, the cards get a stronger outline; with **Reduce transparency** on, the sidebar is opaque.
+  Each page has at most one accent-coloured button. Narrow the window: Home's two side-by-side cards stack.
 
 ### ThumbFree for Mac side by side
 

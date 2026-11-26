@@ -38,10 +38,14 @@ This page records the Mac decisions made since, the shape of the code, and the o
 - Reminders pop up as cards in the bottom-right corner, as on Windows, with **Done**, **Snooze 10 min** and **Open
   board**: floating panels that never take the focus and stay until they're answered, which Notification Center's
   banners don't, and they need no permission.
-- The window looks as on Windows and stays light whatever the Mac's appearance. Closing it hides it (the assistant
+- The window is a modern Mac window rather than Windows' light-only one, as Apple's Human Interface Guidelines ask: the
+  system's sidebar (a floating glass panel on macOS 26 and later) with SF Symbols, the system's text styles, colours
+  and controls, one prominent button per page, and Light or Dark appearance as the Mac is set (the board's notes stay
+  paper-coloured). The floating reminder cards and balloon keep Windows' look. Closing it hides it (the assistant
   keeps running in the menu bar), **Settings…** is ⌘, and **Quit Voice Assistant** is ⌘Q. Home adds a card for the
   permissions macOS hasn't given yet (the microphone, Accessibility, and Input Monitoring when the Fn key needs it),
-  whose buttons ask macOS, then open System Settings. The window opens at Home when the app starts, unless it started
+  whose buttons ask macOS, then open System Settings, and which says what to do when a new build is refused a
+  permission that's switched on for an older copy. The window opens at Home when the app starts, unless it started
   at login, and then too while a permission is missing.
 - What Windows says in tray balloons (a hotkey another app has, the Fn key the app can't see yet, ThumbFree running too,
   a failed restart, a change the board can't save) shows in a balloon under the menu bar icon, one at a time as

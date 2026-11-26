@@ -586,16 +586,16 @@ struct SettingsContent: View {
                 Theme.label("Voice Assistant listens with the input chosen in System Settings › Sound.")
                     .padding(.bottom, 6)
                 Button("Open Sound settings") { model.openSoundSettings() }
-                    .buttonStyle(ThemeButtonStyle.standard)
+                    .buttonStyle(.bordered)
                     .padding(.bottom, 10)
             }
 
             WrapStack(spacing: 8, lineSpacing: 8) {
-                Button("Save and restart") { model.saveAndRestart() }.buttonStyle(ThemeButtonStyle.primary)
-                Button("Save") { model.save() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Open settings file") { model.openSettingsFile() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Open logs folder") { model.openLogsFolder() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Forget what I've learned") { model.forgetLearned() }.buttonStyle(ThemeButtonStyle.standard)
+                Button("Save and restart") { model.saveAndRestart() }.buttonStyle(.borderedProminent)
+                Button("Save") { model.save() }.buttonStyle(.bordered)
+                Button("Open settings file") { model.openSettingsFile() }.buttonStyle(.bordered)
+                Button("Open logs folder") { model.openLogsFolder() }.buttonStyle(.bordered)
+                Button("Forget what I've learned") { model.forgetLearned() }.buttonStyle(.bordered)
             }
             .padding(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
             Theme.label(Self.savingNote, size: 12, colour: Theme.muted)
@@ -606,13 +606,10 @@ struct SettingsContent: View {
         .frame(maxWidth: 760, alignment: .leading)
     }
 
-    /// A card with its title, 15 points and semibold, and its rows.
+    /// A card with its title in the system's title 3 style, and its rows.
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color(Theme.text))
-                .padding(.bottom, 10)
+            Theme.title(title).padding(.bottom, 10)
             content()
         }
         .themeCard()
@@ -670,7 +667,11 @@ struct SettingsFieldView: View {
                 PlainTextBox(text: $field.text, label: field.label)
                     .padding(4)
                     .frame(width: 460, height: Self.height(field.text))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color(Theme.border), lineWidth: 1)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)))
         }
     }
 
@@ -725,15 +726,15 @@ struct BrainCardView: View {
             Theme.label(card.text, colour: card.isError ? Theme.danger : Theme.text)
             WrapStack(spacing: 8, lineSpacing: 8) {
                 if card.showsDownload {
-                    Button("Download (one time)", action: download).buttonStyle(ThemeButtonStyle.primary)
+                    Button("Download (one time)", action: download).buttonStyle(.borderedProminent)
                 }
 
                 if card.showsStop {
-                    Button("Stop download", action: stop).buttonStyle(ThemeButtonStyle.standard)
+                    Button("Stop download", action: stop).buttonStyle(.bordered)
                 }
 
                 if card.showsFolder {
-                    Button("Open its folder", action: openFolder).buttonStyle(ThemeButtonStyle.standard)
+                    Button("Open its folder", action: openFolder).buttonStyle(.bordered)
                 }
             }
             .padding(.top, 6)

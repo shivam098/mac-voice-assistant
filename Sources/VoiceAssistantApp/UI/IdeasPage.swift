@@ -677,8 +677,8 @@ struct BoardColumnView: View {
     var body: some View {
         let glowing: Bool = model.glowing == column.list
         let target: Bool = model.dropTarget?.list == column.list
-        let outline: Colour = glowing || target ? Theme.accent : Theme.border
-        let shape = RoundedRectangle(cornerRadius: 8)
+        let outline: Color = glowing || target ? .accentColor : Color(nsColor: .separatorColor)
+        let shape = RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             title
             addBox
@@ -687,16 +687,14 @@ struct BoardColumnView: View {
         // Windows' border is outside its padding; SwiftUI draws it inside, so the padding is a point more.
         .padding(13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(Color(Theme.card)))
-        .overlay(shape.strokeBorder(Color(outline), lineWidth: 1))
+        .background(shape.fill(Theme.cardFill))
+        .overlay(shape.strokeBorder(outline, lineWidth: glowing || target ? 2 : 0.5))
         .boardFrame(.column(column.list))
     }
 
     private var title: some View {
         HStack(alignment: .top, spacing: 8) {
-            Text(verbatim: column.name)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color(Theme.text))
+            Theme.title(column.name)
             Spacer(minLength: 0)
             Theme.label(column.count, size: 12, colour: Theme.muted, wrap: false)
         }
@@ -750,7 +748,7 @@ struct BoardColumnView: View {
 struct DropLine: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
-            .fill(Color(Theme.accent))
+            .fill(Color.accentColor)
             .frame(height: 3)
             .padding(EdgeInsets(top: 0, leading: 2, bottom: 8, trailing: 2))
             .allowsHitTesting(false)
@@ -770,7 +768,7 @@ struct NoteCard: View {
         let opacity: Double = model.dragging == note.id ? 0.35 : 1
         let id = note.id
         let done = Binding<Bool>(get: { note.done }, set: { (on: Bool) in model.setDone(id, on) })
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         HStack(alignment: .top, spacing: 0) {
             Toggle(isOn: done) {
                 Text(verbatim: "Done: " + note.text)
@@ -788,7 +786,9 @@ struct NoteCard: View {
         .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NoteInteraction(model: model, note: note))
-        .background(shape.fill(Color(note.colour)))
+        .background(shape.fill(Color(note.colour)).shadow(color: .black.opacity(0.08), radius: 1, y: 1))
+        // Paper notes: dark text on their own colours whatever the window's appearance.
+        .environment(\.colorScheme, .light)
         .boardFrame(.note(note.id))
         .opacity(opacity)
         .modifier(FadeInOnAppear(milliseconds: 260, rise: 6, fresh: note.fresh))
@@ -853,6 +853,6 @@ struct NoteEditorBox: View {
         NoteEditor(model: model, text: model.editText)
             .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
             .background(shape.fill(Color(Theme.card)))
-            .overlay(shape.strokeBorder(Color(Theme.accent), lineWidth: 1))
+            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: 1))
     }
 }

@@ -92,6 +92,48 @@ extension UIRenderTests {
         }
     }
 
+    /// The real window as the compositor draws it, in Light and Dark appearance: the system's sidebar (Liquid Glass on
+    /// macOS 26 and later), the cards and the native controls, at Home with Accessibility missing after macOS asked
+    /// for it, on the board, in Settings and in What you can say. Only when the pictures are kept.
+    @MainActor
+    func testTheWindowInLightAndDarkAppearance() async throws {
+        guard Renderer.folder != nil else { return }
+        guard #available(macOS 14.4, *) else { throw XCTSkip("needs ScreenCaptureKit's own-window capture") }
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let board = try rig.board()
+        try board.add(.reminders, "Call mom", due: rig.now.value.addingTimeInterval(25 * 60))
+        try board.add(.reminders, "Pay the rent", due: rig.now.value.addingTimeInterval(-10 * 60))
+        try board.add(.ideas, "A voice game for kids")
+        try board.add(.todo, "Book the dentist for Thursday morning")
+        rig.system.accessibility = false
+        rig.system.postEvents = false
+        rig.system.listen = false
+        let keys = KeyNames(dictation: "Right Option")
+        let home = rig.home(board: board, keys: keys)
+        home.allow(.accessibility)
+        for (minute, kind, message) in Self.session {
+            rig.now.update { $0 = PageRig.date("2026-11-26 16:0\(minute)") }
+            home.showStatus(AssistantStatus(mode: .paused, kind: kind, message: message))
+        }
+
+        for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            for page in [AppPage.home, .ideas, .settings, .help] {
+                let model = WindowModel(
+                    home: home, settings: rig.settings(keys: keys), help: HelpModel(keys: keys),
+                    board: rig.ideas(board, keys: keys))
+                model.show(page)
+                let window = MainWindow.makeWindow()
+                window.appearance = NSAppearance(named: appearance)
+                window.contentView = NSHostingView(rootView: MainWindowView(model: model))
+                try await WindowCapture.save(window, "window-modern-\(page)-\(suffix)")
+            }
+        }
+    }
+
     @MainActor
     func testWhatYouCanSay() {
         Self.withoutMotion {

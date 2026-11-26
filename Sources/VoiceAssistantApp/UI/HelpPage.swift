@@ -137,12 +137,16 @@ struct HelpPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Theme.heading("What you can say")
-            TextField(HelpModel.searchHelp, text: $model.filter)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-                .frame(width: 360)
-                .help(HelpModel.searchHelp)
-                .padding(.bottom, 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(HelpModel.searchHelp, text: $model.filter).textFieldStyle(.plain)
+            }
+            .font(.body)
+            .padding(EdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 9))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary))
+            .frame(width: 360)
+            .help(HelpModel.searchHelp)
+            .padding(.bottom, 14)
             ScrollView {
                 HelpSections(sections: model.sections)
             }
@@ -164,10 +168,7 @@ struct HelpSections: View {
 
             ForEach(sections, id: \.title) { section in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: section.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(Theme.text))
-                        .padding(.bottom, 8)
+                    Theme.title(section.title).padding(.bottom, 8)
                     ForEach(section.lines, id: \.self) { line in
                         Theme.label("•  " + line).padding(.bottom, 4)
                     }

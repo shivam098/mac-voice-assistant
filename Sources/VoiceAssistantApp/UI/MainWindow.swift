@@ -51,7 +51,7 @@ public final class WindowModel: ObservableObject {
 }
 
 /// The app's window (windows-voice-assistant `MainWindow`): Home, the idea board, Settings and "What you can say",
-/// with the sidebar to move between them. Light, as on Windows, whatever the Mac's appearance. Closing it hides it and
+/// with the sidebar to move between them. It follows the Mac's appearance, Light or Dark. Closing it hides it and
 /// the assistant keeps running in the menu bar, as it says the first time; Quit Voice Assistant (⌘Q) quits. While it's
 /// in front, the app's menu gives it the Mac's keys: ⌘, for Settings, ⌘W, ⌘M, ⌘H and ⌘Q, and the Edit menu's for its
 /// text boxes (macOS doesn't show the menus of an app that lives in the menu bar, but their keys work).
@@ -93,9 +93,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
         permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener()
     ) {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        let window = Self.makeWindow()
         let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
         let model = WindowModel(
             home: HomeModel(
@@ -114,16 +112,28 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         self.notice = notice
         super.init()
         model.home.openBoard = { [weak self] list in self?.showBoard(list) }
-        window.title = "Voice Assistant"
-        window.contentMinSize = Self.minimumSize
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.appearance = Theme.appearance
-        window.backgroundColor = NSColor(Color(Theme.background))
         window.contentView = content
         window.delegate = self
         window.center()
         NSApplication.shared.mainMenu = mainMenu()
+    }
+
+    /// The window as a modern Mac app's: the sidebar reaching up under the title bar, which has no title text (the
+    /// sidebar names the app; Mission Control and VoiceOver still read "Voice Assistant"), and the Mac's appearance,
+    /// Light or Dark.
+    static func makeWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: true)
+        window.title = "Voice Assistant"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentMinSize = minimumSize
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.backgroundColor = .windowBackgroundColor
+        return window
     }
 
     /// The window is on the screen (so a restart opens it again).
@@ -280,20 +290,21 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     }
 }
 
-/// The window's contents (MainWindow.cs): the sidebar, with the logo, the pages and where everything stays, and the
-/// open page.
+/// The window's contents (MainWindow.cs): the system's sidebar (a floating glass panel on macOS 26 and later) with the
+/// pages, and the open page.
 struct MainWindowView: View {
     @ObservedObject var model: WindowModel
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             Sidebar(model: model)
-                .frame(width: 230)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .background(Color(Theme.sidebar))
-            page
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Color(Theme.background))
+                .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
+        } detail: {
+            // Exactly the column's size: the board has no scroll of its own (its lists scroll), so without this the
+            // split view would size the column to the board's whole height.
+            GeometryReader { (proxy: GeometryProxy) in
+                page.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            }
         }
         .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
     }
@@ -313,10 +324,10 @@ struct MainWindowView: View {
     }
 }
 
-/// The sidebar (MainWindow.cs): the logo and the name, a button for each page (the open one tinted and in semibold),
-/// and where everything stays.
+/// The sidebar (MainWindow.cs): the logo and the name, the system's sidebar list with a symbol for each page (the
+/// open one selected in the Mac's accent colour), and where everything stays.
 struct Sidebar: View {
-    /// A page's button: Windows' label, whose emoji WPF draws in the text's colour, as the symbol is here.
+    /// A page's row: its SF Symbol and label.
     struct Item {
         let page: AppPage
         let symbol: String
@@ -327,7 +338,7 @@ struct Sidebar: View {
         Item(page: .home, symbol: "house", label: "Home"),
         Item(page: .ideas, symbol: "lightbulb", label: "Idea board"),
         Item(page: .settings, symbol: "gearshape", label: "Settings"),
-        Item(page: .help, symbol: "questionmark.circle", label: "What you can say"),
+        Item(page: .help, symbol: "text.bubble", label: "What you can say"),
     ]
 
     static let privacy = "Runs on this Mac. Speech, notes and settings never leave it."
@@ -335,45 +346,42 @@ struct Sidebar: View {
     @ObservedObject var model: WindowModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                AppLogo.Mark(size: 28).padding(.trailing, 10)
-                Text(verbatim: "Voice Assistant")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(Theme.text))
-            }
-            .padding(EdgeInsets(top: 0, leading: 8, bottom: 20, trailing: 0))
-            ForEach(Self.items, id: \.page) { (item: Item) in
-                let selected: Bool = model.page == item.page
-                let traits: AccessibilityTraits = selected ? .isSelected : []
-                Button {
-                    model.show(item.page)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: item.symbol).frame(width: 18).accessibilityHidden(true)
-                        Text(verbatim: item.label)
+        let selection = Binding<AppPage?>(
+            get: { model.page },
+            set: { (page: AppPage?) in
+                if let page, page != model.page {
+                    model.show(page)
+                }
+            })
+        // Exactly the column's height, as the detail is, so the note under the list stays on the screen.
+        GeometryReader { (proxy: GeometryProxy) in
+            VStack(alignment: .leading, spacing: 0) {
+                List(selection: selection) {
+                    ForEach(Self.items, id: \.page) { (item: Item) in
+                        Label(item.label, systemImage: item.symbol).tag(item.page)
                     }
                 }
-                .buttonStyle(Self.style(selected: selected))
-                .accessibilityAddTraits(traits)
-                .padding(.bottom, 4)
+                .listStyle(.sidebar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(spacing: 9) {
+                        AppLogo.Mark(size: 26).accessibilityHidden(true)
+                        Text(verbatim: "Voice Assistant").font(.headline)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(EdgeInsets(top: 4, leading: 18, bottom: 10, trailing: 12))
+                }
+
+                Label {
+                    Text(verbatim: Self.privacy)
+                } icon: {
+                    Image(systemName: "lock.shield")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(EdgeInsets(top: 8, leading: 18, bottom: 16, trailing: 14))
             }
-
-            Theme.label(Self.privacy, size: 11, colour: Theme.muted)
-                .padding(EdgeInsets(top: 24, leading: 8, bottom: 0, trailing: 8))
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .padding(EdgeInsets(top: 16, leading: 12, bottom: 12, trailing: 12))
-    }
-
-    /// A page's button (Windows' nav buttons): clear at rest, or the soft accent while its page is open.
-    static func style(selected: Bool) -> ThemeButtonStyle {
-        var style = ThemeButtonStyle(
-            normal: selected ? Theme.accentSoft : Colour(0xEBEBEB, alpha: 0), hover: Colour(0xE0E0E0),
-            pressed: Colour(0xD6D6D6), foreground: Theme.text, border: nil)
-        style.fontSize = 14
-        style.weight = selected ? .semibold : .regular
-        style.padding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
-        style.fillsWidth = true
-        return style
     }
 }
