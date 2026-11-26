@@ -515,6 +515,10 @@ extension InteractionController {
         needsLeadingSpace = !Self.endsWithWhiteSpace(text)
         endsSentence = Self.endsWithAny(text, ".!?")
         searchField = search
+        targetMultiLine = search ? false : nil
+        targetEmail = false
+        noteCursor(text, unknown: false)
+        boxStart = (true, true)
         run.typedChars += length
         if !search {
             run.messageTypedIn.insert(window.handle)

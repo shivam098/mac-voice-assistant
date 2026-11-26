@@ -311,6 +311,10 @@ public final class SettingsModel: ObservableObject {
                 \.removeFillerWords, settings))
         fields.append(
             check("spokenPunctuation", "Say punctuation (“comma”, “new line”)", \.spokenPunctuation, settings))
+        fields.append(
+            check(
+                "smartFormatting", "Smart formatting: lay out emails and lists, and “3 pm… actually 4 pm” types “4 pm”",
+                \.smartFormatting, settings))
         let insertMethod = insertMethods.first { DotNet.equalsOrdinalIgnoreCase($0, settings.insertMethod) }
         fields.append(
             Field(
@@ -326,7 +330,8 @@ public final class SettingsModel: ObservableObject {
         fields.append(
             Field(
                 "dictationVocabulary", "Words I use often (one per line)",
-                hint: "Helps the accurate Hindi + English model spell names and jargon.", .lines,
+                hint: "Typed the way you list them when heard nearly right, and a spelling hint for the accurate "
+                    + "Hindi + English model.", .lines,
                 text: settings.dictationVocabulary.joined(separator: "\n"), read: { rows($0).joined(separator: "\n") },
                 write: { settings, text in settings.dictationVocabulary = rows(text) }))
         fields.append(
@@ -564,8 +569,8 @@ struct SettingsContent: View {
             section("Dictation") {
                 rows(
                     "pushToTalk", "dictationKey", "maxDictationSeconds", "livePreview", "removeFillerWords",
-                    "spokenPunctuation", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "replacements",
-                    "snippets")
+                    "spokenPunctuation", "smartFormatting", "insertMethod", "dictationEndSilenceMs",
+                    "dictationVocabulary", "replacements", "snippets")
             }
 
             section("Voice commands") {

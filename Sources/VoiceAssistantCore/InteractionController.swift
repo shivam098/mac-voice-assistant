@@ -41,6 +41,15 @@ public struct ControllerOptions {
     /// The most the AI brain may take to answer, in seconds (C#'s `BrainPlanLimit`). At most a day: more, or
     /// `.infinity`, waits a day.
     public var brainPlanLimit: TimeInterval
+
+    /// Smart formatting for dictation, as ThumbFree does it (on in the app unless Settings turns it off): a corrected
+    /// time or day keeps only the correction, and where the box takes line breaks emails and spoken lists are laid out
+    /// (`layOutDictation`).
+    public var smartFormatting: Bool
+
+    /// "Words I use often" (`Vocabulary.parse`d): exact and near-miss matches in dictation take their spelling, before
+    /// the formatter runs.
+    public var vocabulary: [String]
     public var clock: () -> Date
 
     public init(
@@ -51,6 +60,8 @@ public struct ControllerOptions {
         learnWindow: TimeInterval = 30,
         wakeWordLabel: String = "Hey Jarvis",
         brainPlanLimit: TimeInterval = 60,
+        smartFormatting: Bool = false,
+        vocabulary: [String] = [],
         clock: @escaping () -> Date = { Date() }
     ) {
         self.returnToCommandModeAfterSend = returnToCommandModeAfterSend
@@ -60,6 +71,8 @@ public struct ControllerOptions {
         self.learnWindow = learnWindow
         self.wakeWordLabel = wakeWordLabel
         self.brainPlanLimit = brainPlanLimit
+        self.smartFormatting = smartFormatting
+        self.vocabulary = vocabulary
         self.clock = clock
     }
 }
@@ -105,6 +118,16 @@ public final class InteractionController {
     var needsLeadingSpace = false
     var endsSentence = true
     var searchField = false
+
+    /// Voice typing's box, read when typing starts: whether it takes line breaks (nil when it doesn't say) and whether
+    /// it's an email. Where the cursor is, for smart formatting: at a line's start (a list there needs no line break
+    /// first) and at the box's start, only white space before it (where an email may begin). `boxStart` is both as
+    /// typing found them, for "scratch that" back to there.
+    var targetMultiLine: Bool?
+    var targetEmail = false
+    var atLineStart = true
+    var atBoxStart = true
+    var boxStart = (line: true, blank: true)
     var awakeSince = Date.distantPast
     var pendingUnrecognized: (phrase: String, at: Date)?
 
@@ -491,13 +514,100 @@ public final class InteractionController {
             return
         }
 
-        let formatted = formatter.format(transcript)
+        let target = desktop.dictationTarget()
+        let formatted = formatDictation(transcript, target)
         if formatted.isEmpty {
             report(.info, "I didn't catch anything to type.")
             return
         }
 
-        try insertIntoFocused(formatted, cleaned, fileIfNoTextBox: true)
+        try insertIntoFocused(
+            formatted, cleaned, fileIfNoTextBox: true, laidOut: layOutDictation(formatted, target),
+            textBefore: target?.textBefore)
+    }
+
+    // MARK: Smart formatting (ThumbFree's text pipeline: thumbfree-mac `LiveTyping.shape`, PLAN.md 3.2–3.3)
+
+    /// The word list's spellings ("git hub" → "GitHub"), then the formatter: continuing the sentence before the cursor,
+    /// with no full stop in a search box.
+    func formatDictation(_ said: String, _ target: DictationTarget?) -> String {
+        let before = Insertion.normalizeLineEnds(target?.textBefore)
+        return formatter.format(
+            spell(said), continuesSentence: Insertion.continuesSentence(before), searchField: target?.search ?? false)
+    }
+
+    /// Near misses of the listed words written the way they're listed (ThumbFree's `Vocabulary.correct`, on the
+    /// cleaned phrase).
+    func spell(_ said: String) -> String {
+        options.vocabulary.isEmpty ? said : Vocabulary.correct(TranscriptText.clean(said), options.vocabulary)
+    }
+
+    /// After the formatter, as ThumbFree lays dictation out. With smart formatting (never in a search box) a corrected
+    /// time or day keeps only the correction, and in a box that takes line breaks (or doesn't say) an email gets its
+    /// greeting and sign-off on lines of their own and a spoken list becomes a list, which starts a line unless the
+    /// cursor is at the start of one. A box that takes no line breaks gets spaces for them, smart formatting or not.
+    func layOutDictation(_ formatted: String, _ target: DictationTarget?) -> String {
+        let field = Self.field(target)
+        var text = formatted
+        if !text.isEmpty && options.smartFormatting && !field.search {
+            let before = Insertion.normalizeLineEnds(target?.textBefore)
+            let atStart = before != nil && DotNet.isNullOrWhiteSpace(before)
+            let corrected = SelfCorrection.apply(text)
+            let laid = field.multiLine
+                ? DictationLayout.apply(text, LayoutContext(multiLine: true, atStart: atStart, email: field.email))
+                : corrected
+            let midLine = before.flatMap { $0.unicodeScalars.last }.map { $0 != "\n" } ?? false
+            text = !DotNet.ordinalEquals(laid, corrected) && !atStart && midLine ? "\n" + laid : laid
+        }
+
+        return Insertion.forField(text, field)
+    }
+
+    /// ThumbFree's `FieldInfo` for the box: one that doesn't say whether it takes line breaks is taken to, as on
+    /// Windows ("new line" presses the app's new-line keys); a search box takes none.
+    static func field(_ target: DictationTarget?) -> FieldInfo {
+        let search = target?.search ?? false
+        return FieldInfo(
+            search: search, multiLine: search ? false : (target?.multiLine ?? true),
+            email: !search && target?.email == true)
+    }
+
+    /// `layOutDictation` for one voice-typed phrase, with where the cursor is as typing keeps track of it
+    /// (`atBoxStart`, `atLineStart`): the box's text isn't read again between phrases.
+    func layOutTyped(_ formatted: String) -> String {
+        let singleLine = searchField || targetMultiLine == false
+        var text = formatted
+        if options.smartFormatting && !searchField {
+            let corrected = SelfCorrection.apply(formatted)
+            let laid = singleLine
+                ? corrected
+                : DictationLayout.apply(
+                    formatted, LayoutContext(multiLine: true, atStart: atBoxStart, email: targetEmail))
+            text = !DotNet.ordinalEquals(laid, corrected) && !atBoxStart && !atLineStart ? "\n" + laid : laid
+        }
+
+        return singleLine ? Insertion.forField(text, FieldInfo(multiLine: false)) : text
+    }
+
+    /// Where the cursor is, from the text before it; when that isn't known, `unknown` for both.
+    func noteCursor(_ textBefore: String?, unknown: Bool) {
+        guard let before = Insertion.normalizeLineEnds(textBefore) else {
+            atLineStart = unknown
+            atBoxStart = unknown
+            return
+        }
+
+        atLineStart = DotNet.trimEnd(before, [" ", "\t"]).unicodeScalars.last.map { $0 == "\n" } ?? true
+        atBoxStart = DotNet.isNullOrWhiteSpace(before)
+    }
+
+    /// After `text` is typed at the cursor.
+    func noteTyped(_ text: String) {
+        if let last = DotNet.trimEnd(text, [" ", "\t"]).unicodeScalars.last {
+            atLineStart = last == "\n"
+        }
+
+        atBoxStart = atBoxStart && DotNet.isNullOrWhiteSpace(text)
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -510,7 +620,10 @@ public final class InteractionController {
             return
         }
 
-        try insertIntoFocused(last, nil)
+        // Laid out already: only the box's rules apply again (no line breaks where it takes none).
+        let target = desktop.dictationTarget()
+        try insertIntoFocused(
+            last, nil, laidOut: Insertion.forField(last, Self.field(target)), textBefore: target?.textBefore)
     }
 
     private func execute(_ command: VoiceCommand, _ heard: String) async throws -> Bool {
@@ -559,6 +672,8 @@ public final class InteractionController {
             try desktop.backspace(last)
             typedTail = nil
             needsLeadingSpace = !segments.isEmpty || boxHadText
+            atLineStart = segments.isEmpty && boxStart.line
+            atBoxStart = segments.isEmpty && boxStart.blank
             report(.success, "Removed the last phrase.", heard)
             return true
         case .clearBox:
@@ -570,6 +685,8 @@ public final class InteractionController {
             boxHadText = false
             needsLeadingSpace = false
             endsSentence = true
+            noteCursor("", unknown: true)
+            boxStart = (true, true)
             report(.success, "Cleared.", heard)
             return true
         case .newLine, .newParagraph:
@@ -581,6 +698,7 @@ public final class InteractionController {
             segments.append(lines)
             needsLeadingSpace = false
             endsSentence = true
+            atLineStart = true
             report(.success, lines == 1 ? "New line." : "New paragraph.", heard)
             return true
         case .stopTyping:
@@ -736,6 +854,8 @@ public final class InteractionController {
         needsLeadingSpace = !rest.isEmpty && !Self.endsWithWhiteSpace(rest)
         let trimmed = DotNet.trimEnd(rest, [" "])
         endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
+        noteCursor(rest, unknown: false)
+        boxStart = (atLineStart, atBoxStart)
         report(.success, Self.describeEdit(edit), heard)
         return true
     }
@@ -987,7 +1107,19 @@ public final class InteractionController {
         self.boxHadText = boxHadText
         needsLeadingSpace = boxHadText
         endsSentence = true
-        self.searchField = searchField
+
+        // The box as dictation's formatting reads it: a search box found by its role or label types like one, and the
+        // first phrase continues a sentence the text before the cursor leaves open ("and then" stays lowercase).
+        let box = desktop.dictationTarget()
+        self.searchField = searchField || box?.search == true
+        targetMultiLine = self.searchField ? false : box?.multiLine
+        targetEmail = !self.searchField && box?.email == true
+        if let before = Insertion.normalizeLineEnds(box?.textBefore) {
+            endsSentence = !Insertion.continuesSentence(before)
+        }
+
+        noteCursor(box?.textBefore, unknown: !boxHadText)
+        boxStart = (atLineStart, atBoxStart)
         mode = .dictation
     }
 
@@ -1062,6 +1194,8 @@ public final class InteractionController {
         boxHadText = false
         needsLeadingSpace = false
         endsSentence = true
+        noteCursor("", unknown: true)
+        boxStart = (true, true)
         if mode == .dictation && options.returnToCommandModeAfterSend {
             awake()
         }
@@ -1080,22 +1214,27 @@ public final class InteractionController {
             return false
         }
 
-        let formatted = formatter.format(text, continuesSentence: !endsSentence, searchField: searchField)
-        if formatted.isEmpty {
+        let shaped = formatter.format(spell(text), continuesSentence: !endsSentence, searchField: searchField)
+        if shaped.isEmpty {
             return false
         }
 
+        let formatted = layOutTyped(shaped)
         let toType = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " + formatted : formatted
         segments.append(try typeWithNewLines(toType, newLineKeys))
         typedTail = Self.tail(toType) ?? typedTail
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
         endsSentence = Self.endsWithAny(toType, ".!?\n:")
+        noteTyped(toType)
         lastTranscript = formatted
         report(.success, "Typed.", heard)
         return true
     }
 
-    private func insertIntoFocused(_ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false) throws {
+    private func insertIntoFocused(
+        _ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false, laidOut: String? = nil,
+        textBefore: String? = nil
+    ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
         if fileIfNoTextBox && board != nil && (front == nil || check == .notText) {
@@ -1120,14 +1259,23 @@ public final class InteractionController {
             return
         }
 
+        let text = laidOut ?? formatted
         let profile = apps.findProfileForProcess(window.processName, window.title)
-        let leadingSpace = desktop.focusedTextEndsWithNonWhitespace() == true && formatted.utf16.first != 0x0A
-        _ = try typeWithNewLines(leadingSpace ? " " + formatted : formatted, profile?.newLineKeys ?? "Shift+Enter")
+        let toType: String
+        if let textBefore {
+            // The text before the cursor says exactly whether a space is needed ("(", "@" and line starts take none).
+            toType = Insertion.withSpacing(Insertion.normalizeLineEnds(textBefore), text)
+        } else {
+            let leadingSpace = desktop.focusedTextEndsWithNonWhitespace() == true && text.utf16.first != 0x0A
+            toType = leadingSpace ? " " + text : text
+        }
+
+        _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
 
         // Push-to-talk text isn't part of the voice "scratch that" history.
         segments.removeAll()
         typedTail = nil
-        lastTranscript = formatted
+        lastTranscript = text
         report(.success, "Typed.", heard)
     }
 

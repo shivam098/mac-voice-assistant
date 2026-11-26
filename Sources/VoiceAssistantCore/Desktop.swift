@@ -185,6 +185,10 @@ public protocol JarvisDesktop: AnyObject {
     /// find words and sentences. Nil if the field's text can't be read. Default: nil.
     func readTextBeforeCaret() -> CaretText?
 
+    /// The focused box as dictation's smart formatting sees it (`DictationTarget`); nil when it can't be read. Default:
+    /// nil, so a desktop that doesn't read it types dictation as before.
+    func dictationTarget() -> DictationTarget?
+
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.
     func pressKeysRepeated(_ chord: String, _ count: Int) throws
 
@@ -269,6 +273,8 @@ extension JarvisDesktop {
     }
 
     public func readTextBeforeCaret() -> CaretText? { nil }
+
+    public func dictationTarget() -> DictationTarget? { nil }
 
     public func pressKeysRepeated(_ chord: String, _ count: Int) throws {
         for _ in 0..<max(0, count) {

@@ -17,7 +17,8 @@ enum HelpText {
             "\(otherKey) can be the key instead (Settings › Dictation key)",
             pasteLast.isEmpty ? "Esc → cancel" : "Esc → cancel  ·  \(pasteLast) → paste the last dictation again",
             "Say “comma”, “question mark”, “new line”; “um/uh” are removed",
-            "“…scratch that…” drops the phrase before it",
+            "“…scratch that…” drops the phrase before it · emails and spoken lists are laid out, and “3 pm… "
+                + "actually 4 pm” types 4 pm (Settings › Smart formatting)",
         ]
         if !keys.hotkeys.language.isEmpty {
             dictate.append(

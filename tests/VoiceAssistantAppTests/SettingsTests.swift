@@ -168,14 +168,17 @@ final class SettingsTests: XCTestCase {
         }
       ],
       "wakeAndClickEffects": true,
-      "dictationKey": "Fn"
+      "dictationKey": "Fn",
+      "smartFormatting": true
     }
     """#
 
-    /// Windows' file as the Mac writes it back, with its display effects and dictation key.
+    /// Windows' file as the Mac writes it back: the same, with the Mac's settings (its display effects, the dictation
+    /// key, smart formatting) added at the end.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
-        return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\"\n}"
+        return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
+            + "\n  \"smartFormatting\": true\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -381,7 +384,8 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(try AppSettings.loadForEdit(from: path), settings)
         XCTAssertEqual(AppSettings.loadOrCreate(from: path).dictationKey, .rightOption)
-        XCTAssertTrue(TestFiles.text(path).hasSuffix(",\n  \"dictationKey\": \"RightOption\"\n}"))
+        XCTAssertTrue(
+            TestFiles.text(path).hasSuffix(",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 

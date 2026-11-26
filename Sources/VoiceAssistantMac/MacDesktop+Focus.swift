@@ -56,6 +56,46 @@ extension MacDesktop {
         }
     }
 
+    /// The focused box as dictation's formatting needs it, by ThumbFreeMac's `FocusedField` rules (1.5 s at most):
+    /// whether it takes line breaks, whether it's a search box or in an email window, and the text before the cursor.
+    /// Nil when nothing has the focus, for a password box, or when the app doesn't answer in time.
+    public func dictationTarget() -> DictationTarget? {
+        let window = foregroundWindow()
+        switch Background.wait(1.5, { [self] in dictationTarget(focus(), window) }) {
+        case .finished(let target): return target
+        case .timedOut: return nil
+        }
+    }
+
+    func dictationTarget(_ element: AnyObject?, _ window: WindowInfo?) -> DictationTarget? {
+        guard let element, let secure = try? ax.isSecure(element), !secure else { return nil }
+        let role = try? ax.role(of: element)
+        let subrole = try? ax.subrole(of: element)
+        let search = role == kAXSearchFieldSubrole || subrole == kAXSearchFieldSubrole || saysSearch(element)
+        return DictationTarget(
+            multiLine: search ? false : Self.takesLineBreaks(role: role), search: search,
+            textBefore: caretText(element)?.before, email: !search && DictationTargets.isEmail(window, brainPlatform))
+    }
+
+    /// AXTextArea takes line breaks, a text field or a combo box doesn't; other roles (a web page's editable area)
+    /// don't say.
+    static func takesLineBreaks(role: String?) -> Bool? {
+        if role == kAXTextAreaRole { return true }
+        if role == kAXTextFieldRole || role == kAXComboBoxRole { return false }
+        return nil
+    }
+
+    /// A label or identifier that says "search", as Windows checks a box's name and automation id: browsers' address
+    /// bars say so too ("Address and search bar", WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD).
+    func saysSearch(_ element: AnyObject) -> Bool {
+        let labels = [
+            kAXTitleAttribute, kAXDescriptionAttribute, AXName.placeholder, AXName.identifier, AXName.domIdentifier,
+        ]
+        return labels.contains { attribute in
+            (try? ax.string(attribute, of: element)).map { TextUnits.contains($0, "search") } ?? false
+        }
+    }
+
     /// The focused control's name, whether it takes text and is in a web page, and whether it's Chromium's address bar
     /// (C#'s `DescribeFocus`, 0.6 s at most); nil when it can't be told.
     public func describeFocus() -> FocusInfo? {

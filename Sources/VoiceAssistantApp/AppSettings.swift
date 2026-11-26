@@ -8,8 +8,8 @@ import VoiceAssistantCore
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, which Windows ignores. Settings only Windows uses (`microphoneDevice`)
-/// are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey` and `smartFormatting`, which Windows ignores. Settings only Windows uses
+/// (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -50,7 +50,9 @@ public struct AppSettings: Equatable, Sendable {
     public var dictationEndSilenceMs = 1100
 
     /// Words and names you use often (product names, jargon), given to the accurate Hindi + English model as a hint so
-    /// it spells them right ("vibe coding", not "wife coding"). Keep it short; the fast model ignores it.
+    /// it spells them right ("vibe coding", not "wife coding"), and in any dictation written the way they're listed
+    /// when they're heard nearly right ("git hub co-pilot" → "GitHub Copilot"; ThumbFree's `Vocabulary.correct`, up
+    /// to 40 of them). Keep it short.
     public var dictationVocabulary = ["GitHub Copilot", "vibe coding", "iterate", "pull request", "commit"]
 
     /// While waiting for a command, longer phrases (including about 0.9 s of padding) aren't transcribed. Saves work
@@ -149,6 +151,11 @@ public struct AppSettings: Equatable, Sendable {
     public var dictationKey = FnTapKeys.TapKey.fn
 
     public var wakeAndClickEffects = true
+
+    /// Smart formatting for dictation, as ThumbFree does it: a corrected time or day keeps only the correction ("Friday
+    /// at 3 PM… actually 4 PM" types "Friday at 4 PM"), and where the box takes line breaks an email gets its greeting
+    /// and sign-off on lines of their own and a spoken list becomes a list. Mac only: Windows ignores it.
+    public var smartFormatting = true
 
     public init() {}
 
@@ -444,6 +451,7 @@ extension AppSettings {
         appsField,
         flag("wakeAndClickEffects", \.wakeAndClickEffects),
         dictationKeyField,
+        flag("smartFormatting", \.smartFormatting),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.

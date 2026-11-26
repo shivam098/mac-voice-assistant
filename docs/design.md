@@ -18,7 +18,12 @@ This page records the Mac decisions made since, the shape of the code, and the o
   app at a time; each one warns you when the other is running.
 - **Dictation is ThumbFree's.** Jarvis on Windows has its own copies of the formatter and `TranscriptText`. The Mac
   uses ThumbFreeCore's, which is held to the shared test data on every ThumbFree platform and has the same options and
-  `Format` call, and adds only what is Jarvis's own: snippets.
+  `Format` call, and adds only what is Jarvis's own: snippets. The dictation key and voice typing both run ThumbFree's
+  whole text pipeline (its PLAN.md, 3.2 and 3.3): the word list's spellings, the formatter continuing the sentence
+  before the cursor, smart formatting (emails, lists and corrected times; Settings › Smart formatting) and the field
+  rules (no full stop in a search box, spaces for line breaks where a box takes none), on the box as
+  `MacDesktop.dictationTarget` reads it with ThumbFreeMac's rules. Voice typing shapes each phrase on its own, so a list
+  or an email said in one go is laid out, and one spread over pauses isn't.
 - **The core is Swift,** ported from `src/VoiceAssistant.Core` and `src/VoiceAssistant.Board` together with their
   unit tests (same inputs, same expected outputs), as ThumbFree's core is ported from C#.
 - **The AI brain comes to the Mac too** (the porting guide still lists it as not ported): llama.cpp's `llama-server`

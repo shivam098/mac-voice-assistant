@@ -24,10 +24,10 @@ final class SettingsPageTests: XCTestCase {
             model.fields.map(\.id),
             [
                 "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
-                "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "insertMethod",
-                "dictationEndSilenceMs", "dictationVocabulary", "replacements", "snippets", "wakeWordEnabled",
-                "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey", "brainEnabled",
-                "brainKeepLoadedMinutes",
+                "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "smartFormatting",
+                "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "replacements", "snippets",
+                "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey",
+                "brainEnabled", "brainKeepLoadedMinutes",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")

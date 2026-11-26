@@ -211,7 +211,8 @@ public final class AssistantHost: @unchecked Sendable {
             options: ControllerOptions(
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
-                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds))),
+                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), smartFormatting: settings.smartFormatting,
+                vocabulary: Vocabulary.parse(settings.dictationVocabulary.joined(separator: "\n"))),
             formatter: formatter,
             memory: memory)
         segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: settings.endSilenceMs))

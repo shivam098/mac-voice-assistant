@@ -99,7 +99,8 @@ final class HelpPageTests: XCTestCase {
                 "Tap Right Option again → “Transcribing…”, then the text is typed where your cursor is",
                 "Fn can be the key instead (Settings › Dictation key)", "Esc → cancel",
                 "Say “comma”, “question mark”, “new line”; “um/uh” are removed",
-                "“…scratch that…” drops the phrase before it",
+                "“…scratch that…” drops the phrase before it · emails and spoken lists are laid out, and “3 pm… "
+                    + "actually 4 pm” types 4 pm (Settings › Smart formatting)",
             ],
             "hotkeys that aren't set aren't named")
     }

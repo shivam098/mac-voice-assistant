@@ -309,6 +309,64 @@ final class FocusTests: XCTestCase {
         XCTAssertNil(rig.desktop.focusedTextEndsWithNonWhitespace())
     }
 
+    // MARK: dictationTarget
+
+    /// The box as dictation's smart formatting reads it, by ThumbFreeMac's `FocusedField` rules: a text area takes
+    /// line breaks, a text field doesn't, other roles don't say; a search field, or a box whose label or identifier
+    /// says "search" (browsers' address bars), is a search box; with the text before the cursor.
+    func testTheDictationTargetSaysWhatKindOfBoxHasTheFocus() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        notes.holds("Shopping\nMilk", cursor: 9)
+        rig.front(focus: notes)
+        XCTAssertEqual(DictationTarget(multiLine: true, textBefore: "Shopping\n"), rig.desktop.dictationTarget())
+
+        let subject = FakeElement.textField(name: "Subject")
+        subject.holds("Re: ")
+        rig.front(focus: subject)
+        XCTAssertEqual(DictationTarget(multiLine: false, textBefore: "Re: "), rig.desktop.dictationTarget())
+
+        rig.front(focus: element("AXWebArea"))
+        XCTAssertEqual(DictationTarget(multiLine: nil), rig.desktop.dictationTarget())
+
+        let searchField = element(kAXTextFieldRole, subrole: kAXSearchFieldSubrole)
+        let omnibox = FakeElement.textField(name: "Address and search bar")
+        let safari = FakeElement.textField()
+        safari["AXIdentifier"] = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+        let googleBox = FakeElement.textArea()
+        googleBox["AXPlaceholderValue"] = "Search"
+        for box in [searchField, omnibox, safari, googleBox] {
+            rig.front(focus: box)
+            XCTAssertEqual(
+                DictationTarget(multiLine: false, search: true), rig.desktop.dictationTarget(), "\(box.attributes)")
+        }
+    }
+
+    /// Email layout's apps, as ThumbFree tells them (`FieldRules`): an email app by its bundle identifier, or a browser
+    /// whose window's title names a webmail, but not its search box. A password box gives nothing.
+    func testTheDictationTargetIsAnEmailInMailAndWebmailButNotInAPasswordBox() {
+        let rig = Rig()
+        rig.front(43, "com.apple.mail", "Mail", focus: FakeElement(pid: 43, role: "AXWebArea"))
+        XCTAssertEqual(DictationTarget(multiLine: nil, email: true), rig.desktop.dictationTarget())
+
+        let gmail = FakeElement.window(pid: 44, title: "Inbox (3) - shivam@example.com - Gmail", number: 440)
+        let compose = FakeElement.textArea(pid: 44, name: "Message Body")
+        rig.front(44, "com.google.Chrome", "Google Chrome", window: gmail, focus: compose)
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.email)
+        let search = FakeElement.textField(pid: 44, name: "Search mail")
+        rig.front(44, "com.google.Chrome", "Google Chrome", window: gmail, focus: search)
+        XCTAssertEqual(DictationTarget(multiLine: false, search: true), rig.desktop.dictationTarget())
+
+        rig.front(45, "com.apple.TextEdit", "TextEdit", window: .window(pid: 45, title: "Gmail notes", number: 450),
+                  focus: .textArea(pid: 45))
+        XCTAssertEqual(false, rig.desktop.dictationTarget()?.email, "not a browser")
+
+        let password = FakeElement.textField()
+        password[kAXSubroleAttribute] = kAXSecureTextFieldSubrole
+        rig.front(focus: password)
+        XCTAssertNil(rig.desktop.dictationTarget())
+    }
+
     // MARK: describeDefaultButton
 
     func testReadsTheWindowsDefaultButton() {

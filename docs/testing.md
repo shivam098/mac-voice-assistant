@@ -156,6 +156,20 @@ down.
   After the second tap, "Transcribing…", then the text is typed where you were, cleaned up and punctuated, after a
   space when there's text before the cursor.
 - [ ] **Say "comma", "question mark" and "new line", and an "um".** Punctuation and a line break; the "um" is gone.
+- [ ] **Smart formatting, in TextEdit or Notes: "Things to do today: order groceries, go on a walk, and call mom."**
+  A list: "Things to do today:", then a line for each ("- Order groceries."). After text on the same line, the list
+  starts a line of its own. "Let's meet on Monday, sorry, Tuesday at 5" types "Let's meet on Tuesday at 5."
+- [ ] **In a new Mail message's body, and in Gmail's in a browser: "Hey Tim, would love to connect. Are you available
+  on Friday at 3 PM, actually 4 PM? Thanks, Ben."** "Hey Tim," and "Thanks," / "Ben" are on lines of their own, and
+  only 4 PM is typed.
+- [ ] **In a search box (Safari's address bar, a site's search) and a one-line box (Mail's Subject).** No layout; in
+  the search box no full stop; "new line" types a space, and nothing is sent or searched.
+- [ ] **In Messages' and Slack's message boxes: "milk new line eggs".** Note whether a line break or a space is typed;
+  the message is never sent.
+- [ ] **With "I went to the store" before the cursor, dictate "and bought milk".** It continues the sentence: " and
+  bought milk", lowercase.
+- [ ] **Settings › Words I use often: add ThumbFree, then dictate "thumb free is great".** "ThumbFree is great".
+- [ ] **Settings › Smart formatting off.** The list above is typed on one line, as said.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
 - [ ] **Fn shortcuts: Fn+arrows, Fn+Delete, Fn+F-keys, Fn+E.** None of them starts dictation.
 - [ ] **Tap Fn in a password box** (or with Terminal's Secure Keyboard Entry on). The pill says "Secure Input is on, so
