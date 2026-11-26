@@ -3,6 +3,18 @@ import ApplicationServices
 import ThumbFreeCore
 import VoiceAssistantCore
 
+private extension WebBrowser {
+    var bundleIdentifier: String {
+        switch self {
+        case .brave: return "com.brave.Browser"
+        case .chrome: return "com.google.Chrome"
+        case .edge: return "com.microsoft.edgemac"
+        case .firefox: return "org.mozilla.firefox"
+        case .safari: return "com.apple.Safari"
+        }
+    }
+}
+
 /// Opening and activating apps, opening web pages and zooming windows (windows-voice-assistant `WindowsDesktop`:
 /// `OpenOrActivateAsync`, `ActivateAsync`, `FindAppWindows`; `WindowsDesktop.Brain`: `OpenUrlAsync`, `BrowserWindows`).
 extension MacDesktop {
@@ -263,23 +275,37 @@ extension MacDesktop {
 
     // MARK: Web pages
 
+    public func openURL(_ link: WebLink) async throws -> DesktopResult { try await openURL(link, in: nil) }
+
     /// Opens an http(s) page (C#'s `OpenUrlAsync`): as a new tab of the browser in front, else in the default browser;
     /// then waits 8 s for a browser window to appear or change its title (the tab's), brings it to the front, and gives
     /// the page half a second to build its first elements. It opens `link.url`, never `absoluteUri`. (Windows first
     /// lets the browser take the front; macOS lets an app NSWorkspace opens take it.)
-    public func openURL(_ link: WebLink) async throws -> DesktopResult {
+    public func openURL(_ link: WebLink, in browser: WebBrowser?) async throws -> DesktopResult {
         let url = link.url
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return .fail("I only open web links.")
         }
 
+        let bundleID = browser?.bundleIdentifier
+        let appURL = bundleID.flatMap { workspace.applicationURL(bundleIdentifier: $0) }
+        if let browser, appURL == nil {
+            return .fail("I couldn't find \(browser.rawValue) on this Mac.")
+        }
         var before: [Int: String] = [:]
-        for window in browserWindows() where before[window.info.handle] == nil {
+        for window in browserWindows(only: bundleID) where before[window.info.handle] == nil {
             before[window.info.handle] = window.info.title
         }
 
-        let openedInFront = await openInBrowserInFront(url)
-        if !openedInFront {
+        if let browser, let appURL {
+            do {
+                try await workspace.open(url, withApplicationAt: appURL)
+            } catch {
+                let failure = error as NSError
+                log("open url in requested browser failed: \(failure.domain) \(failure.code)")
+                return .fail("Couldn't open the page in \(browser.rawValue).")
+            }
+        } else if !(await openInBrowserInFront(url)) {
             do {
                 try await workspace.open(url, withApplicationAt: nil)
             } catch {
@@ -292,7 +318,8 @@ extension MacDesktop {
         let deadline = clock.now() + 8
         while clock.now() < deadline {
             try await clock.pause(0.25)
-            guard let changed = browserWindows().first(where: { before[$0.info.handle] != $0.info.title }) else {
+            guard let changed = browserWindows(only: bundleID).first(where: { before[$0.info.handle] != $0.info.title })
+            else {
                 continue
             }
 
@@ -300,17 +327,21 @@ extension MacDesktop {
                 let activated = try await activate(changed, "the browser")
                 if !activated.success {
                     log("open url: opened, browser not in front")
-                    return .ok("Opened the page in the browser.")
+                    return .ok(browser.map { "Asked \($0.rawValue) to open the page." } ?? "Opened the page in the browser.")
                 }
             }
 
             try await clock.pause(0.5)
+            let front = foregroundWindow()
+            if let browser, front?.sameWindow(changed.info) != true {
+                return .ok("Asked \(browser.rawValue) to open the page.")
+            }
             log("open url: browser in front")
-            return .ok("Opened the page.", window: foregroundWindow() ?? changed.info)
+            return .ok("Opened the page.", window: front ?? changed.info)
         }
 
         log("open url: browser window not seen")
-        return .ok("Asked the browser to open the page.")
+        return .ok("Asked \(browser?.rawValue ?? "the browser") to open the page.")
     }
 
     /// C#'s `OpenInBrowserInFront`: with a browser taking the keys, the page opens in it (a running browser makes it a
@@ -335,9 +366,10 @@ extension MacDesktop {
 
     /// C#'s `BrowserWindows`: the titled, unminimized windows of the browsers running (`BrainPlatform.mac`'s),
     /// front-most first.
-    func browserWindows() -> [AppWindow] {
+    func browserWindows(only bundleID: String? = nil) -> [AppWindow] {
         var found: [AppWindow] = []
         for process in workspace.runningApps() where process.processIdentifier != ownProcess {
+            if let bundleID, !DotNet.equalsOrdinalIgnoreCase(bundleID, process.processName) { continue }
             guard brainPlatform.browserProcesses.contains(where: {
                 DotNet.equalsOrdinalIgnoreCase($0, process.processName)
             }) else { continue }

@@ -35,6 +35,7 @@ extension InteractionController {
         var heard: String
         let say: String
         var started: Date
+        let browser: WebBrowser?
 
         /// The place shown before the plan ran: the final message shows the place only if a step changed it.
         let placeBefore: String?
@@ -46,11 +47,12 @@ extension InteractionController {
         /// Characters (UTF-16 units) typed by this plan so far: more than the limit in all needs a "yes".
         var typedChars = 0
 
-        init(heard: String, say: String, started: Date, placeBefore: String?) {
+        init(heard: String, say: String, started: Date, placeBefore: String?, browser: WebBrowser? = nil) {
             self.heard = heard
             self.say = say
             self.started = started
             self.placeBefore = placeBefore
+            self.browser = browser
         }
     }
 
@@ -73,7 +75,9 @@ extension InteractionController {
     /// reported), or, with `onlyPages`, the plan opened no page (not reported: the caller carries on). Otherwise
     /// whether the plan ran to the end (or stopped to ask something). `onlyPages`: the request asked for a page ("open
     /// X in a new tab"), so only the steps that open one run.
-    func askBrain(_ request: String, _ heard: String, onlyPages: Bool = false) async throws -> Bool? {
+    func askBrain(
+        _ request: String, _ heard: String, onlyPages: Bool = false, in browser: WebBrowser? = nil
+    ) async throws -> Bool? {
         guard let brain else { return nil }
         brainRequest = nil
         brainActivity.set(running: true)
@@ -150,7 +154,7 @@ extension InteractionController {
                 unbind()
             }
 
-            let run = BrainRun(heard: heard, say: say, started: options.clock(), placeBefore: place)
+            let run = BrainRun(heard: heard, say: say, started: options.clock(), placeBefore: place, browser: browser)
             return try await runPlan(run, steps, 0, confirmedFirst: false)
         } catch is CancellationError where Task.isCancelled {
             trace("brain: stopped")
@@ -233,6 +237,8 @@ extension InteractionController {
             }
         }
 
+        // A named destination was reported by the opener, not by the model guessing which browser took the page.
+        if run.browser != nil { return true }
         let moved = Self.differs(place, run.placeBefore)
         report(.success, run.say.isEmpty ? "Done." : run.say, run.heard, place: moved ? place : nil)
         return true
@@ -252,7 +258,7 @@ extension InteractionController {
                 return .stop
             }
 
-            return try await openPage(url, "Opening \(url.host)…", heard, last: index == steps.count - 1)
+            return try await openPage(url, "Opening \(url.host)…", heard, last: index == steps.count - 1, in: run.browser)
         case .webSearch:
             let (site, query) = step.text.isEmpty ? ("google", step.target) : (step.target, step.text)
             if query.isEmpty {
@@ -263,7 +269,7 @@ extension InteractionController {
             let search = BrainSafety.searchUrl(site, query)
             return try await openPage(
                 search.url, "Searching \(search.site) for “\(Self.short(query, 40))”…", heard,
-                last: index == steps.count - 1)
+                last: index == steps.count - 1, in: run.browser)
         case .click:
             return try await brainClick(run, steps, index, confirmed: confirmed)
         case .typeText:
@@ -357,7 +363,13 @@ extension InteractionController {
 
     /// Opens the page. Steps after it act on the browser, so if the browser didn't come to the front the plan stops
     /// there rather than clicking or typing in the window that's still in front.
-    func openPage(_ url: WebLink, _ message: String, _ heard: String, last: Bool) async throws -> StepResult {
+    func openPage(
+        _ url: WebLink, _ message: String, _ heard: String, last: Bool, in browser: WebBrowser? = nil
+    ) async throws -> StepResult {
+        if let browser {
+            return try await openWebPage(url, "Opened \(url.host) in \(browser.rawValue).", heard, in: browser)
+                ? .done : .stop
+        }
         let result = try await desktop.openURL(url)
         trace("brain: page \(result.success ? "opened" : "not opened")")
         if !result.success {

@@ -81,9 +81,16 @@ public enum CommandKind: Sendable {
     case openInNewWindow
 }
 
+public enum WebBrowser: String, CaseIterable, Sendable {
+    case brave = "Brave", chrome = "Chrome", edge = "Edge", firefox = "Firefox", safari = "Safari"
+}
+
 public struct VoiceCommand: Hashable, Sendable {
     public var kind: CommandKind
     public var argument: String?
+
+    /// An explicitly requested destination for a web page; nil preserves foreground/default browser selection.
+    public var browser: WebBrowser?
 
     /// For `selectTab`, `click` and `focusField`.
     public var target: ElementTarget?
@@ -99,13 +106,15 @@ public struct VoiceCommand: Hashable, Sendable {
         _ argument: String? = nil,
         target: ElementTarget? = nil,
         edit: TextEdit? = nil,
-        board: BoardIntent? = nil
+        board: BoardIntent? = nil,
+        browser: WebBrowser? = nil
     ) {
         self.kind = kind
         self.argument = argument
         self.target = target
         self.edit = edit
         self.board = board
+        self.browser = browser
     }
 }
 

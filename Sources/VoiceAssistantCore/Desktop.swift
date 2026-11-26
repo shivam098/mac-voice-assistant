@@ -229,6 +229,9 @@ public protocol JarvisDesktop: AnyObject {
     /// browser when it came to the front. It opens `link.url`, never `absoluteUri`, which keeps .NET's Unicode host.
     func openURL(_ link: WebLink) async throws -> DesktopResult
 
+    /// An explicit browser must be honored or reported unavailable, never replaced by the default.
+    func openURL(_ link: WebLink, in browser: WebBrowser?) async throws -> DesktopResult
+
     /// What has the keyboard focus in the front window, for the brain's typing and Enter checks; nil if unknown.
     func describeFocus() -> FocusInfo?
 
@@ -303,6 +306,11 @@ extension JarvisDesktop {
 
     public func openURL(_ link: WebLink) async throws -> DesktopResult {
         .fail("Opening web pages isn't supported here.")
+    }
+
+    public func openURL(_ link: WebLink, in browser: WebBrowser?) async throws -> DesktopResult {
+        if let browser { return .fail("Opening pages in \(browser.rawValue) isn't supported here.") }
+        return try await openURL(link)
     }
 
     public func describeFocus() -> FocusInfo? { nil }

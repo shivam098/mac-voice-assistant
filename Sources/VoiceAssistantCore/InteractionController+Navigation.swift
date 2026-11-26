@@ -74,9 +74,21 @@ extension InteractionController {
     /// "open Instagram in a new tab": a web address opens directly; anything else goes to the AI brain, which may only
     /// open a page (it knows the site's address); else the app called that opens, else a web search for the name,
     /// never for something on screen ("the first link"). "… in a new window" opens a new window of an app first.
-    func openInNewPlace(_ name: String, window: Bool, _ heard: String) async throws -> Bool {
+    func openInNewPlace(_ name: String, window: Bool, browser: WebBrowser?, _ heard: String) async throws -> Bool {
         if name.isEmpty {
             report(.warning, "I didn't catch what to open.", heard)
+            return false
+        }
+
+        if let browser {
+            // Resolve the known site without the planner. Don't guess domains from arbitrary names.
+            let instagram = ["instagram", "instageram"].contains(TranscriptText.compact(name))
+            if let page = BrainSafety.webAddress(instagram ? "instagram.com" : name) {
+                return try await openWebPage(page, "Opened \(page.host) in \(browser.rawValue).", heard, in: browser)
+            }
+            if !CommandParser.namesSomethingOnScreen(name), let request = takeBrainRequest(),
+               let done = try await askBrain(request, heard, onlyPages: true, in: browser) { return done }
+            report(.warning, "Say the website's address to open it in \(browser.rawValue).", heard)
             return false
         }
 
@@ -120,17 +132,22 @@ extension InteractionController {
         return try await openWebPage(search, brainTakes && !askedBrain ? hint : found, heard)
     }
 
-    /// Opens the page in a new tab (of the browser in front, else the default browser).
-    func openWebPage(_ link: WebLink, _ message: String, _ heard: String) async throws -> Bool {
-        let result = try await desktop.openURL(link)
+    /// Opens the page in the named browser, or in the browser in front / default browser when none was named.
+    func openWebPage(
+        _ link: WebLink, _ message: String, _ heard: String, in browser: WebBrowser? = nil
+    ) async throws -> Bool {
+        let result = try await desktop.openURL(link, in: browser)
         trace("page \(result.success ? "opened" : "not opened")")
         if !result.success {
             report(.warning, result.message, heard)
             return false
         }
 
-        if let browser = result.window {
-            setPlace(browser, appLabel(browser, apps.findProfileForProcess(browser.processName, browser.title)))
+        if let window = result.window {
+            setPlace(window, appLabel(window, apps.findProfileForProcess(window.processName, window.title)))
+        } else if browser != nil {
+            report(.info, result.message, heard)
+            return true
         }
 
         report(.success, message, heard, place: result.window == nil ? nil : place)

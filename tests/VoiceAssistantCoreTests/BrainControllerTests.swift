@@ -219,8 +219,10 @@ private final class BrainDesktop: JarvisDesktop {
         return .ok("\(window.title) fills the screen.", window: window)
     }
 
-    func openURL(_ link: WebLink) async throws -> DesktopResult {
-        actions.append("url:\(link.absoluteUri)")
+    func openURL(_ link: WebLink) async throws -> DesktopResult { try await openURL(link, in: nil) }
+
+    func openURL(_ link: WebLink, in destination: WebBrowser?) async throws -> DesktopResult {
+        actions.append("url:\(link.absoluteUri)" + (destination.map { " in \($0.rawValue)" } ?? ""))
         if !pageComesToFront {
             return .ok("Opened the page in the browser.")
         }
@@ -876,6 +878,23 @@ class BrainControllerTests: XCTestCase {
         XCTAssertEqual(1, brain.calls.count)
         XCTAssertEqual("url:https://www.google.com/search?q=youtube", desktop.actions.last)
         XCTAssertTrue(statuses.last?.message.contains("Start with “Hey Jarvis”") == true)
+    }
+
+    func testNamedBrowserSurvivesSiteResolutionAndNeverFocusesAnUnrelatedApp() async throws {
+        frontWindow(chrome)
+        brain.enqueue(planReply("Done.", [("open_app", "Chrome", ""), ("open_url", "example.org", "")]))
+        try await say("Open the example website in Brave.")
+        XCTAssertEqual(["url:https://example.org/ in Brave"], desktop.actions)
+        XCTAssertEqual("Opened example.org in Brave.", lastMessage)
+        controller.brain = nil
+        desktop.actions.removeAll()
+        try await say("Hey Jarvis, open Instagram in Brave browser.")
+        try await say("Open github.com/issues in Safari.")
+        XCTAssertEqual(["url:https://instagram.com/ in Brave", "url:https://github.com/issues in Safari"], desktop.actions)
+        desktop.actions.removeAll()
+        try await say("Open some unknown site in Brave.")
+        XCTAssertTrue(desktop.actions.isEmpty)
+        XCTAssertTrue(lastMessage.contains("website's address"))
     }
 
     func testANewTabStepBeforeOpeningAPageIsDropped() async throws {

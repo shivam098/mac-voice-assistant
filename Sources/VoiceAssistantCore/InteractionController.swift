@@ -531,7 +531,8 @@ public final class InteractionController {
         case .switchToApp:
             return try await navigate(argument, newWindow: false, heard)
         case .openInNewTab, .openInNewWindow:
-            return try await openInNewPlace(argument, window: command.kind == .openInNewWindow, heard)
+            return try await openInNewPlace(
+                argument, window: command.kind == .openInNewWindow, browser: command.browser, heard)
         case .startTyping:
             return try await startTyping(heard)
         case .focusSearch:

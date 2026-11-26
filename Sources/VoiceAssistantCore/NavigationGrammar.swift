@@ -168,7 +168,8 @@ extension CommandParser {
             return nil
         }
 
-        guard let m = inNewPlaceRegex.match(n) ?? newPlaceThenRegex.match(n) else { return nil }
+        let destination = inBrowserRegex.match(n)
+        guard let m = destination ?? inNewPlaceRegex.match(n) ?? newPlaceThenRegex.match(n) else { return nil }
         var name = stripArticles(DotNet.trim(m.group(named: "name")))
         for tail in pageNameTails where DotNet.endsWith(name, tail) && name.utf16.count > tail.utf16.count {
             name = DotNet.trim(NetText.dropSuffix(name, tail))
@@ -181,6 +182,10 @@ extension CommandParser {
             return nil
         }
 
+        if let destination, let word = NetText.words(destination.group(named: "browser")).last,
+           let browser = WebBrowser.allCases.first(where: { DotNet.equalsOrdinalIgnoreCase($0.rawValue, word) }) {
+            return VoiceCommand(.openInNewTab, name, browser: browser)
+        }
         let kind: CommandKind = DotNet.startsWith(m.group(named: "place"), "window") ? .openInNewWindow : .openInNewTab
         return VoiceCommand(kind, name)
     }
@@ -217,6 +222,11 @@ extension CommandParser {
     private static let inNewPlaceRegex =
         NetRegex("^(?:" + openPlaceVerbs + ") (?<name>.+?) (?:in|on|into|inside) " + newPlace + "$")
 
+    private static let inBrowserRegex = NetRegex(
+        "^(?:" + openPlaceVerbs + ") (?<name>.+?)(?: in (?:a )?new tab)? (?:in|on|using|with) (?:the )?"
+            + "(?<browser>google chrome|microsoft edge|mozilla firefox|"
+            + WebBrowser.allCases.map { DotNet.lowerInvariant($0.rawValue) }.joined(separator: "|") + ")(?: browser)?$")
+
     private static let newPlaceThenRegex = NetRegex(
         "^(?:open up|open|launch|start) " + newPlace + "(?: and then| and| then)? (?:" + openPlaceVerbs
             + "|with|for|to) (?<name>.+)$")
@@ -242,13 +252,13 @@ extension CommandParser {
         }
 
         let said = saidAddressRegex.matches(cleaned).map {
-            DotNet.lowerInvariant(DotNet.trimEnd($0.value, [".", ",", "!", "?", ";", ":"]))
+            DotNet.trimEnd($0.value, [".", ",", "!", "?", ";", ":"])
         }
 
         return commands.map { c in
             guard opensSomething(c), let name = c.argument, let address = addressAsSaid(name, said) else { return c }
             var updated = c
-            updated.argument = address
+            updated.argument = c.browser == nil ? DotNet.lowerInvariant(address) : address
             return updated
         }
     }
