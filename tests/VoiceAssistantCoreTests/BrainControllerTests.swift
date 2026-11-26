@@ -897,6 +897,18 @@ class BrainControllerTests: XCTestCase {
         XCTAssertTrue(lastMessage.contains("website's address"))
     }
 
+    func testYouTubeOpensInEdgeWithNoPlannerOrAddressPrompt() async throws {
+        frontWindow(chrome)
+        controller.brain = nil
+        try await say("Hey Jarvis, open YouTube in Edge.")
+        try await say("Open You Tube in Microsoft Edge browser.")
+        XCTAssertEqual(Array(repeating: "url:https://www.youtube.com/ in Edge", count: 2), desktop.actions)
+        XCTAssertEqual("Opened www.youtube.com in Edge.", lastMessage)
+        desktop.actions.removeAll()
+        try await say("Open the top video on YouTube in Edge.")
+        XCTAssertTrue(desktop.actions.isEmpty, "a particular video is not the YouTube homepage")
+    }
+
     func testANewTabStepBeforeOpeningAPageIsDropped() async throws {
         frontWindow(chrome)
         desktop.clickable[chrome.handle] = [UiElement(id: 301, name: "New Tab", role: .button, rect: r(900, 10, 40))]

@@ -45,8 +45,8 @@ enum HelpText {
                     "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
                     "“Start typing” (TextEdit: the document; Copilot: the message box)",
                     "“Go to the search box” · “Go to the address bar” · “Search for weather in Bangalore”",
-                    "“Open github.com in a new tab” uses your current browser; “Open Instagram in Brave browser” "
-                        + "uses Brave",
+                    "“Open github.com in a new tab” uses your current browser. Name another: “Open YouTube in Edge” "
+                        + "or “Open Instagram in Brave”.",
                     "“New tab”, “Refresh”, “Copy”, “Paste”, “Undo”, “Save”",
                     "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
                     "“Press enter / tab / escape / down …”",

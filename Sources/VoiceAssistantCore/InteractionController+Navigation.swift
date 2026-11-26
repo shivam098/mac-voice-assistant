@@ -81,9 +81,7 @@ extension InteractionController {
         }
 
         if let browser {
-            // Resolve the known site without the planner. Don't guess domains from arbitrary names.
-            let instagram = ["instagram", "instageram"].contains(TranscriptText.compact(name))
-            if let page = BrainSafety.webAddress(instagram ? "instagram.com" : name) {
+            if let page = BrainSafety.namedBrowserPage(name) {
                 return try await openWebPage(page, "Opened \(page.host) in \(browser.rawValue).", heard, in: browser)
             }
             if !CommandParser.namesSomethingOnScreen(name), let request = takeBrainRequest(),

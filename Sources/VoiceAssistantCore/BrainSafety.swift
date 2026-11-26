@@ -471,6 +471,15 @@ public enum BrainSafety {
             : nil
     }
 
+    /// Only exact spoken aliases (ignoring spaces and case); otherwise require a real web address.
+    static func namedBrowserPage(_ name: String) -> WebLink? {
+        switch TranscriptText.compact(name) {
+        case "youtube": return webAddress("www.youtube.com")
+        case "instagram", "instageram": return webAddress("instagram.com")
+        default: return webAddress(name)
+        }
+    }
+
     /// The site's own search results page; Google for sites without one.
     public static func searchUrl(_ site: String?, _ query: String) -> (url: WebLink, site: String) {
         let q = escapeDataString(DotNet.trim(query))
