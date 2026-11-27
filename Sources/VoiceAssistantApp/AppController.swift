@@ -219,6 +219,10 @@ public final class AppController: NSObject, NSApplicationDelegate {
         reader.startWaking()
         let history = HistoryStore(path: paths.historyFile, keeps: settings.keepHistory)
         self.history = history
+
+        // The browsers on this Mac are read now, in the background, so no dictation waits for them (History leaves
+        // out their private windows).
+        Browsers.prepare()
         let host = AssistantHost(
             settings: settings, paths: paths, parts: parts.hostParts(settings, paths, desktop: desktop), board: board,
             history: history)
