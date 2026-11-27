@@ -517,6 +517,8 @@ extension InteractionController {
         searchField = search
         targetMultiLine = nil
         targetEmail = false
+        targetChat = false
+        targetCode = false
         noteTyped(text)
         placeKnown = true
         run.typedChars += length

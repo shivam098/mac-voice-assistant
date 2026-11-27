@@ -218,7 +218,8 @@ public final class AssistantHost: @unchecked Sendable {
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
                 awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), smartFormatting: settings.smartFormatting,
-                vocabulary: Vocabulary.parse(settings.dictationVocabulary.joined(separator: "\n"))),
+                vocabulary: Vocabulary.parse(settings.dictationVocabulary.joined(separator: "\n")),
+                casualChat: settings.casualChatStyle),
             formatter: formatter,
             memory: memory)
         segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: settings.endSilenceMs))

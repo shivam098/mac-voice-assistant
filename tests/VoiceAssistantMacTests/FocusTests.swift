@@ -367,6 +367,25 @@ final class FocusTests: XCTestCase {
         XCTAssertNil(rig.desktop.dictationTarget())
     }
 
+    /// Chat apps (by bundle identifier, or a browser whose title names a chat site) and developer apps (editors,
+    /// terminals, JetBrains' IDEs).
+    func testTheDictationTargetKnowsChatAndDeveloperApps() {
+        let rig = Rig()
+        rig.front(46, "com.tinyspeck.slackmacgap", "Slack", focus: FakeElement.textArea(pid: 46))
+        XCTAssertEqual(DictationTarget(multiLine: true, chat: true), rig.desktop.dictationTarget())
+
+        let slack = FakeElement.window(pid: 47, title: "general (Channel) - Acme - Slack", number: 470)
+        rig.front(47, "com.google.Chrome", "Google Chrome", window: slack, focus: FakeElement.textArea(pid: 47))
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.chat)
+
+        rig.front(48, "com.microsoft.VSCode", "Code", focus: FakeElement.textArea(pid: 48))
+        XCTAssertEqual(DictationTarget(multiLine: true, code: true), rig.desktop.dictationTarget())
+        rig.front(49, "com.jetbrains.intellij", "IntelliJ IDEA", focus: FakeElement.textArea(pid: 49))
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.code)
+        rig.front(50, "com.apple.TextEdit", "TextEdit", focus: FakeElement.textArea(pid: 50))
+        XCTAssertEqual(DictationTarget(multiLine: true), rig.desktop.dictationTarget())
+    }
+
     // MARK: describeDefaultButton
 
     func testReadsTheWindowsDefaultButton() {

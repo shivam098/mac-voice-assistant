@@ -57,7 +57,8 @@ extension MacDesktop {
     }
 
     /// The focused box as dictation's formatting needs it, by ThumbFreeMac's `FocusedField` rules (1.5 s at most):
-    /// whether it takes line breaks, whether it's a search box or in an email window, and the text before the cursor.
+    /// whether it takes line breaks, whether it's a search box or in an email, chat or developer app's window, and the
+    /// text before the cursor.
     /// Nil when nothing has the focus, for a password box, or when the app doesn't answer in time.
     public func dictationTarget() -> DictationTarget? {
         let window = foregroundWindow()
@@ -74,7 +75,8 @@ extension MacDesktop {
         let search = role == kAXSearchFieldSubrole || subrole == kAXSearchFieldSubrole || saysSearch(element)
         return DictationTarget(
             multiLine: search ? false : Self.takesLineBreaks(role: role), search: search,
-            textBefore: caretText(element)?.before, email: !search && DictationTargets.isEmail(window, brainPlatform))
+            textBefore: caretText(element)?.before, email: !search && DictationTargets.isEmail(window, brainPlatform),
+            chat: !search && DictationTargets.isChat(window, brainPlatform), code: DictationTargets.isCode(window))
     }
 
     /// AXTextArea takes line breaks, a text field or a combo box doesn't; other roles (a web page's editable area)

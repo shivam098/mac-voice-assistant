@@ -51,28 +51,32 @@ final class SmartFormattingTests: XCTestCase {
         "Hey Tim, would love to connect. Are you available on Friday at 3 PM... actually 4 PM? Thanks, Ben."
     private static let list = "Things to do today: order groceries, go on a walk, and call mom."
 
-    private func make(smart: Bool = true, vocabulary: [String] = [], box: DictationTarget?)
+    private func make(smart: Bool = true, vocabulary: [String] = [], casual: Bool = false, box: DictationTarget?)
         -> (BoxDesktop, InteractionController) {
         let desktop = BoxDesktop()
         desktop.foreground = Self.textEdit
         desktop.box = box
-        let options = ControllerOptions(wakeWordEnabled: false, smartFormatting: smart, vocabulary: vocabulary)
+        let options = ControllerOptions(
+            wakeWordEnabled: false, smartFormatting: smart, vocabulary: vocabulary, casualChat: casual)
         let controller = InteractionController(
             desktop, AppCatalog([Self.textEditApp]), CommandParser(keys: .mac), options: options)
         controller.setListening(true)
         return (desktop, controller)
     }
 
-    private func typed(_ dictation: String, smart: Bool = true, vocabulary: [String] = [], _ box: DictationTarget?)
-        throws -> [String] {
-        let (desktop, controller) = make(smart: smart, vocabulary: vocabulary, box: box)
+    private func typed(
+        _ dictation: String, smart: Bool = true, vocabulary: [String] = [], casual: Bool = false,
+        _ box: DictationTarget?
+    ) throws -> [String] {
+        let (desktop, controller) = make(smart: smart, vocabulary: vocabulary, casual: casual, box: box)
         try controller.insertDictation(dictation)
         return desktop.actions
     }
 
-    private func startTyping(smart: Bool = true, _ box: DictationTarget?, boxHasText: Bool = false) async throws
-        -> (BoxDesktop, InteractionController) {
-        let (desktop, controller) = make(smart: smart, box: box)
+    private func startTyping(
+        smart: Bool = true, casual: Bool = false, _ box: DictationTarget?, boxHasText: Bool = false
+    ) async throws -> (BoxDesktop, InteractionController) {
+        let (desktop, controller) = make(smart: smart, casual: casual, box: box)
         desktop.boxHasText = boxHasText
         try await controller.handleTranscript("Start typing.", 0.9)
         XCTAssertEqual(.dictation, controller.mode)
@@ -227,6 +231,61 @@ final class SmartFormattingTests: XCTestCase {
         let formatted = DictationFormatter().format(phrase, searchField: true)
         XCTAssertTrue(formatted.contains("\n"), formatted)
         XCTAssertEqual(["lines(Shift+Enter):\(formatted)"], desktop.actions)
+    }
+
+    // MARK: Casual style in chat apps, and developer dictation
+
+    /// In a chat app a dictated message ends without its full stop; a question keeps its mark, and an abbreviation,
+    /// an ellipsis or a list keeps its dots. Nowhere else, and not with the setting off.
+    func testAChatMessageEndsWithoutItsFullStop() throws {
+        let chat = DictationTarget(multiLine: true, textBefore: "", chat: true)
+        XCTAssertEqual(
+            ["lines(Shift+Enter):Sounds good, see you at 5"],
+            try typed("Sounds good, see you at 5.", casual: true, chat))
+        XCTAssertEqual(["lines(Shift+Enter):Are you coming?"], try typed("Are you coming?", casual: true, chat))
+        XCTAssertEqual(["lines(Shift+Enter):Sounds good."], try typed("Sounds good.", casual: false, chat))
+        XCTAssertEqual(
+            ["lines(Shift+Enter):Sounds good."],
+            try typed("Sounds good.", casual: true, DictationTarget(multiLine: true, textBefore: "")))
+        for kept in ["See you at 5 p.m.", "Well...", "Shopping:\n- Milk.", "."] {
+            XCTAssertNil(ChatStyle.withoutFinalFullStop(kept), kept)
+        }
+    }
+
+    /// Voice typing into a chat app types a phrase's full stop only when another phrase follows it, so the message
+    /// sent ends without one; "scratch that" brings the held one back with the place.
+    func testVoiceTypingInAChatHoldsEachFullStopUntilAnotherPhraseFollows() async throws {
+        let (desktop, controller) = try await startTyping(
+            casual: true, DictationTarget(multiLine: true, textBefore: "", chat: true))
+        for phrase in ["Sounds good.", "See you at 5.", "Scratch that.", "Tomorrow works.", "Send."] {
+            try await controller.handleTranscript(phrase, 0.9)
+        }
+
+        XCTAssertEqual(
+            [
+                "lines(Shift+Enter):Sounds good", "lines(Shift+Enter):. See you at 5", "backspace:14",
+                "lines(Shift+Enter):. Tomorrow works", "keys:Enter",
+            ],
+            desktop.actions)
+    }
+
+    /// In a developer app, "camel case", "snake case", "pascal case" and "kebab case" make a name of the words that
+    /// follow, to the next punctuation mark; a dictation that's only a name loses the recognizer's full stop.
+    func testDeveloperDictationCasesNamesInDeveloperApps() async throws {
+        let code = DictationTarget(multiLine: true, textBefore: "", code: true)
+        XCTAssertEqual(
+            ["lines(Shift+Enter):Rename it to userName, then commit."],
+            try typed("Rename it to camel case user name, then commit.", code))
+        XCTAssertEqual(["lines(Shift+Enter):max_retry_count"], try typed("Snake case max retry count.", code))
+        XCTAssertEqual(["lines(Shift+Enter):HttpClient"], try typed("Pascal case HTTP client.", code))
+        XCTAssertEqual(["lines(Shift+Enter):main-nav-bar"], try typed("kebab case main nav bar", code))
+        XCTAssertEqual(
+            ["lines(Shift+Enter):Rename it to camel case user name."],
+            try typed("Rename it to camel case user name.", DictationTarget(multiLine: true, textBefore: "")))
+
+        let (desktop, controller) = try await startTyping(code)
+        try await controller.handleTranscript("Camel case get user name.", 0.9)
+        XCTAssertEqual(["lines(Shift+Enter):getUserName"], desktop.actions)
     }
 
     func testVoiceTypingWithSmartFormattingOffTypesTheFormattersText() async throws {

@@ -172,6 +172,11 @@ down.
 - [ ] **Settings › What do you do? › Developer, then Save.** Words I use often gains GitHub Copilot, Kubernetes,
   Docker, JSON and the rest, after the words already there; nothing is removed. Back to "Not set", nothing changes.
 - [ ] **Settings › Smart formatting off.** The list above is typed on one line, as said.
+- [ ] **In Messages or Slack: tap Fn and say "Sounds good, see you at 5."** It's typed without the final full stop; a
+  question keeps its "?". By voice ("start typing", two sentences, "send"), the full stop between them stays and the
+  message goes without one. With Settings › Casual style in chat apps off, the full stop stays.
+- [ ] **In VS Code or Terminal: "Rename it to camel case user name."** "Rename it to userName."; "snake case max retry
+  count" types "max_retry_count". In TextEdit the words stay as said.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
 - [ ] **With Voice Assistant switched off in System Settings › Privacy & Security › Microphone (macOS then sends it
   silence), tap Fn and wait.** After about a second the pill says "Jarvis can't hear you: no sound from the microphone.

@@ -50,6 +50,10 @@ public struct ControllerOptions {
     /// "Words I use often" (`Vocabulary.parse`d): exact and near-miss matches in dictation take their spelling, before
     /// the formatter runs.
     public var vocabulary: [String]
+
+    /// Casual style in chat apps (on in the app unless Settings turns it off): a message ends without its full stop
+    /// (`ChatStyle`).
+    public var casualChat: Bool
     public var clock: () -> Date
 
     public init(
@@ -62,6 +66,7 @@ public struct ControllerOptions {
         brainPlanLimit: TimeInterval = 60,
         smartFormatting: Bool = false,
         vocabulary: [String] = [],
+        casualChat: Bool = false,
         clock: @escaping () -> Date = { Date() }
     ) {
         self.returnToCommandModeAfterSend = returnToCommandModeAfterSend
@@ -73,6 +78,7 @@ public struct ControllerOptions {
         self.brainPlanLimit = brainPlanLimit
         self.smartFormatting = smartFormatting
         self.vocabulary = vocabulary
+        self.casualChat = casualChat
         self.clock = clock
     }
 }
@@ -124,6 +130,12 @@ public final class InteractionController {
     /// needs no line break first) and at the box's start, only white space before it (where an email may begin).
     var targetMultiLine: Bool?
     var targetEmail = false
+
+    /// Voice typing's box is in a chat app (casual style) or a developer app (`CodeCasing`). In casual style a phrase's
+    /// full stop is typed only when another phrase follows it (`periodPending`), so a sent message ends without one.
+    var targetChat = false
+    var targetCode = false
+    var periodPending = false
     var atLineStart = true
     var atBoxStart = true
 
@@ -537,8 +549,9 @@ public final class InteractionController {
     /// with no full stop in a search box.
     func formatDictation(_ said: String, _ target: DictationTarget?) -> String {
         let before = Insertion.normalizeLineEnds(target?.textBefore)
-        return formatter.format(
+        let formatted = formatter.format(
             spell(said), continuesSentence: Insertion.continuesSentence(before), searchField: target?.search ?? false)
+        return target?.code == true ? CodeCasing.apply(formatted) : formatted
     }
 
     /// Near misses of the listed words written the way they're listed (ThumbFree's `Vocabulary.correct`, on the
@@ -565,7 +578,12 @@ public final class InteractionController {
             text = !DotNet.ordinalEquals(laid, corrected) && !atStart && midLine ? "\n" + laid : laid
         }
 
-        return Insertion.forField(text, field)
+        text = Insertion.forField(text, field)
+        if options.casualChat && target?.chat == true && !field.search {
+            text = ChatStyle.withoutFinalFullStop(text) ?? text
+        }
+
+        return text
     }
 
     /// ThumbFree's `FieldInfo` for the box: one that doesn't say whether it takes line breaks is taken to, as on
@@ -625,13 +643,14 @@ public final class InteractionController {
         var atLineStart: Bool
         var atBoxStart: Bool
         var known: Bool
+        var periodPending = false
     }
 
     var typingPlace: TypingPlace {
         get {
             TypingPlace(
                 needsLeadingSpace: needsLeadingSpace, endsSentence: endsSentence, atLineStart: atLineStart,
-                atBoxStart: atBoxStart, known: placeKnown)
+                atBoxStart: atBoxStart, known: placeKnown, periodPending: periodPending)
         }
         set {
             needsLeadingSpace = newValue.needsLeadingSpace
@@ -639,6 +658,7 @@ public final class InteractionController {
             atLineStart = newValue.atLineStart
             atBoxStart = newValue.atBoxStart
             placeKnown = newValue.known
+            periodPending = newValue.periodPending
         }
     }
 
@@ -656,6 +676,7 @@ public final class InteractionController {
         placesBefore.removeAll()
         noteCursor(textBefore)
         placeKnown = textBefore != nil
+        periodPending = false
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -727,6 +748,7 @@ public final class InteractionController {
                 needsLeadingSpace = !segments.isEmpty || boxHadText
                 atLineStart = place?.atLineStart ?? true
                 atBoxStart = place?.atBoxStart ?? false
+                periodPending = place?.periodPending ?? false
                 placeKnown = false
             }
             report(.success, "Removed the last phrase.", heard)
@@ -753,6 +775,7 @@ public final class InteractionController {
             endsSentence = true
             atLineStart = true
             placeKnown = true
+            periodPending = false
             report(.success, lines == 1 ? "New line." : "New paragraph.", heard)
             return true
         case .stopTyping:
@@ -1166,6 +1189,8 @@ public final class InteractionController {
         self.searchField = searchField || box?.search == true
         targetMultiLine = box == nil ? nil : self.searchField ? false : box?.multiLine
         targetEmail = !self.searchField && box?.email == true
+        targetChat = !self.searchField && box?.chat == true
+        targetCode = box?.code == true
         if let before = Insertion.normalizeLineEnds(box?.textBefore) {
             endsSentence = !Insertion.continuesSentence(before)
         }
@@ -1263,17 +1288,30 @@ public final class InteractionController {
             return false
         }
 
-        let shaped = formatter.format(spell(text), continuesSentence: !endsSentence, searchField: searchField)
+        var shaped = formatter.format(spell(text), continuesSentence: !endsSentence, searchField: searchField)
         if shaped.isEmpty {
             return false
         }
 
-        let formatted = layOutTyped(shaped)
-        let toType = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " + formatted : formatted
+        if targetCode {
+            shaped = CodeCasing.apply(shaped)
+        }
+
+        var formatted = layOutTyped(shaped)
+        var holdsPeriod = false
+        if options.casualChat && targetChat, let casual = ChatStyle.withoutFinalFullStop(formatted) {
+            // Typed before the next phrase, if one comes: a message sent now ends without it.
+            formatted = casual
+            holdsPeriod = true
+        }
+
+        let space = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " : ""
+        let toType = (periodPending ? "." : "") + space + formatted
         noteSegment(try typeWithNewLines(toType, newLineKeys), at: typingPlace)
         typedTail = Self.tail(toType) ?? typedTail
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
-        endsSentence = Self.endsWithAny(toType, ".!?\n:")
+        endsSentence = holdsPeriod || Self.endsWithAny(toType, ".!?\n:")
+        periodPending = holdsPeriod
         noteTyped(toType)
         placeKnown = true
         lastTranscript = formatted

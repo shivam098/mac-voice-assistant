@@ -322,6 +322,10 @@ public final class SettingsModel: ObservableObject {
             check(
                 "smartFormatting", "Smart formatting: lay out emails and lists, and “3 pm… actually 4 pm” types “4 pm”",
                 \.smartFormatting, settings))
+        fields.append(
+            check(
+                "casualChatStyle", "Casual style in chat apps: no full stop at the end of a message",
+                \.casualChatStyle, settings))
         let insertMethod = insertMethods.first { DotNet.equalsOrdinalIgnoreCase($0, settings.insertMethod) }
         fields.append(
             Field(
@@ -604,8 +608,8 @@ struct SettingsContent: View {
             section("Dictation") {
                 rows(
                     "pushToTalk", "dictationKey", "maxDictationSeconds", "livePreview", "removeFillerWords",
-                    "spokenPunctuation", "smartFormatting", "insertMethod", "dictationEndSilenceMs", "profession",
-                    "dictationVocabulary", "replacements", "snippets")
+                    "spokenPunctuation", "smartFormatting", "casualChatStyle", "insertMethod", "dictationEndSilenceMs",
+                    "profession", "dictationVocabulary", "replacements", "snippets")
             }
 
             section("Voice commands") {
