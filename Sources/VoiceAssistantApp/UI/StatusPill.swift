@@ -60,7 +60,8 @@ public enum StatusPill {
         public let preview: String?
         /// Dimmed while transcribing.
         public let previewOpacity: Double
-        /// How to finish, while listening.
+        /// How long the dictation has recorded and how to finish, while listening: "0:07 · Fn to finish · Esc to
+        /// cancel" (ThumbFree's "0:07 · tap when you're done").
         public let hint: String?
         public let message: String?
         public let messageColour: Colour
@@ -104,6 +105,8 @@ public enum StatusPill {
         public private(set) var level: Double = 0
         public private(set) var bars = Model.heights(0) { 1 }
         public private(set) var dotCount = 0
+        /// Whole seconds the dictation has recorded (`advanceListeningTime`), from 0 at each new recording.
+        public private(set) var listeningSeconds = 0
         public private(set) var preview: String?
         public private(set) var message: String?
         public private(set) var messageKind = StatusKind.info
@@ -193,6 +196,7 @@ public enum StatusPill {
             if listening && !wasListening {
                 level = 0
                 bars = Self.heights(0) { 1 }
+                listeningSeconds = 0
             }
 
             if transcribing && !wasTranscribing {
@@ -271,6 +275,19 @@ public enum StatusPill {
             dotCount = (dotCount + 1) % 4
         }
 
+        /// A second more of recording, while a dictation records (the panel calls it every second).
+        public mutating func advanceListeningTime() {
+            guard activity == StatusPill.listening else { return }
+            listeningSeconds += 1
+        }
+
+        /// "0:07", "1:05", "10:00".
+        static func elapsed(_ seconds: Int) -> String {
+            let seconds = max(0, seconds)
+            let rest = seconds % 60
+            return "\(seconds / 60):\(rest < 10 ? "0" : "")\(rest)"
+        }
+
         public var display: Display {
             let listening = activity == StatusPill.listening
             let transcribing = activity == StatusPill.transcribing
@@ -316,7 +333,8 @@ public enum StatusPill {
             let language: String = accurate ? "HI + EN · accurate" : "HI + EN"
             let badge: String? = hinglish ? language : nil
             let previewOpacity: Double = transcribing ? 0.6 : 1
-            let hint: String? = listening ? "\(keyName) to finish · Esc to cancel" : nil
+            let hint: String? = listening
+                ? "\(Self.elapsed(listeningSeconds)) · \(keyName) to finish · Esc to cancel" : nil
             return Display(
                 mode: text, dots: dots, dot: shownDot, dotPulses: transcribing, bars: shownBars, badge: badge,
                 place: place, preview: preview, previewOpacity: previewOpacity, hint: hint, message: message,

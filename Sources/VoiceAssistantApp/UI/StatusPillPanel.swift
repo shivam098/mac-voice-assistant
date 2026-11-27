@@ -23,6 +23,7 @@ extension StatusPill {
         private let measure: NSHostingController<Content>
         private var fade: Timer?
         private var dots: Timer?
+        private var recordingClock: Timer?
         private var hiding = false
 
         /// - Parameters:
@@ -71,6 +72,7 @@ extension StatusPill {
             if glassEnabled, activity == StatusPill.listening, !model.dictating { model.fadeStatus() }
             model.showMode(mode, activity: activity)
             syncDots()
+            syncRecordingClock()
             render()
         }
 
@@ -120,6 +122,8 @@ extension StatusPill {
             fade = nil
             dots?.invalidate()
             dots = nil
+            recordingClock?.invalidate()
+            recordingClock = nil
             panel.orderOut(nil)
         }
 
@@ -148,6 +152,22 @@ extension StatusPill {
             if dots == nil {
                 dots = schedule(after: Model.dotsInterval, repeats: true) { pill in
                     pill.model.advanceDots()
+                    pill.render(resize: false)
+                }
+            }
+        }
+
+        /// The recording's time counts up every second while a dictation records.
+        private func syncRecordingClock() {
+            guard model.activity == StatusPill.listening else {
+                recordingClock?.invalidate()
+                recordingClock = nil
+                return
+            }
+
+            if recordingClock == nil {
+                recordingClock = schedule(after: 1, repeats: true) { pill in
+                    pill.model.advanceListeningTime()
                     pill.render(resize: false)
                 }
             }

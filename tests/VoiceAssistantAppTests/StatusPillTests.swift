@@ -137,7 +137,7 @@ final class StatusPillTests: XCTestCase {
         XCTAssertEqual(display.mode, "Listening…")
         XCTAssertNil(display.dot, "the meter takes the dot's place")
         XCTAssertEqual(display.bars, [4, 4, 4, 4, 4])
-        XCTAssertEqual(display.hint, "Fn to finish · Esc to cancel")
+        XCTAssertEqual(display.hint, "0:00 · Fn to finish · Esc to cancel")
 
         pill.showInputLevel(0.5) { 0.5 }
         XCTAssertEqual(pill.level, 0.5, accuracy: 1e-9)
@@ -157,6 +157,30 @@ final class StatusPillTests: XCTestCase {
         XCTAssertEqual(pill.level, 1, accuracy: 1e-9)
         pill.showMode(.standby, activity: StatusPill.listening)
         XCTAssertEqual(pill.level, 0)
+    }
+
+    /// The recording's time counts up only while it records, and starts again at 0 with the next recording.
+    func testTheRecordingsTimeShowsWhileItRecords() {
+        var pill = StatusPill.Model(keyName: "Right Option")
+        pill.showMode(.standby, activity: StatusPill.listening)
+        for _ in 0..<7 {
+            pill.advanceListeningTime()
+        }
+
+        XCTAssertEqual(pill.display.hint, "0:07 · Right Option to finish · Esc to cancel")
+        for _ in 0..<58 {
+            pill.advanceListeningTime()
+        }
+
+        XCTAssertEqual(pill.display.hint, "1:05 · Right Option to finish · Esc to cancel")
+        pill.showMode(.standby, activity: StatusPill.transcribing)
+        pill.advanceListeningTime()
+        XCTAssertNil(pill.display.hint)
+        XCTAssertEqual(pill.listeningSeconds, 65)
+
+        pill.showMode(.standby, activity: StatusPill.listening)
+        XCTAssertEqual(pill.display.hint, "0:00 · Right Option to finish · Esc to cancel")
+        XCTAssertEqual(StatusPill.Model.elapsed(600), "10:00")
     }
 
     func testTranscribingAnimatesAndKeepsTheWordsHeardDimmedUntilTheTextIsTyped() {

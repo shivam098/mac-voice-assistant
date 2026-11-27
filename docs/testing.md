@@ -152,9 +152,9 @@ down.
 ### Dictation with Fn
 
 - [ ] **Click into a text box (Notes, TextEdit, Safari, Chrome, Mail, Slack, VS Code), tap Fn, speak, and tap Fn
-  again.** A start tone; the pill shows a level meter, your words as you speak, and "Fn to finish · Esc to cancel".
-  After the second tap, "Transcribing…", then the text is typed where you were, cleaned up and punctuated, after a
-  space when there's text before the cursor.
+  again.** A start tone; the pill shows a level meter, your words as you speak, and "0:03 · Fn to finish · Esc to
+  cancel", the time counting up. After the second tap, "Transcribing…", then the text is typed where you were, cleaned
+  up and punctuated, after a space when there's text before the cursor.
 - [ ] **Say "comma", "question mark" and "new line", and an "um".** Punctuation and a line break; the "um" is gone.
 - [ ] **Smart formatting, in TextEdit or Notes: "Things to do today: order groceries, go on a walk, and call mom."**
   A list: "Things to do today:", then a line for each ("- Order groceries."). After text on the same line, the list
