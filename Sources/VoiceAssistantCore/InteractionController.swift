@@ -258,7 +258,7 @@ public final class InteractionController {
 
     /// Starts a public call: false when another is still running, which the class's contract rules out. Then the
     /// call is logged, does nothing and says so (debug builds stop at `overlapped`'s assertion first).
-    private func beginCall(_ name: String) -> Bool {
+    func beginCall(_ name: String) -> Bool {
         if calls.enter() {
             return true
         }
@@ -896,6 +896,8 @@ public final class InteractionController {
             return hadPending
         case .deleteText, .replaceText:
             return try editText(command.edit ?? TextEdit(), heard)
+        case .rewrite:
+            return try await rewriteSelection(argument, heard)
         case .board:
             guard let intent = command.board else { return false }
             return try executeBoard(intent, heard)

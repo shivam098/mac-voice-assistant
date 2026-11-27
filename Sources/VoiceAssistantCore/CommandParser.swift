@@ -79,6 +79,10 @@ public enum CommandKind: Sendable {
 
     /// "open Notepad in a new window": a new window of the app, else the page as for `openInNewTab`.
     case openInNewWindow
+
+    /// "make this more formal", "fix the grammar": the AI brain rewrites the selected text as `argument` says
+    /// (`RewriteGrammar`). The Mac's addition.
+    case rewrite
 }
 
 public enum WebBrowser: String, CaseIterable, Sendable {
@@ -501,6 +505,7 @@ public final class CommandParser {
         "open", "launch", "start", "switch", "go", "click", "select", "press", "search", "show", "close", "new", "type",
         "scroll", "pause", "stop", "remind", "add", "note", "mark", "delete", "replace", "send", "expand", "refresh",
         "copy", "paste", "undo", "save", "hide", "focus", "bring", "pull", "fire", "please", "can", "could",
+        "make", "rewrite", "rephrase", "fix", "translate", "shorten", "summarise", "summarize", "turn",
     ])
 
     /// Whether a transcript cut short could be the start of a command (its first word starts one).
@@ -618,6 +623,10 @@ public final class CommandParser {
 
         if let edit = Self.matchEdit(n, lenient: true) {
             return [edit]
+        }
+
+        if let instruction = RewriteGrammar.match(n) {
+            return [VoiceCommand(.rewrite, instruction)]
         }
 
         for prefix in ["search for ", "search the web for ", "search google for ", "google ", "look up ", "search "]

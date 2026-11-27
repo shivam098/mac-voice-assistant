@@ -79,6 +79,9 @@ enum HelpText {
                     "“Open Instagram in a new tab” → opens instagram.com in a new tab of the browser you're using",
                     "“Reply thanks to Rahul on WhatsApp” → types it, then asks “Send it?” → say “yes”",
                     "“How are you?” · “Tell me a joke” → answered on the pill",
+                    "Select text, then “Make this more formal” · “Fix the grammar” · “Translate it into Hindi” · "
+                        + "“Turn this into a bullet list” → rewritten in place (⌘Z undoes it); or tap \(key), say "
+                        + "it and tap again",
                     "Start each request with “Hey Jarvis” · it asks for “yes” before sending, deleting or closing "
                         + "anything · Esc stops it",
                 ]),

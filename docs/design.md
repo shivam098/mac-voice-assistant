@@ -28,6 +28,13 @@ This page records the Mac decisions made since, the shape of the code, and the o
   unit tests (same inputs, same expected outputs), as ThumbFree's core is ported from C#.
 - **The AI brain comes to the Mac too** (the porting guide still lists it as not ported): llama.cpp's `llama-server`
   with Metal, and the same model, prompt and safety limits as Windows.
+- **Rewriting the selected text is the Mac's addition.** "Make this more formal", "fix the grammar", "translate it
+  into Hindi" (`RewriteGrammar`: the whole phrase is an instruction about "this", "it" or the text), after "Hey Jarvis"
+  or with the dictation key while text is selected. The brain gets the selection (4,000 characters at most) and the
+  instruction in its own short prompt (`RewritePrompt`, apart from the measured plan prompt), answered in free text
+  rather than with the plan grammar, and the result is typed over the selection, so the app's undo takes it back.
+  Nothing is replaced if the window or the selection changed meanwhile, in a password box, or in a terminal. It counts
+  as the brain at work, so Esc stops it.
 
 ## Shape
 

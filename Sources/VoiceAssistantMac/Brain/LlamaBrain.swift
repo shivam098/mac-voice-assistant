@@ -192,6 +192,27 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         return try await send(messages)
     }
 
+    /// The text rewritten as the instruction asks (`BrainModel`): the same model, server and queue as a plan, in free
+    /// text (`RewritePrompt`, no grammar) and with room for a few paragraphs.
+    public func rewrite(_ text: String, as instruction: String) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        return try await send(
+            RewritePrompt.messages(text, instruction), grammar: nil, maxTokens: LlamaServerClient.rewriteMaxTokens)
+    }
+
     /// "Hey Jarvis" on its own (`BrainModel`): a sleeping model starts loading, and fills its prompt cache, while the
     /// request is said instead of after it.
     public func prepare() {
@@ -351,12 +372,14 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         }
     }
 
-    private func send(_ messages: [ChatTurn]) async throws -> String {
+    private func send(
+        _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens
+    ) async throws -> String {
         let (client, server) = lock.withLock { (self.client, self.server) }
         guard let client else { throw BrainError("The AI brain isn't running.") }
         let reply: LlamaReply
         do {
-            reply = try await client.complete(messages)
+            reply = try await client.complete(messages, grammar: grammar, maxTokens: maxTokens)
         } catch let error as LlamaServerError {
             if case .answered(let status) = error {
                 log(.warning, "brain: server answered \(status)")

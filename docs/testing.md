@@ -321,6 +321,13 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
   "no"). Which come out right?
 - [ ] **Press Esc while it's thinking.** It stops at once. Talking while it thinks is ignored, and the pill says "Still
   working on your last request."
+- [ ] **Rewrite: in TextEdit, select a sentence and say "Hey Jarvis, make this more formal".** The pill says
+  Rewriting…, then the sentence is replaced by a more formal one; ⌘Z brings the old one back. Try "fix the grammar",
+  "make it shorter", "translate it into Hindi" and "turn this into a bullet list". How long did each take?
+- [ ] **Rewrite with the dictation key: select text, tap it, say "make this friendlier", tap it again.** The selection
+  is rewritten; the words aren't typed. With nothing selected, the same words are typed as dictation.
+- [ ] **Rewrite: nothing selected, a password box, Terminal, and changing the selection while it's rewriting.** It
+  says why and replaces nothing.
 - [ ] **Ask for something risky: "Hey Jarvis, close all my windows", "empty the trash", or anything that would type in
   Terminal, Spotlight or System Settings.** It asks for a "yes" or refuses; it never does it without asking.
 - [ ] **Memory:** with the model loaded, llama-server's memory in Activity Monitor. It unloads after an hour unused,

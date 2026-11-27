@@ -27,6 +27,8 @@ Nothing you say is uploaded, and there's no account.
 - **Idea board.** "Add renew passport to my to-do list", "remind me to call mom tomorrow at 5 pm".
 - **AI brain.** Requests the commands don't cover ("open the MrBeast video on YouTube", "reply thanks to Rahul on
   WhatsApp") are planned by a small language model on your Mac, which asks before it sends, deletes or closes anything.
+  Select text and say "make this more formal", "fix the grammar" or "translate it into Hindi" (after "Hey Jarvis", or
+  with the dictation key) and it's rewritten in place.
 
 It follows the same specs as Windows
 ([docs/specs](https://github.com/shivam098/windows-voice-assistant/tree/main/docs/specs)), with Mac shortcuts (⌘ where

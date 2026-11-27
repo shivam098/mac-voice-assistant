@@ -413,6 +413,32 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// With text selected, the dictation key's "make this more formal" rewrites the selection instead of typing the
+    /// words; the same words with nothing selected are typed.
+    func testTheDictationKeyRewritesTheSelectionWhenAskedTo() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let brain = FakeBrain()
+        brain.rewrites = { text, _ in "Dear team, " + text }
+        let history = HistoryStore(path: nil, keeps: true)
+        let rig = HostRig(settings: settings, brain: brain, history: history)
+        _ = await rig.startListening()
+        rig.desktop.selection = "the demo moved to friday"
+        await dictate(rig, 1, "make this more formal")
+        let rewritten = await eventually { rig.desktop.typed == ["Dear team, the demo moved to friday"] }
+        XCTAssertTrue(rewritten, "\(rig.desktop.typed)")
+        XCTAssertEqual(brain.calls, ["rewrite: make this more formal"])
+        let said = await eventually { rig.log.messages.contains("Rewritten. ⌘Z undoes it.") }
+        XCTAssertTrue(said)
+        XCTAssertEqual(history.entries(), [], "a rewrite isn't a dictation")
+
+        await dictate(rig, 2, "make this more formal")
+        let typed = await eventually { rig.desktop.typed.count == 2 }
+        XCTAssertTrue(typed)
+        XCTAssertEqual(rig.desktop.typed.last, "Make this more formal")
+        await rig.close()
+    }
+
     func testACancelledDictationTypesNothing() async throws {
         let rig = HostRig()
         _ = await rig.startListening()
@@ -724,5 +750,15 @@ final class AssistantHostTests: XCTestCase {
         XCTAssertTrue(rig.speech.english.closed)
         XCTAssertTrue(rig.speech.wake.closed)
         rig.folder.remove()
+    }
+
+    /// A dictation with the dictation key: `words` are what the speech model hears.
+    private func dictate(_ rig: HostRig, _ id: Int, _ words: String) async {
+        rig.host.beginDictationCapture(id)
+        let recording = await eventually { rig.log.labels.filter { $0 == DictationLabels.listening }.count == id }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.english.hears(words)
+        rig.host.endDictationCapture(cancel: false)
     }
 }

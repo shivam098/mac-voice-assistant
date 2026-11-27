@@ -56,6 +56,35 @@ extension MacDesktop {
         }
     }
 
+    /// The text selected in the focused box (kAXSelectedTextAttribute, else its selected range of the value), 1.5 s at
+    /// most; nil when nothing is selected, and never from a password box.
+    public func selectedText() -> String? {
+        switch Background.wait(1.5, { [self] in selectedText(focus()) }) {
+        case .finished(let text): return text
+        case .timedOut: return nil
+        }
+    }
+
+    func selectedText(_ element: AnyObject?) -> String? {
+        guard let element, let secure = try? ax.isSecure(element), !secure else { return nil }
+        if let text = try? ax.string(kAXSelectedTextAttribute, of: element), !text.isEmpty {
+            return text
+        }
+
+        guard let range = try? ax.range(kAXSelectedTextRangeAttribute, of: element), range.location >= 0,
+              range.length > 0 else { return nil }
+        if let units = try? ax.utf16(kAXStringForRangeParameterizedAttribute, for: range, of: element), !units.isEmpty {
+            return TextUnits.text(units)
+        }
+
+        guard let value = try? ax.string(kAXValueAttribute, of: element) else { return nil }
+        let utf16 = value.utf16
+        guard range.location + range.length <= utf16.count else { return nil }
+        let start = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let end = utf16.index(start, offsetBy: range.length)
+        return String(utf16[start..<end])
+    }
+
     /// The focused box as dictation's formatting needs it, by ThumbFreeMac's `FocusedField` rules (1.5 s at most):
     /// whether it takes line breaks, whether it's a search box or in an email, chat or developer app's window, and the
     /// text before the cursor.

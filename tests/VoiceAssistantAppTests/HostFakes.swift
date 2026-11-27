@@ -23,6 +23,13 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
     private var openedApps: [String] = []
     private var clickableElements: [UiElement] = []
     private var dictationBox: DictationTarget?
+    private var selected: String?
+
+    /// The text selected in the focused box; typing replaces it.
+    var selection: String? {
+        get { lock.withLock { selected } }
+        set { lock.withLock { selected = newValue } }
+    }
 
     /// The focused box as dictation reads it; nil: it can't be read.
     var box: DictationTarget? {
@@ -76,8 +83,13 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
 
     func dictationTarget() -> DictationTarget? { box }
 
+    func selectedText() -> String? { selection }
+
     func typeText(_ text: String) throws {
-        lock.withLock { typedTexts.append(text) }
+        lock.withLock {
+            typedTexts.append(text)
+            selected = nil
+        }
     }
 
     func pressKeys(_ chord: String) throws {}
@@ -362,6 +374,7 @@ final class FakeBrain: AssistantBrain, @unchecked Sendable {
     private var handler: (@Sendable (BrainStatus) -> Void)?
     private var asked = 0
     private var done: [String] = []
+    private var rewriting: (@Sendable (String, String) -> String)?
 
     /// - Parameters:
     ///   - missingBytes: What a download would fetch.
@@ -400,6 +413,18 @@ final class FakeBrain: AssistantBrain, @unchecked Sendable {
         lock.withLock { asked += 1 }
         try await Task.sleep(nanoseconds: 60_000_000_000)
         return ""
+    }
+
+    /// How it rewrites the text with the instruction; nil: it can't.
+    var rewrites: (@Sendable (String, String) -> String)? {
+        get { lock.withLock { rewriting } }
+        set { lock.withLock { rewriting = newValue } }
+    }
+
+    func rewrite(_ text: String, as instruction: String) async throws -> String {
+        record("rewrite: \(instruction)")
+        guard let rewrites else { throw BrainRewriteUnsupported() }
+        return rewrites(text, instruction)
     }
 
     @discardableResult

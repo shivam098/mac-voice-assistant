@@ -14,7 +14,9 @@ final class HelpPageTests: XCTestCase {
                 "While typing (red pill): pause briefly before each command", "Navigate (after “Hey Jarvis”)",
                 "Ask for anything: the AI brain (Settings › AI brain › Download, runs on this Mac)",
             ])
-        XCTAssertEqual(help.sections.map(\.lines.count), [8, 8, 8, 4, 5, 7], "as many lines as Windows")
+        XCTAssertEqual(
+            help.sections.map(\.lines.count), [8, 8, 8, 4, 5, 8],
+            "as many lines as Windows, and the Mac's rewriting of selected text")
     }
 
     @MainActor

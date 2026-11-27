@@ -886,4 +886,4 @@ extension InteractionController {
 }
 
 /// The model gave no answer within `ControllerOptions.brainPlanLimit`.
-private struct BrainPlanTimeout: Error {}
+struct BrainPlanTimeout: Error {}

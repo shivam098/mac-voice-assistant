@@ -190,6 +190,10 @@ public protocol JarvisDesktop: AnyObject {
     /// only smart formatting, when it's on, changes what's typed.
     func dictationTarget() -> DictationTarget?
 
+    /// The text selected in the focused box, which "make this more formal" rewrites; nil when nothing is selected, in
+    /// a password box, or when it can't be read. Default: nil.
+    func selectedText() -> String?
+
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.
     func pressKeysRepeated(_ chord: String, _ count: Int) throws
 
@@ -276,6 +280,8 @@ extension JarvisDesktop {
     public func readTextBeforeCaret() -> CaretText? { nil }
 
     public func dictationTarget() -> DictationTarget? { nil }
+
+    public func selectedText() -> String? { nil }
 
     public func pressKeysRepeated(_ chord: String, _ count: Int) throws {
         for _ in 0..<max(0, count) {

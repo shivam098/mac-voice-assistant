@@ -173,8 +173,28 @@ extension AssistantHost {
             return
         }
 
+        if controller.mayRewrite(text), try await rewroteDictation(text) {
+            return
+        }
+
         try insertDictation(text)
         correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+    }
+
+    /// The dictation asked to rewrite the selected text ("make this shorter") and text was selected: the AI brain
+    /// rewrote it, or said why it didn't, as a voice action, so Esc (and pausing) stops it. False: a dictation to type.
+    private func rewroteDictation(_ text: String) async throws -> Bool {
+        let handled = Locked(false)
+        do {
+            try await actions.run { [self] in
+                handled.value = try await controller.rewriteDictation(text) != nil
+            }
+        } catch is ControllerBusy {
+            // The queue rules it out; the text is then typed as usual.
+            return false
+        }
+
+        return handled.value
     }
 
     /// A dictation for the guide's practice box: laid out as the dictation key would type it into a box like it, and

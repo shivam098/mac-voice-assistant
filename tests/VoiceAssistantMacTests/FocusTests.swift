@@ -314,6 +314,31 @@ final class FocusTests: XCTestCase {
     /// The box as dictation's smart formatting reads it, by ThumbFreeMac's `FocusedField` rules: a text area takes
     /// line breaks, a text field doesn't, other roles don't say; a search field, or a box whose label or identifier
     /// says "search" (browsers' address bars), is a search box; with the text before the cursor.
+    /// The text selected in the focused box, which a rewrite replaces: what the app says is selected, else the
+    /// selected range of its text; none with nothing selected, and never from a password box.
+    func testTheSelectedTextIsReadButNeverFromAPasswordBox() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        notes.holds("Shopping\nMilk and eggs", cursor: 9, selected: 4)
+        rig.front(focus: notes)
+        XCTAssertEqual(rig.desktop.selectedText(), "Milk")
+
+        notes[kAXSelectedTextAttribute] = "Milk and"
+        XCTAssertEqual(rig.desktop.selectedText(), "Milk and")
+
+        let field = FakeElement.textField()
+        field.holds("Hello")
+        rig.front(focus: field)
+        XCTAssertNil(rig.desktop.selectedText())
+
+        let password = FakeElement.textField()
+        password[kAXSubroleAttribute] = kAXSecureTextFieldSubrole
+        password.holds("secret", cursor: 0, selected: 6)
+        password[kAXSelectedTextAttribute] = "secret"
+        rig.front(focus: password)
+        XCTAssertNil(rig.desktop.selectedText())
+    }
+
     func testTheDictationTargetSaysWhatKindOfBoxHasTheFocus() {
         let rig = Rig()
         let notes = FakeElement.textArea()
