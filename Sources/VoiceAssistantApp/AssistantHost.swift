@@ -1,5 +1,6 @@
 import Foundation
 import ThumbFreeCore
+import ThumbFreeMac
 import VoiceAssistantBoard
 import VoiceAssistantCore
 import VoiceAssistantMac
@@ -142,6 +143,11 @@ public final class AssistantHost: @unchecked Sendable {
     let hinglishModel = Locked<SpeechModel?>(nil)
     let accurateModel = Locked<SpeechModel?>(nil)
     let captured = Locked<[Float]>([])
+
+    /// Whether the microphone sends only zeros (ThumbFreeMac's `SilenceWatch`): a dictation's, from its recording's
+    /// start, and voice listening's, from the microphone's.
+    let dictationSilence = Locked(AudioCapture.SilenceWatch(sampleRate: AssistantHost.sampleRate))
+    let listeningSilence = Locked(AudioCapture.SilenceWatch(sampleRate: AssistantHost.sampleRate))
     let lastLevel = Locked<TimeInterval>(0)
     let limitReached = Locked(false)
     let previewTask = Locked<Task<Void, Never>?>(nil)
@@ -672,6 +678,7 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         resetSegmenter()
+        listeningSilence.value = AudioCapture.SilenceWatch(sampleRate: Self.sampleRate)
         do {
             try await parts.microphone.start()
         } catch {
@@ -749,10 +756,25 @@ public final class AssistantHost: @unchecked Sendable {
                 enqueue { [self] in try await finishAtLimit(id) }
             }
 
+            noteSilence(dictationSilence, samples)
             return
         }
 
+        noteSilence(listeningSilence, samples)
         segmenterLock.withLock { segmenter.push(samples) }
+    }
+
+    /// Says when the microphone sends only zeros (a call or another app took it, or it's muted), once each time it
+    /// starts to, as ThumbFree does.
+    private func noteSilence(_ watch: Locked<AudioCapture.SilenceWatch>, _ samples: [Float]) {
+        let changed: Bool? = watch.update { state in state.add(samples) ? state.isSilent : nil }
+        guard let silent = changed else { return }
+        if silent {
+            Log.warn("microphone silent")
+            report(.warning, Self.microphoneSilent)
+        } else {
+            Log.info("microphone sound back")
+        }
     }
 
     private func onUtterance(_ utterance: Utterance) {
@@ -954,6 +976,9 @@ public final class AssistantHost: @unchecked Sendable {
     // MARK: Helpers
 
     static let silence = [Float](repeating: 0, count: sampleRate)
+
+    static let microphoneSilent =
+        "Jarvis can't hear you: no sound from the microphone. Is another app or a call using it?"
 
     static let microphoneProblem =
         "Couldn't open the microphone. Check System Settings › Privacy & Security › Microphone."

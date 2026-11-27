@@ -1,5 +1,6 @@
 import Foundation
 import ThumbFreeCore
+import ThumbFreeMac
 import VoiceAssistantCore
 
 // Tap-to-dictate (Fn or Right Option), its live preview, Hindi + English, paste-last, and the text that couldn't be
@@ -47,6 +48,7 @@ extension AssistantHost {
 
         limitReached.value = false
         lastLevel.value = 0
+        dictationSilence.value = AudioCapture.SilenceWatch(sampleRate: Self.sampleRate)
         dictationBusy.value = true
 
         // Phrases voice listening finished before the key was tapped (still queued) are dropped, not run mid-recording.

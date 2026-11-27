@@ -288,6 +288,40 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// A microphone that sends only zeros (a call or another app took it) is said once, while listening and while a
+    /// dictation records, each counted from its own start, as ThumbFree's `SilenceWatch` counts.
+    func testAMicrophoneSendingOnlyZerosIsSaidOnce() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        _ = await rig.startListening()
+        rig.microphone.feed([Float](repeating: 0, count: 8_000))
+        try await rig.settle()
+        XCTAssertFalse(rig.log.messages.contains(AssistantHost.microphoneSilent), "half a second isn't enough")
+
+        rig.microphone.feed([Float](repeating: 0, count: 9_000))
+        let saidWhileListening = await eventually { rig.log.messages.contains(AssistantHost.microphoneSilent) }
+        XCTAssertTrue(saidWhileListening)
+        rig.microphone.feed([Float](repeating: 0, count: 16_000))
+        try await rig.settle()
+        XCTAssertEqual(rig.log.messages.filter { $0 == AssistantHost.microphoneSilent }.count, 1)
+
+        rig.host.beginDictationCapture(1)
+        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        try await rig.settle()
+        XCTAssertEqual(rig.log.messages.filter { $0 == AssistantHost.microphoneSilent }.count, 1, "sound: nothing")
+
+        rig.microphone.feed([Float](repeating: 0, count: 49_000))
+        let saidWhileDictating = await eventually {
+            rig.log.messages.filter { $0 == AssistantHost.microphoneSilent }.count == 2
+        }
+        XCTAssertTrue(saidWhileDictating, "3 s of zeros after sound")
+        rig.host.endDictationCapture(cancel: true)
+        await rig.close()
+    }
+
     func testACancelledDictationTypesNothing() async throws {
         let rig = HostRig()
         _ = await rig.startListening()

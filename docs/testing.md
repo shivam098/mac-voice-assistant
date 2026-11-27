@@ -171,6 +171,9 @@ down.
 - [ ] **Settings › Words I use often: add ThumbFree, then dictate "thumb free is great".** "ThumbFree is great".
 - [ ] **Settings › Smart formatting off.** The list above is typed on one line, as said.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
+- [ ] **With Voice Assistant switched off in System Settings › Privacy & Security › Microphone (macOS then sends it
+  silence), tap Fn and wait.** After about a second the pill says "Jarvis can't hear you: no sound from the microphone.
+  Is another app or a call using it?". Switch it back on afterwards.
 - [ ] **Fn shortcuts: Fn+arrows, Fn+Delete, Fn+F-keys, Fn+E.** None of them starts dictation.
 - [ ] **Tap Fn in a password box** (or with Terminal's Secure Keyboard Entry on). The pill says "Secure Input is on, so
   dictation can't start."
