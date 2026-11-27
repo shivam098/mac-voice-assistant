@@ -177,6 +177,9 @@ down.
   message goes without one. With Settings › Casual style in chat apps off, the full stop stays.
 - [ ] **In VS Code or Terminal: "Rename it to camel case user name."** "Rename it to userName."; "snake case max retry
   count" types "max_retry_count". In TextEdit the words stay as said.
+- [ ] **Dictate a name it spells wrong into TextEdit, fix it by hand where it is, then tap Fn again (or wait 20 s).**
+  A card at the bottom right asks "Add “…” to Words I use often?". Add puts it in Settings › Words I use often, and the
+  next dictation spells it that way; Not now adds nothing. Unanswered, the card goes after 15 s.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
 - [ ] **With Voice Assistant switched off in System Settings › Privacy & Security › Microphone (macOS then sends it
   silence), tap Fn and wait.** After about a second the pill says "Jarvis can't hear you: no sound from the microphone.

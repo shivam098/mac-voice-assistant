@@ -1,0 +1,27 @@
+import XCTest
+@testable import VoiceAssistantCore
+
+/// Learning from corrections: which word of a dictation was fixed by hand (`Corrections.find`).
+final class CorrectionsTests: XCTestCase {
+    private func found(_ typed: String, _ before: String, _ now: String) -> String? {
+        Corrections.find(typed: typed, before: before, now: now).map { "\($0.from) → \($0.to)" }
+    }
+
+    func testAWordWrittenAnotherWayWhereItWasTypedIsFound() {
+        XCTAssertEqual(
+            found("Deploy it on kubernetis today.", "", "Deploy it on Kubernetes today."), "kubernetis → Kubernetes")
+        XCTAssertEqual(
+            found(" push it to github.", "Then", "Then push it to GitHub. And more typed after."), "github → GitHub",
+            "only its case, with text after it")
+        XCTAssertEqual(found("Ask shivum.", "Notes:\r\n", "Notes:\nAsk Shivam."), "shivum → Shivam", "line ends")
+    }
+
+    func testOtherChangesArentCorrections() {
+        XCTAssertNil(found("Deploy it on kubernetis.", "", "Deploy it on kubernetis."), "nothing changed")
+        XCTAssertNil(found("Meet on Monday at noon.", "", "Meet on Tuesday at noon."), "another word")
+        XCTAssertNil(found("Deploy kubernetis to docker.", "", "Deploy Kubernetes to Docker."), "two words")
+        XCTAssertNil(found("I want to go.", "", "I want too go."), "an ordinary word, not a name or jargon")
+        XCTAssertNil(found("Ask shivum.", "Notes: ", "Draft: Ask Shivam."), "the text before changed")
+        XCTAssertNil(found("Use kuber netes.", "", "Use Kubernetes."), "words joined")
+    }
+}

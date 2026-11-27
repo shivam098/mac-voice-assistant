@@ -81,6 +81,9 @@ extension AssistantHost {
 
         sounds.play(.startTyping)
         postActivity(DictationLabels.listening)
+
+        // The last dictation's box is likely where this one goes: a word fixed there by hand is noticed now.
+        checkCorrection()
         if settings.livePreview, let previewModel {
             previewTask.value = Task.detached { [self] in await runPreview(previewModel) }
         }
@@ -159,6 +162,48 @@ extension AssistantHost {
         }
 
         try insertDictation(pieces.filter { !$0.isEmpty }.joined(separator: " "))
+        correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+    }
+
+    // MARK: Learning from corrections
+
+    /// How long after a dictation is typed a word fixed by hand in it is looked for, unless another dictation starts
+    /// first.
+    static let correctionCheckDelay: TimeInterval = 20
+
+    func checkCorrectionWhenDue() {
+        guard let due = correctionCheckAt.value, parts.clock() >= due, !capturing.value else { return }
+        correctionCheckAt.value = nil
+        checkCorrection()
+    }
+
+    /// Asks, through `wordSuggested`, whether to add a word of the last dictation fixed by hand into a spelling the
+    /// word list doesn't have yet. Nothing is added without "Add".
+    func checkCorrection() {
+        guard let found = controller.correctedWord() else { return }
+        let listed = settings.dictationVocabulary + controller.learnedWords
+        guard !listed.contains(where: { DotNet.equalsOrdinalIgnoreCase($0, found.to) }) else { return }
+        Log.info("a word of the last dictation was fixed by hand: asking to add it")
+        raise(wordSuggested, WordSuggestion(heard: found.from, word: found.to))
+    }
+
+    /// "Add": `word` is spelled that way from the next dictation, and added to "Words I use often" in settings.json.
+    public func addLearnedWord(_ word: String) {
+        enqueue { [self] in
+            controller.learnWord(word)
+            do {
+                var file = try AppSettings.loadForEdit(from: paths.settingsFile)
+                if !file.dictationVocabulary.contains(where: { DotNet.equalsOrdinalIgnoreCase($0, word) }) {
+                    file.dictationVocabulary.append(word)
+                    try file.save(to: paths.settingsFile)
+                }
+
+                report(.success, "Added “\(word)” to Words I use often.")
+            } catch {
+                Log.warn("couldn't add a learned word to the settings: \(Log.kind(of: error))")
+                report(.warning, "“\(word)” is spelled that way until Voice Assistant restarts; couldn't save it.")
+            }
+        }
     }
 
     /// The recording reached `maxDictationSeconds`: finish it as if the key was tapped.
@@ -441,5 +486,16 @@ extension AssistantHost {
             let short = what.components(separatedBy: " (")[0]
             report(.error, "Couldn't load the \(short). Delete it from the models folder and switch it on again.")
         }
+    }
+}
+
+/// A word of a dictation that was fixed by hand: what was typed, and how it's written now.
+public struct WordSuggestion: Equatable, Sendable {
+    public let heard: String
+    public let word: String
+
+    public init(heard: String, word: String) {
+        self.heard = heard
+        self.word = word
     }
 }

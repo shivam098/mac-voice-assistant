@@ -247,3 +247,59 @@ struct ReminderCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(Theme.border), lineWidth: 1))
     }
 }
+
+/// Learning from corrections: "Add “Kubernetes” to Words I use often?" with Add and Not now, after a word of the last
+/// dictation was fixed by hand. A floating panel like a reminder's card that never takes the keyboard focus.
+@MainActor
+public final class WordSuggestionPanel: ReminderCardWindow {
+    public let size: CGSize
+    private let panel: FloatingPanel
+
+    public init(_ suggestion: WordSuggestion, answer: @escaping @MainActor (Bool) -> Void) {
+        let card = WordSuggestionCard(suggestion: suggestion, answer: answer)
+        size = FloatingPanel.size(of: card)
+        panel = FloatingPanel.make(FirstClickHostingView(rootView: card))
+    }
+
+    public func place(_ frame: CGRect) {
+        panel.setFrame(frame, display: true)
+    }
+
+    public func show() {
+        panel.orderFrontRegardless()
+        panel.fadeIn(milliseconds: ReminderCardPanel.fadeInMilliseconds)
+    }
+
+    public func close() {
+        panel.orderOut(nil)
+    }
+}
+
+/// The suggestion card's look: what was changed, the question, and Add and Not now, on a reminder card's white.
+struct WordSuggestionCard: View {
+    let suggestion: WordSuggestion
+    let answer: @MainActor (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "✏️ You changed “\(suggestion.heard)” to “\(suggestion.word)”")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(Theme.muted))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: "Add “\(suggestion.word)” to Words I use often?")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color(Theme.text))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+            HStack(spacing: 8) {
+                Button("Add") { answer(true) }.buttonStyle(ThemeButtonStyle.primary)
+                Button("Not now") { answer(false) }.buttonStyle(ThemeButtonStyle.standard)
+            }
+            .padding(.top, 10)
+        }
+        .frame(width: 300, alignment: .leading)
+        .padding(17)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.card)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(Theme.border), lineWidth: 1))
+    }
+}

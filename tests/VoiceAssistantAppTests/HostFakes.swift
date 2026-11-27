@@ -22,6 +22,13 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
     private var typedTexts: [String] = []
     private var openedApps: [String] = []
     private var clickableElements: [UiElement] = []
+    private var dictationBox: DictationTarget?
+
+    /// The focused box as dictation reads it; nil: it can't be read.
+    var box: DictationTarget? {
+        get { lock.withLock { dictationBox } }
+        set { lock.withLock { dictationBox = newValue } }
+    }
 
     var front: WindowInfo? {
         get { lock.withLock { frontWindow } }
@@ -66,6 +73,8 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
     func checkFocusedField() -> AssistantFieldCheck { field }
 
     func focusedTextEndsWithNonWhitespace() -> Bool? { false }
+
+    func dictationTarget() -> DictationTarget? { box }
 
     func typeText(_ text: String) throws {
         lock.withLock { typedTexts.append(text) }

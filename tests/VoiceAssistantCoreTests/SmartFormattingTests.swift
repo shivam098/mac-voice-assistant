@@ -288,6 +288,31 @@ final class SmartFormattingTests: XCTestCase {
         XCTAssertEqual(["lines(Shift+Enter):getUserName"], desktop.actions)
     }
 
+    // MARK: Learning from corrections
+
+    /// A word of the last dictation fixed by hand in the same window is found, once; a learned word is spelled that
+    /// way from then on.
+    func testAWordFixedByHandIsFoundOnceAndALearnedWordIsSpelledThatWay() throws {
+        let (desktop, controller) = make(box: DictationTarget(multiLine: true, textBefore: "Notes.\n"))
+        try controller.insertDictation("deploy it on kubernetis today")
+        XCTAssertEqual(["lines(Shift+Enter):Deploy it on kubernetis today"], desktop.actions)
+
+        desktop.box = DictationTarget(multiLine: true, textBefore: "Notes.\nDeploy it on Kubernetes today")
+        desktop.foreground = windowRef(301, 4, "com.apple.Notes", "Notes")
+        XCTAssertNil(controller.correctedWord(), "another window in front")
+        desktop.foreground = Self.textEdit
+        let corrected = controller.correctedWord()
+        XCTAssertEqual(corrected?.from, "kubernetis")
+        XCTAssertEqual(corrected?.to, "Kubernetes")
+        XCTAssertNil(controller.correctedWord(), "once")
+
+        controller.learnWord("Kubernetes")
+        controller.learnWord("kubernetes")
+        XCTAssertEqual(controller.learnedWords, ["Kubernetes"])
+        try controller.insertDictation("kubernetis is up")
+        XCTAssertEqual("lines(Shift+Enter): Kubernetes is up", desktop.actions.last)
+    }
+
     func testVoiceTypingWithSmartFormattingOffTypesTheFormattersText() async throws {
         let (desktop, controller) = try await startTyping(
             smart: false, DictationTarget(multiLine: true, textBefore: ""))

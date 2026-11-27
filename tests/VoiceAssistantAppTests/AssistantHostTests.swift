@@ -322,6 +322,40 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// A word of the last dictation fixed by hand is asked about when the next dictation starts; Add spells it that
+    /// way from then on and puts it in "Words I use often" in settings.json.
+    func testAWordFixedByHandIsAskedAboutAndAddSavesIt() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        _ = await rig.startListening()
+        let asked = Locked<[WordSuggestion]>([])
+        let subscription = rig.host.wordSuggested.subscribe { suggestion in asked.update { $0.append(suggestion) } }
+        rig.desktop.box = DictationTarget(multiLine: true, textBefore: "")
+        rig.host.beginDictationCapture(1)
+        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.english.hears("deploy it on kubernetis today")
+        rig.host.endDictationCapture(cancel: false)
+        let typed = await eventually { rig.desktop.typed == ["Deploy it on kubernetis today"] }
+        XCTAssertTrue(typed, "\(rig.desktop.typed)")
+
+        rig.desktop.box = DictationTarget(multiLine: true, textBefore: "Deploy it on Kubernetes today")
+        rig.host.beginDictationCapture(2)
+        let offered = await eventually { asked.value == [WordSuggestion(heard: "kubernetis", word: "Kubernetes")] }
+        XCTAssertTrue(offered)
+        rig.host.endDictationCapture(cancel: true)
+
+        rig.host.addLearnedWord("Kubernetes")
+        let added = await eventually { rig.log.messages.contains("Added “Kubernetes” to Words I use often.") }
+        XCTAssertTrue(added)
+        XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).dictationVocabulary.last, "Kubernetes")
+        XCTAssertEqual(rig.host.controller.learnedWords, ["Kubernetes"])
+        _ = subscription
+        await rig.close()
+    }
+
     func testACancelledDictationTypesNothing() async throws {
         let rig = HostRig()
         _ = await rig.startListening()

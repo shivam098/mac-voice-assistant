@@ -99,6 +99,10 @@ public final class AssistantHost: @unchecked Sendable {
     /// The AI brain loaded, unloaded, failed, or its download moved on.
     public let brainChanged = HostEvent<BrainStatus>()
 
+    /// A word of a dictation was fixed by hand into a spelling "Words I use often" doesn't have: ask whether to add it
+    /// (`addLearnedWord`).
+    public let wordSuggested = HostEvent<WordSuggestion>()
+
     /// Whether there's dictated text that couldn't be typed (`copyUntypedText` copies it). The Mac's addition, so the
     /// menu can offer it only then.
     public let untypedTextChanged = HostEvent<Bool>()
@@ -150,6 +154,9 @@ public final class AssistantHost: @unchecked Sendable {
     let listeningSilence = Locked(AudioCapture.SilenceWatch(sampleRate: AssistantHost.sampleRate))
     let lastLevel = Locked<TimeInterval>(0)
     let limitReached = Locked(false)
+
+    /// When to look once for a word fixed by hand in the last dictation (`checkCorrection`), on the clock's time.
+    let correctionCheckAt = Locked<TimeInterval?>(nil)
     let previewTask = Locked<Task<Void, Never>?>(nil)
     let queueTask = Locked<Task<Void, Never>?>(nil)
     let tickTask = Locked<Task<Void, Never>?>(nil)
@@ -511,7 +518,10 @@ public final class AssistantHost: @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                self.enqueue { [self] in _ = self.controller.tick() }
+                self.enqueue { [self] in
+                    _ = self.controller.tick()
+                    self.checkCorrectionWhenDue()
+                }
             }
         }
     }

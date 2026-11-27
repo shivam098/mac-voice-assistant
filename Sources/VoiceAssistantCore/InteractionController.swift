@@ -224,6 +224,12 @@ public final class InteractionController {
     /// The last text typed by dictation, for "paste last transcript". Kept only in memory.
     public internal(set) var lastTranscript: String?
 
+    /// Words added since the start ("Add" on a correction, `learnWord`), spelled as the word list's are.
+    public private(set) var learnedWords: [String] = []
+
+    /// The last dictation the dictation key typed, where the text before it was known, for `correctedWord`.
+    var lastDictation: (typed: String, before: String, window: Int, at: Date)?
+
     /// The window dictation types into.
     public internal(set) var target: WindowInfo?
 
@@ -557,7 +563,34 @@ public final class InteractionController {
     /// Near misses of the listed words written the way they're listed (ThumbFree's `Vocabulary.correct`, on the
     /// cleaned phrase).
     func spell(_ said: String) -> String {
-        options.vocabulary.isEmpty ? said : Vocabulary.correct(TranscriptText.clean(said), options.vocabulary)
+        let words = options.vocabulary + learnedWords
+        return words.isEmpty ? said : Vocabulary.correct(TranscriptText.clean(said), words)
+    }
+
+    /// A word of the last dictation the dictation key typed that has since been written another way in its box (a
+    /// spelling fixed by hand: `Corrections.find`), while the same window is in front, within 5 minutes; each such
+    /// dictation gives one at most. Nil when there's none, or the box can't be read.
+    public func correctedWord() -> (from: String, to: String)? {
+        guard beginCall("correctedWord") else { return nil }
+        defer { calls.leave() }
+        guard let last = lastDictation else { return nil }
+        if options.clock().timeIntervalSince(last.at) > 300 {
+            lastDictation = nil
+            return nil
+        }
+
+        guard desktop.foregroundWindow()?.handle == last.window, let now = desktop.dictationTarget()?.textBefore,
+              let found = Corrections.find(typed: last.typed, before: last.before, now: now) else { return nil }
+        lastDictation = nil
+        return found
+    }
+
+    /// Spells `word` as written from now on, as a word of "Words I use often" (the app adds it to the list too).
+    public func learnWord(_ word: String) {
+        let known = (options.vocabulary + learnedWords).contains { DotNet.equalsOrdinalIgnoreCase($0, word) }
+        if !known {
+            learnedWords.append(word)
+        }
     }
 
     /// After the formatter, as ThumbFree lays dictation out. With smart formatting (never in a search box) a corrected
@@ -1364,6 +1397,9 @@ public final class InteractionController {
         forgetPhrases()
         typedTail = nil
         lastTranscript = text
+        lastDictation = textBefore.map { before in
+            (toType, Insertion.normalizeLineEnds(before) ?? before, window.handle, options.clock())
+        }
         report(.success, "Typed.", heard)
     }
 

@@ -95,6 +95,10 @@ final class AppUI {
 
         /// The desktop's number badges; nil: none.
         var badges: (@MainActor () -> NumberBadges)?
+
+        /// The card asking to add a word fixed by hand to "Words I use often"; nil: never asked.
+        var suggestionCard: (@MainActor (WordSuggestion, @escaping @MainActor (Bool) -> Void) -> ReminderCardWindow)?
+            = nil
     }
 
     /// What the app (`AppController`) tells its UI.
@@ -123,6 +127,12 @@ final class AppUI {
     /// There's dictated text that couldn't be typed, as the host last said (`untypedTextChanged`): the menu offers to
     /// copy it. The UI never holds the text.
     private(set) var hasUntypedText = false
+
+    /// The card asking to add a word fixed by hand (`suggest`), while it shows.
+    private(set) var suggestionCard: ReminderCardWindow?
+
+    /// How long the card stays unless it's answered.
+    static let suggestionTime: TimeInterval = 15
 
     private let host: AssistantHost
     private let paths: AppPaths
@@ -263,6 +273,9 @@ final class AppUI {
         keep(host.showBoardRequested.subscribe { [weak self] list in
             MainActor.assumeIsolated { self?.window.showBoard(list) }
         })
+        keep(host.wordSuggested.subscribe { [weak self] suggestion in
+            MainActor.assumeIsolated { self?.suggest(suggestion) }
+        })
         keep(host.untypedTextChanged.subscribe { [weak self] has in
             MainActor.assumeIsolated { self?.hasUntypedText = has }
         })
@@ -308,6 +321,32 @@ final class AppUI {
     }
 
     /// The hotkey or the menu changed the dictation language: the pill's badge and Home's choice follow.
+    /// Asks whether to add a word fixed by hand to "Words I use often": a card in the bottom-right corner, one at a
+    /// time, until it's answered or `suggestionTime` has passed. Add adds it (`AssistantHost.addLearnedWord`).
+    func suggest(_ suggestion: WordSuggestion) {
+        guard let make = parts.suggestionCard,
+              let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        suggestionCard?.close()
+        let card = make(suggestion) { [weak self] add in
+            guard let self else { return }
+            self.suggestionCard?.close()
+            self.suggestionCard = nil
+            if add {
+                self.host.addLearnedWord(suggestion.word)
+            }
+        }
+
+        card.place(ReminderCards.stack([card.size], in: area)[0])
+        card.show()
+        suggestionCard = card
+        Task { @MainActor [weak self, weak card] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.suggestionTime * 1_000_000_000))
+            guard let self, let card, self.suggestionCard === card else { return }
+            card.close()
+            self.suggestionCard = nil
+        }
+    }
+
     private func languageChanged(_ language: DictationLanguage) {
         pill.setDictationLanguage(hinglish: language.hinglish, accurate: language.accurate)
         window.setDictationLanguage(hinglish: language.hinglish, accurate: language.accurate)
@@ -350,6 +389,7 @@ extension AppUI.Parts {
             sound: { NSSound.beep() },
             startAtLogin: startAtLogin,
             quit: { NSApp.terminate(nil) },
-            badges: { MarkerOverlay() })
+            badges: { MarkerOverlay() },
+            suggestionCard: { suggestion, answer in WordSuggestionPanel(suggestion, answer: answer) })
     }
 }

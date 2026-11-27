@@ -153,6 +153,14 @@ final class UIRenderTests: XCTestCase {
             "reminders-3-cards")
     }
 
+    /// Learning from corrections: the card asking to add a word fixed by hand, on a light backdrop.
+    @MainActor
+    func testTheCardAskingToAddAWordFixedByHand() {
+        let suggestion = WordSuggestion(heard: "kubernetis", word: "Kubernetes")
+        Renderer.render(
+            Self.backdrop(WordSuggestionCard(suggestion: suggestion, answer: { _ in })), "word-suggestion-card")
+    }
+
     @MainActor
     func testTheBalloonTheThemeAndTheLogo() {
         Renderer.render(
