@@ -115,6 +115,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
     /// The idea board in board.json.
     public private(set) var board: BoardStore?
 
+    /// History, in Dictations.noindex/history.txt.
+    public private(set) var history: HistoryStore?
+
     /// The settings as they were read at launch; changes apply after a restart, as on Windows.
     public private(set) var settings: AppSettings?
 
@@ -214,8 +217,11 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
         // Chromium and Electron apps describe their pages to Accessibility only once an assistive app asks.
         reader.startWaking()
+        let history = HistoryStore(path: paths.historyFile, keeps: settings.keepHistory)
+        self.history = history
         let host = AssistantHost(
-            settings: settings, paths: paths, parts: parts.hostParts(settings, paths, desktop: desktop), board: board)
+            settings: settings, paths: paths, parts: parts.hostParts(settings, paths, desktop: desktop), board: board,
+            history: history)
         self.host = host
         subscriptions.append(host.captureStopped.subscribe { [weak self] id in
             MainActor.assumeIsolated { self?.captureStopped(id) }
@@ -278,6 +284,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         stopInput()
         ui?.close()
+        history?.flush(timeout: 1)
         instance.release()
     }
 

@@ -36,10 +36,12 @@ This page records the Mac decisions made since, the shape of the code, and the o
 | `VoiceAssistantBoard` | `src/VoiceAssistant.Board`: notes, lists, reminder times, the board's voice grammar, the JSON store | Nothing |
 | `VoiceAssistantCore` | `src/VoiceAssistant.Core`: command parser and wake word, navigation and editing grammars, text editing, utterance segmenter, phrase memory, app catalog, screen summary, the brain's prompt and plan reader, the interaction controller, and the `IDesktop` interface | Board, ThumbFreeCore |
 | `VoiceAssistantMac` | The Windows `IDesktop` (Win32 and UI Automation in `src/VoiceAssistant.App`), rebuilt on `AXUIElement`, `NSWorkspace` and `CGEvent`; the number badges and click outlines; the brain's `llama-server` and its download | Core, ThumbFreeMac |
-| `VoiceAssistant` (the app) | The menu-bar app: the pill, the window (Home, Idea board, Settings, What you can say), reminders | Everything, ThumbFreeSpeech |
+| `VoiceAssistant` (the app) | The menu-bar app: the pill, the window (Home, Idea board, History, Settings, What you can say), reminders | Everything, ThumbFreeSpeech |
 
 - Settings, the board and what it has learned go in `~/Library/Application Support/VoiceAssistant`, in the same files
-  and formats as Windows (`settings.json`, `board.json`, `learned.json`). Logs hold states and timings, never words.
+  and formats as Windows (`settings.json`, `board.json`, `learned.json`). History, the last 30 days of what the
+  dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
+  Machine; Keep history off deletes it and keeps nothing. Logs hold states and timings, never words.
 - Reminders pop up as cards in the bottom-right corner, as on Windows, with **Done**, **Snooze 10 min** and **Open
   board**: floating panels that never take the focus and stay until they're answered, which Notification Center's
   banners don't, and they need no permission.

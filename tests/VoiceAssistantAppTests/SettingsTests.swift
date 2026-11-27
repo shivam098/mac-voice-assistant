@@ -170,7 +170,8 @@ final class SettingsTests: XCTestCase {
       "wakeAndClickEffects": true,
       "dictationKey": "Fn",
       "smartFormatting": true,
-      "casualChatStyle": true
+      "casualChatStyle": true,
+      "keepHistory": true
     }
     """#
 
@@ -179,7 +180,7 @@ final class SettingsTests: XCTestCase {
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
-            + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true\n}"
+            + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -388,7 +389,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(
             TestFiles.text(path).hasSuffix(
                 ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
-                    + "\n}"))
+                    + ",\n  \"keepHistory\": true\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 

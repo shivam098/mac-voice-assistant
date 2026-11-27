@@ -51,6 +51,11 @@ public struct AppPaths: Equatable, Sendable {
     /// What it has learned: rephrasings and how often each app is opened (`LearnedStore`).
     public var learnedFile: String { file("learned.json") }
 
+    /// Where the text of dictations is kept (History), out of Spotlight: macOS doesn't index a folder named .noindex.
+    public var dictationsFolder: String { file("Dictations.noindex") }
+
+    public var historyFile: String { (dictationsFolder as NSString).appendingPathComponent("history.txt") }
+
     /// Present while the status pill is minimized (shown only while it has something to say).
     public var overlayMinimizedFlag: String { file("overlay-minimized") }
 

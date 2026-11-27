@@ -513,6 +513,7 @@ final class HostRig {
         present: Set<String> = [FakeModels.small, FakeModels.vad],
         brain: FakeBrain? = nil,
         board: Board? = nil,
+        history: HistoryStore? = nil,
         persistMemory: Bool = true,
         prepare: (AppPaths) -> Void = { _ in },
         post: AssistantHost.Post? = nil
@@ -535,8 +536,8 @@ final class HostRig {
             },
             copyText: { text in copied.update { $0.append(text) } })
         host = AssistantHost(
-            settings: settings, paths: paths, parts: parts, board: board, persistMemory: persistMemory,
-            post: post ?? onEvents)
+            settings: settings, paths: paths, parts: parts, board: board, history: history,
+            persistMemory: persistMemory, post: post ?? onEvents)
         log = HostLog(host)
     }
 

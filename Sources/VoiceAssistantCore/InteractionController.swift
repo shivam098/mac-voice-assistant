@@ -194,6 +194,10 @@ public final class InteractionController {
 
     public var onStatus: ((AssistantStatus) -> Void)?
 
+    /// A dictation the dictation key typed, or that found no window to go in, with the name of its app ("" when
+    /// none): History keeps it. Never a dictation a password box refused, nor "paste last" typing one again.
+    public var onDictated: ((_ text: String, _ app: String) -> Void)?
+
     /// A voice command asked to stop listening: the host turns the microphone off.
     public var onPauseRequested: (() -> Void)?
 
@@ -570,7 +574,7 @@ public final class InteractionController {
 
         try insertIntoFocused(
             formatted, cleaned, fileIfNoTextBox: true, laidOut: laidOut, textBefore: box?.textBefore,
-            resumesFullStop: resumes, holdsFullStop: holds)
+            resumesFullStop: resumes, holdsFullStop: holds, records: true)
     }
 
     /// The box still ends with the dictation key's last chat message in the same window, typed without its full stop:
@@ -1405,7 +1409,7 @@ public final class InteractionController {
 
     private func insertIntoFocused(
         _ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false, laidOut: String? = nil,
-        textBefore: String? = nil, resumesFullStop: Bool = false, holdsFullStop: Bool = false
+        textBefore: String? = nil, resumesFullStop: Bool = false, holdsFullStop: Bool = false, records: Bool = false
     ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
@@ -1423,6 +1427,10 @@ public final class InteractionController {
         }
 
         guard let window = front else {
+            if records {
+                onDictated?(laidOut ?? formatted, "")
+            }
+
             report(.warning, "There's no window to type into.", heard)
             return
         }
@@ -1454,6 +1462,10 @@ public final class InteractionController {
             (toType, Insertion.normalizeLineEnds(before) ?? before, window.handle, options.clock())
         }
         heldFullStop = holdsFullStop ? (window.handle, toType) : nil
+        if records {
+            let app = desktop.brainPlatform.kind == .mac ? macAppName(window) : window.processName
+            onDictated?(text, app ?? "")
+        }
         report(.success, "Typed.", heard)
     }
 

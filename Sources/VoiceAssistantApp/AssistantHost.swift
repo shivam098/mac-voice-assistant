@@ -114,6 +114,9 @@ public final class AssistantHost: @unchecked Sendable {
 
     let settings: AppSettings
     let paths: AppPaths
+
+    /// History (`HistoryStore`); nil keeps none.
+    public let history: HistoryStore?
     let parts: HostParts
     let controller: InteractionController
     let catalog: AppCatalog
@@ -182,6 +185,7 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// - Parameters:
     ///   - board: The idea board voice commands add to; nil turns them off.
+    ///   - history: Where dictations are kept to copy again (History); nil keeps none.
     ///   - persistMemory: False for the self-test: nothing learned is read or saved, the language flags aren't read,
     ///     and there are no sounds.
     ///   - post: Where events are raised: the main thread in the app.
@@ -190,12 +194,14 @@ public final class AssistantHost: @unchecked Sendable {
         paths: AppPaths,
         parts: HostParts,
         board: Board? = nil,
+        history: HistoryStore? = nil,
         persistMemory: Bool = true,
         post: @escaping Post = AssistantHost.postToMain
     ) {
         self.settings = settings
         self.paths = paths
         self.parts = parts
+        self.history = history
         self.post = post
         let learned = LearnedStore(path: paths.learnedFile)
         self.learned = learned
@@ -237,6 +243,10 @@ public final class AssistantHost: @unchecked Sendable {
     }
 
     private func wire(_ board: Board?, persistMemory: Bool) {
+        controller.onDictated = { [weak history] text, app in
+            history?.add(text, app: app)
+        }
+
         controller.onStatus = { [unowned self] update in
             let before = self.currentMode.exchange(update.mode)
             self.playTransitionCue(before, update.mode)

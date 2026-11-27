@@ -55,9 +55,10 @@ how to record results.
    1 MB), with the progress in the pill. The Hindi + English model (82 MB) downloads the first time you choose it, and
    the accurate one (874 MB) the first time you choose that. Models ThumbFree for Mac has already downloaded are used
    from its folder instead. The AI brain is a separate, optional 2.4 GB download, from Settings.
-9. **Its files:** `settings.json`, `board.json` (the idea board), `learned.json` (what it has learned), `models/` and
-   `brain/` are in `~/Library/Application Support/VoiceAssistant`; the logs are in `~/Library/Logs/VoiceAssistant`.
-   The logs never contain your words.
+9. **Its files:** `settings.json`, `board.json` (the idea board), `learned.json` (what it has learned),
+   `Dictations.noindex/history.txt` (History), `models/` and `brain/` are in
+   `~/Library/Application Support/VoiceAssistant`; the logs are in `~/Library/Logs/VoiceAssistant`. The logs never
+   contain your words.
 
 Releases are built by CI: the Release workflow builds the `.dmg` on GitHub's macOS 15 runner, with Xcode 16.4 and
 thumbfree-mac pinned to a commit, and checks that it starts. To build it from source instead (`scripts/make-app.sh`;
@@ -95,8 +96,8 @@ down.
   you can say, Settings…, Always show status pill (Show expanded notch details in the glass preview), Start when I
   log in and Quit Voice Assistant; Copy text that wasn't
   typed shows only while there's some. The icon reads well on light and dark menu bars, and its dot follows the mode.
-- [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, Settings and What you
-  can say.
+- [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, History, Settings and
+  What you can say.
 - [ ] **Use it for a while.** The menu follows standby and pause. The active bubble shows listening for a command,
   typing, dictating (a level meter and your words) and transcribing. Messages go after a few seconds.
 - [ ] **Click the active bubble's minimize button.** Live words and results stay readable; the extra lines showing
@@ -190,6 +191,12 @@ down.
 - [ ] **With Right Option as the key** (step 7 above): tap, speak, tap works the same, and Option+letter (é) doesn't
   start dictation.
 - [ ] **Dictate for a minute or two.** It's all typed.
+- [ ] **Dictate into TextEdit with the dictation key, then open the window's History.** It's at the top, under
+  "TextEdit · Today" and the time. Clicking it shows Copied and ⌘V pastes it; the search box finds it by any of its
+  words; right-click › Delete removes it. Quit and reopen: History is as it was. What "Hey Jarvis, start typing" types
+  isn't kept, nor anything in a password box.
+- [ ] **History › Keep history off.** History empties and the next dictation isn't kept; switched on again, the
+  dictations after it are. Clear history… asks first, then empties it.
 
 ThumbFree for Mac's checklist
 ([thumbfree-mac docs/mac-testing.md](https://github.com/shivam098/thumbfree-mac/blob/main/docs/mac-testing.md)) tests
@@ -362,8 +369,9 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
   version; the build (the release, such as v0.1.0, or the App workflow run); and the latest log, or its lines from
   then. A crash report, a screenshot or a screen recording helps too. (Agents: HANDOFF-mac.md section 6.)
 - **What not to send:** `board.json` (your notes, to-dos and reminders), `learned.json` (phrases you've said), what you
-  dictated, and screenshots that show messages or passwords. `settings.json` can hold your own words (the dictation
-  vocabulary, snippets and replacements): send it only if asked, after reading it.
+  dictated (History's `Dictations.noindex` folder too), and screenshots that show messages or passwords.
+  `settings.json` can hold your own words (the dictation vocabulary, snippets and replacements): send it only if
+  asked, after reading it.
 - **Starting again:** quit Voice Assistant, then move `settings.json` out of
   `~/Library/Application Support/VoiceAssistant` to get the defaults, or the whole folder to start from nothing (its
   models download again). `tccutil reset All io.github.shivam098.voiceassistant` takes back its permissions.

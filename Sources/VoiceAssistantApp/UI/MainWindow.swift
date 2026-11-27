@@ -17,12 +17,17 @@ public final class WindowModel: ObservableObject {
     public let help: HelpModel
     /// The idea board's page.
     public let board: BoardModel
+    /// History's page; nil: the window has none.
+    public let history: HistoryModel?
 
-    public init(home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel) {
+    public init(
+        home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel, history: HistoryModel? = nil
+    ) {
         self.home = home
         self.settings = settings
         self.help = help
         self.board = board
+        self.history = history
     }
 
     /// Opens `page`, as its button in the sidebar does (Windows' `ShowPage`): the board opens whole.
@@ -47,6 +52,7 @@ public final class WindowModel: ObservableObject {
         home.refreshReminders()
         board.refresh()
         settings.refresh()
+        history?.refresh()
     }
 }
 
@@ -91,7 +97,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         brain: BrainControls?, keys: KeyNames, startAtLogin: StartAtLogin,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
-        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener()
+        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil
     ) {
         let window = Self.makeWindow()
         let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
@@ -103,7 +109,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
                 settings: settings, paths: paths, assistant: assistant, brain: brain, keys: keys,
                 startAtLogin: startAtLogin, restart: { [weak window] in restart(window?.isVisible ?? false) },
                 opener: opener),
-            help: HelpModel(keys: keys), board: ideas)
+            help: HelpModel(keys: keys), board: ideas, history: history)
         let content = NSHostingView(rootView: MainWindowView(model: model))
         content.sizingOptions = [.minSize]
         self.model = model
@@ -320,6 +326,10 @@ struct MainWindowView: View {
             SettingsPage(model: model.settings).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .help:
             HelpPage(model: model.help).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+        case .history:
+            if let history = model.history {
+                HistoryPage(model: history).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+            }
         }
     }
 }
@@ -337,9 +347,13 @@ struct Sidebar: View {
     static let items = [
         Item(page: .home, symbol: "house", label: "Home"),
         Item(page: .ideas, symbol: "lightbulb", label: "Idea board"),
+        Item(page: .history, symbol: "clock.arrow.circlepath", label: "History"),
         Item(page: .settings, symbol: "gearshape", label: "Settings"),
         Item(page: .help, symbol: "text.bubble", label: "What you can say"),
     ]
+
+    /// The rows the window has: History only with its page.
+    static func items(history: Bool) -> [Item] { items.filter { history || $0.page != .history } }
 
     static let privacy = "Runs on this Mac. Speech, notes and settings never leave it."
 
@@ -357,7 +371,7 @@ struct Sidebar: View {
         GeometryReader { (proxy: GeometryProxy) in
             VStack(alignment: .leading, spacing: 0) {
                 List(selection: selection) {
-                    ForEach(Self.items, id: \.page) { (item: Item) in
+                    ForEach(Self.items(history: model.history != nil), id: \.page) { (item: Item) in
                         Label(item.label, systemImage: item.symbol).tag(item.page)
                     }
                 }

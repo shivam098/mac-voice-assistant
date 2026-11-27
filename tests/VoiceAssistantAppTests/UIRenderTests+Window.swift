@@ -120,11 +120,18 @@ extension UIRenderTests {
             home.showStatus(AssistantStatus(mode: .paused, kind: kind, message: message))
         }
 
+        let clock = Locked(rig.now.value.addingTimeInterval(-26 * 3600))
+        let history = HistoryStore(path: nil, keeps: true, clock: { clock.value })
+        for (minutes, app, text) in Self.dictations {
+            clock.update { $0 = $0.addingTimeInterval(TimeInterval(minutes * 60)) }
+            history.add(text, app: app)
+        }
+
         for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
-            for page in [AppPage.home, .ideas, .settings, .help] {
+            for page in [AppPage.home, .ideas, .history, .settings, .help] {
                 let model = WindowModel(
                     home: home, settings: rig.settings(keys: keys), help: HelpModel(keys: keys),
-                    board: rig.ideas(board, keys: keys))
+                    board: rig.ideas(board, keys: keys), history: HistoryModel(store: history, saveKeep: { _ in }))
                 model.show(page)
                 let window = MainWindow.makeWindow()
                 window.appearance = NSAppearance(named: appearance)
@@ -148,6 +155,14 @@ extension UIRenderTests {
             }
         }
     }
+
+    /// Dictations for History: minutes after the one before, the app, and the text.
+    private static let dictations: [(Int, String, String)] = [
+        (0, "Notes", "Things to do today:\n- Order groceries.\n- Go on a walk.\n- Call mom."),
+        (95, "Mail", "Hey Tim,\n\nWould love to connect. Are you available on Friday at 4 PM?\n\nThanks,\nBen"),
+        (1300, "Slack", "Sounds good, see you at 5"),
+        (60, "Visual Studio Code", "Rename it to userName, then commit."),
+    ]
 
     /// A session's messages: minute, kind and text.
     private static let session: [(Int, StatusKind, String)] = [

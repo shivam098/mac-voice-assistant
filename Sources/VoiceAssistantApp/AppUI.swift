@@ -385,6 +385,19 @@ final class AppUI {
 extension AppUI.Parts {
     /// The app's: the menu bar item, the window on the assistant host and its AI brain, reminder cards with the Mac's
     /// alert sound, the login item, quitting, and the number badges over other apps.
+    /// "Keep history" changed on History's page: settings.json keeps it.
+    @MainActor
+    static func saveKeepHistory(_ on: Bool, paths: AppPaths, notice: @MainActor (String, Bool) -> Void) {
+        do {
+            var file = try AppSettings.loadForEdit(from: paths.settingsFile)
+            file.keepHistory = on
+            try file.save(to: paths.settingsFile)
+        } catch {
+            Log.warn("couldn't save Keep history: \(Log.kind(of: error))")
+            notice("Couldn't save Keep history: \(error.localizedDescription)", true)
+        }
+    }
+
     static func standard(
         settings: AppSettings, paths: AppPaths, board: BoardStore, host: AssistantHost,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void
@@ -395,9 +408,15 @@ extension AppUI.Parts {
         return AppUI.Parts(
             menuBar: { hotkeys, actions in MenuBar(hotkeys: hotkeys, actions: actions) },
             window: { notice in
-                MainWindow(
+                let history = host.history.map { store in
+                    HistoryModel(store: store, saveKeep: { on in
+                        AppUI.Parts.saveKeepHistory(on, paths: paths, notice: notice)
+                    })
+                }
+
+                return MainWindow(
                     settings: settings, paths: paths, board: board, assistant: host, brain: brain, keys: keys,
-                    startAtLogin: startAtLogin, restart: restart, notice: notice)
+                    startAtLogin: startAtLogin, restart: restart, notice: notice, history: history)
             },
             card: { item, answer in ReminderCardPanel(item, answer: answer) },
             sound: { NSSound.beep() },

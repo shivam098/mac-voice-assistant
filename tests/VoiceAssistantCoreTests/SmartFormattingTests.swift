@@ -10,6 +10,7 @@ private final class BoxDesktop: JarvisDesktop {
     var foreground: WindowInfo?
     var box: DictationTarget?
     var boxHasText = false
+    var field = AssistantFieldCheck.safe
 
     /// The text before the cursor as typing leaves it, when the box can be read (`readTextBeforeCaret`); nil: it can't.
     var content: String?
@@ -27,7 +28,7 @@ private final class BoxDesktop: JarvisDesktop {
         TextTargetResult(success: true, message: "")
     }
 
-    func checkFocusedField() -> AssistantFieldCheck { .safe }
+    func checkFocusedField() -> AssistantFieldCheck { field }
 
     func focusedTextEndsWithNonWhitespace() -> Bool? { boxHasText }
 
@@ -379,6 +380,24 @@ final class SmartFormattingTests: XCTestCase {
         XCTAssertEqual(controller.learnedWords, ["Kubernetes"])
         try controller.insertDictation("kubernetis is up")
         XCTAssertEqual("lines(Shift+Enter): Kubernetes is up", desktop.actions.last)
+    }
+
+    // MARK: History
+
+    /// History keeps what the dictation key typed, with its app, and what found no window to go in; never what a
+    /// password box refused, nor "paste last" typing one again.
+    func testTheDictationKeysDictationsGoToHistory() throws {
+        let (desktop, controller) = make(box: DictationTarget(multiLine: true, textBefore: ""))
+        var kept: [String] = []
+        controller.onDictated = { text, app in kept.append("\(app): \(text)") }
+        try controller.insertDictation("hello there")
+        try controller.repeatLastTranscript()
+        desktop.field = .password
+        try controller.insertDictation("my secret")
+        desktop.field = .safe
+        desktop.foreground = nil
+        try controller.insertDictation("nowhere to go")
+        XCTAssertEqual(kept, ["TextEdit: Hello there", ": Nowhere to go"])
     }
 
     func testVoiceTypingWithSmartFormattingOffTypesTheFormattersText() async throws {

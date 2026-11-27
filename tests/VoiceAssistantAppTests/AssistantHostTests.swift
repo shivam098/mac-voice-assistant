@@ -379,6 +379,25 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// A dictation typed with the dictation key goes into History with its app.
+    func testADictationGoesIntoHistory() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let history = HistoryStore(path: nil, keeps: true)
+        let rig = HostRig(settings: settings, history: history)
+        _ = await rig.startListening()
+        rig.host.beginDictationCapture(1)
+        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.english.hears("hello world")
+        rig.host.endDictationCapture(cancel: false)
+        let kept = await eventually { history.entries().map(\.text) == ["Hello world"] }
+        XCTAssertTrue(kept, "\(history.entries())")
+        XCTAssertEqual(history.entries().first?.app, "TextEdit")
+        await rig.close()
+    }
+
     func testACancelledDictationTypesNothing() async throws {
         let rig = HostRig()
         _ = await rig.startListening()

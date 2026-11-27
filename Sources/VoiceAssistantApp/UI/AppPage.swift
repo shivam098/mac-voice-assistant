@@ -1,7 +1,9 @@
-/// The window's pages (windows-voice-assistant `AppPage`): Home, the idea board, Settings and "What you can say".
+/// The window's pages (windows-voice-assistant `AppPage`): Home, the idea board, Settings and "What you can say", and
+/// the Mac's History.
 public enum AppPage: CaseIterable, Sendable {
     case home
     case ideas
+    case history
     case settings
     case help
 }

@@ -18,7 +18,8 @@ Nothing you say is uploaded, and there's no account.
   own, spoken lists become lists ("things to do today: order groceries, go on a walk, and call mom"), "3 pm… actually
   4 pm" types 4 pm, and the words you list in Settings are spelled your way. In chat apps a message ends without a
   full stop, and in code editors and terminals "camel case user name" types `userName`. Fix a name it got wrong and
-  it offers to remember your spelling. This is ThumbFree's dictation, from
+  it offers to remember your spelling. History keeps 30 days of what you dictate, only on this Mac, to search and
+  copy again. This is ThumbFree's dictation, from
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with

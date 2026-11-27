@@ -8,8 +8,8 @@ import VoiceAssistantCore
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession` and `casualChatStyle`, which Windows
-/// ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle` and `keepHistory`,
+/// which Windows ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -164,6 +164,10 @@ public struct AppSettings: Equatable, Sendable {
     /// Casual style in chat apps (Messages, Slack, WhatsApp, Teams, Discord, Telegram, Signal and their web versions):
     /// a dictated message ends without its full stop. Mac only: Windows ignores it.
     public var casualChatStyle = true
+
+    /// History: the text of each dictation is kept on this Mac for 30 days (`HistoryStore`), to copy again. Turning it
+    /// off deletes History. Mac only: Windows ignores it.
+    public var keepHistory = true
 
     public init() {}
 
@@ -462,6 +466,7 @@ extension AppSettings {
         flag("smartFormatting", \.smartFormatting),
         optionalText("profession", \.profession),
         flag("casualChatStyle", \.casualChatStyle),
+        flag("keepHistory", \.keepHistory),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
