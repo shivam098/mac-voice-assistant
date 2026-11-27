@@ -290,6 +290,22 @@ final class SmartFormattingTests: XCTestCase {
         desktop.content = ""
         try await controller.handleTranscript("See you at 5.", 0.9)
         XCTAssertEqual(["lines(Shift+Enter):Sounds good", "lines(Shift+Enter):See you at 5"], desktop.actions)
+
+        // A line break typed by hand after the phrase: the full stop doesn't go at the start of the new line.
+        desktop.content = "Sounds good\n"
+        try await controller.handleTranscript("Bring snacks.", 0.9)
+        XCTAssertEqual("lines(Shift+Enter):Bring snacks", desktop.actions.last)
+    }
+
+    /// A chat box whose text can't be read keeps its full stops: whether the message is still there can't be told.
+    func testAChatBoxThatCantBeReadKeepsItsFullStops() async throws {
+        let unread = DictationTarget(multiLine: true, textBefore: nil, chat: true)
+        XCTAssertEqual(["lines(Shift+Enter):Sounds good."], try typed("Sounds good.", casual: true, unread))
+
+        let (desktop, controller) = try await startTyping(casual: true, unread)
+        try await controller.handleTranscript("Sounds good.", 0.9)
+        try await controller.handleTranscript("See you at 5.", 0.9)
+        XCTAssertEqual(["lines(Shift+Enter):Sounds good.", "lines(Shift+Enter): See you at 5."], desktop.actions)
     }
 
     /// The dictation key's next chat dictation, after its last one in the same box, types the full stop the last
@@ -308,6 +324,13 @@ final class SmartFormattingTests: XCTestCase {
                 "lines(Shift+Enter):. Bring snacks",
             ],
             desktop.actions)
+        XCTAssertEqual(controller.lastTranscript, "Bring snacks", "paste last types the dictation alone")
+
+        // A line break typed by hand after the message: the next dictation starts the new line as it is.
+        desktop.box = DictationTarget(
+            multiLine: true, textBefore: "Sounds good. The meeting is at noon. Bring snacks\n", chat: true)
+        try controller.insertDictation("See you soon.")
+        XCTAssertEqual("lines(Shift+Enter):See you soon", desktop.actions.last)
 
         desktop.box = DictationTarget(multiLine: true, textBefore: "Something else", chat: true)
         try controller.insertDictation("Bring snacks.")

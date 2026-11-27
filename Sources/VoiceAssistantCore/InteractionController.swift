@@ -559,21 +559,18 @@ public final class InteractionController {
             return
         }
 
+        // Only in a box whose text can be read: the next dictation must see that the message is still there.
         var laidOut = layOutDictation(formatted, target)
         var holds = false
-        if options.casualChat && target?.chat == true && target?.search != true,
+        if options.casualChat && target?.chat == true && target?.search != true && box?.textBefore != nil,
            let casual = ChatStyle.withoutFinalFullStop(laidOut) {
             laidOut = casual
             holds = true
         }
 
-        if resumes {
-            laidOut = "." + (laidOut.unicodeScalars.first == "\n" ? "" : " ") + laidOut
-        }
-
         try insertIntoFocused(
             formatted, cleaned, fileIfNoTextBox: true, laidOut: laidOut, textBefore: box?.textBefore,
-            holdsFullStop: holds)
+            resumesFullStop: resumes, holdsFullStop: holds)
     }
 
     /// The box still ends with the dictation key's last chat message in the same window, typed without its full stop:
@@ -583,7 +580,7 @@ public final class InteractionController {
               desktop.foregroundWindow()?.handle == held.window,
               let before = Insertion.normalizeLineEnds(box?.textBefore) else { return false }
         let typed = DotNet.trimEnd(Insertion.normalizeLineEnds(held.typed) ?? held.typed)
-        return !typed.isEmpty && DotNet.endsWith(DotNet.trimEnd(before), typed)
+        return !typed.isEmpty && DotNet.endsWith(before, typed)
     }
 
     // MARK: Smart formatting (ThumbFree's text pipeline: thumbfree-mac `LiveTyping.shape`, PLAN.md 3.2–3.3)
@@ -1258,7 +1255,7 @@ public final class InteractionController {
         self.searchField = searchField || box?.search == true
         targetMultiLine = box == nil ? nil : self.searchField ? false : box?.multiLine
         targetEmail = !self.searchField && box?.email == true
-        targetChat = !self.searchField && box?.chat == true
+        targetChat = !self.searchField && box?.chat == true && box?.textBefore != nil
         targetCode = box?.code == true
         if let before = Insertion.normalizeLineEnds(box?.textBefore) {
             endsSentence = !Insertion.continuesSentence(before)
@@ -1361,9 +1358,9 @@ public final class InteractionController {
             // The held full stop belongs to the phrase before the cursor: a message sent with Return, or a box changed
             // by hand, gets none, and typing goes on from what the box has now.
             let before = desktop.readTextBeforeCaret().map { TextEditing.normalizeNewLines($0.before) }
-            let fits = heldTail.map { tail in
-                before.map { Array(DotNet.trimEnd($0).utf16).suffix(tail.count).elementsEqual(tail) } ?? false
-            } ?? false
+            let fits = before.map { text in
+                heldTail.map { Array(text.utf16).suffix($0.count).elementsEqual($0) } ?? false
+            } ?? true
             if !fits {
                 periodPending = false
                 if let before {
@@ -1408,7 +1405,7 @@ public final class InteractionController {
 
     private func insertIntoFocused(
         _ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false, laidOut: String? = nil,
-        textBefore: String? = nil, holdsFullStop: Bool = false
+        textBefore: String? = nil, resumesFullStop: Bool = false, holdsFullStop: Bool = false
     ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
@@ -1439,7 +1436,9 @@ public final class InteractionController {
         let toType: String
         if let textBefore {
             // The text before the cursor says exactly whether a space is needed ("(", "@" and line starts take none).
-            toType = Insertion.withSpacing(Insertion.normalizeLineEnds(textBefore), text)
+            // A chat message's full stop, held back, comes first (`resumesChatMessage`).
+            let resumed = resumesFullStop ? "." + (text.unicodeScalars.first == "\n" ? "" : " ") + text : text
+            toType = Insertion.withSpacing(Insertion.normalizeLineEnds(textBefore), resumed)
         } else {
             let leadingSpace = desktop.focusedTextEndsWithNonWhitespace() == true && text.utf16.first != 0x0A
             toType = leadingSpace ? " " + text : text

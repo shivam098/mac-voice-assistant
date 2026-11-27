@@ -27,9 +27,9 @@ public enum Corrections {
         let index = changed[0]
         let from = said[index]
         let to = kept[index]
-        let opening = tokens[index].previous ?? DotNet.trimEnd(before)
-        let startsSentence = opening.isEmpty || opening.unicodeScalars.last.map { ".!?:\n".unicodeScalars.contains($0) }
-            ?? true
+        let opening = tokens[index].previous ?? before
+        let trimmed = DotNet.trimEnd(opening, [" ", "\t"])
+        let startsSentence = trimmed.unicodeScalars.last.map { ".!?:\n".unicodeScalars.contains($0) } ?? true
         if startsSentence && DotNet.ordinalEquals(from, DotNet.lowerInvariant(from))
             && DotNet.ordinalEquals(to, DotNet.upperFirst(from)) {
             return nil
@@ -47,17 +47,38 @@ public enum Corrections {
     }
 
     /// The words without the punctuation around them ("(kubernetis," → "kubernetis"), each with what's written just
-    /// before it (a word, or punctuation on its own such as a full stop typed by hand), nil for the first.
+    /// before it: a line break, a word, or punctuation on its own such as a full stop typed by hand; nil for the first
+    /// when there's nothing between.
     static func words(_ text: String) -> [(word: String, previous: String?)] {
         var found: [(word: String, previous: String?)] = []
         var previous: String?
-        for piece in text.split(whereSeparator: { $0.isWhitespace }).map(String.init) {
+        var piece = ""
+        var gap = ""
+        func take() {
             let word = DotNet.trim(piece, punctuation)
             if !word.isEmpty {
-                found.append((word, previous))
+                found.append((word, gap.contains("\n") ? "\n" : previous))
             }
 
             previous = piece
+            piece = ""
+            gap = ""
+        }
+
+        for character in text {
+            if character.isWhitespace {
+                if !piece.isEmpty {
+                    take()
+                }
+
+                gap.append(character)
+            } else {
+                piece.append(character)
+            }
+        }
+
+        if !piece.isEmpty {
+            take()
         }
 
         return found

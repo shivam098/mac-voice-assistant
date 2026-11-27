@@ -28,5 +28,9 @@ final class CorrectionsTests: XCTestCase {
             found(" the meeting is at 5", "Sounds good", "Sounds good. The meeting is at 5"),
             "a capital for a sentence's first word")
         XCTAssertNil(found("Send the meeting notes.", "", "Send the meetings notes."), "an ending")
+        XCTAssertNil(
+            found(" the meeting is at 5", "Hi Tim", "Hi Tim\nThe meeting is at 5"), "a new line starts a sentence")
+        XCTAssertNil(
+            found("Ship it today the plan is set.", "", "Ship it today\nThe plan is set."), "a sentence split in two")
     }
 }
