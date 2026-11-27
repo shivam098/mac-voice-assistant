@@ -25,8 +25,8 @@ final class SettingsPageTests: XCTestCase {
             [
                 "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
                 "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "smartFormatting",
-                "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "replacements", "snippets",
-                "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey",
+                "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession", "replacements",
+                "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey",
                 "brainEnabled", "brainKeepLoadedMinutes",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
@@ -159,6 +159,37 @@ final class SettingsPageTests: XCTestCase {
 
         XCTAssertEqual(SettingsModel.escape("a\\b\r\nc\nd"), "a\\\\b\\nc\\nd")
         XCTAssertEqual(SettingsModel.unescape("a\\\\b\\nc\\td\\"), "a\\b\nc\\td\\")
+    }
+
+    /// "What do you do?": saving a role adds its field's names and terms to the word list after the words there (an
+    /// edit made at the same time included), case aside and nothing removed, and the box shows the list as saved.
+    @MainActor
+    func testChoosingWhatYouDoAddsYourFieldsWordsToTheWordList() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        XCTAssertEqual(model.fields[model.index("profession")].text, "Not set")
+        XCTAssertEqual(model.fields[model.index("profession")].input, .choice(SettingsModel.professions))
+
+        model.fields[model.index("dictationVocabulary")].text = "github\nvibe coding"
+        model.fields[model.index("profession")].text = "Developer"
+        XCTAssertTrue(model.save())
+        let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        let developer = [
+            "pull request", "Kubernetes", "Docker", "API", "JSON", "TypeScript", "JavaScript", "Python", "PostgreSQL",
+            "VS Code",
+        ]
+        XCTAssertEqual(saved.profession, "Developer")
+        XCTAssertEqual(saved.dictationVocabulary, ["github", "vibe coding", "GitHub Copilot"] + developer)
+        XCTAssertEqual(
+            model.fields[model.index("dictationVocabulary")].text, saved.dictationVocabulary.joined(separator: "\n"))
+        XCTAssertFalse(model.fields[model.index("dictationVocabulary")].isChanged)
+
+        model.fields[model.index("profession")].text = "Not set"
+        XCTAssertTrue(model.save())
+        let unset = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        XCTAssertNil(unset.profession)
+        XCTAssertEqual(unset.dictationVocabulary, saved.dictationVocabulary, "nothing removed")
     }
 
     @MainActor

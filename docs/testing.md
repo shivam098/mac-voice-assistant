@@ -169,6 +169,8 @@ down.
 - [ ] **With "I went to the store" before the cursor, dictate "and bought milk".** It continues the sentence: " and
   bought milk", lowercase.
 - [ ] **Settings › Words I use often: add ThumbFree, then dictate "thumb free is great".** "ThumbFree is great".
+- [ ] **Settings › What do you do? › Developer, then Save.** Words I use often gains GitHub Copilot, Kubernetes,
+  Docker, JSON and the rest, after the words already there; nothing is removed. Back to "Not set", nothing changes.
 - [ ] **Settings › Smart formatting off.** The list above is typed on one line, as said.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
 - [ ] **With Voice Assistant switched off in System Settings › Privacy & Security › Microphone (macOS then sends it

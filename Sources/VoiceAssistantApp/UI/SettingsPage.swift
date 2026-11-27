@@ -166,6 +166,13 @@ public final class SettingsModel: ObservableObject {
             fields[index].saved = fields[index].value
         }
 
+        if changed.contains(index("profession")) {
+            // The role's words went into the word list: the box shows the list as saved.
+            let words = index("dictationVocabulary")
+            fields[words].text = file.dictationVocabulary.joined(separator: "\n")
+            fields[words].saved = fields[words].value
+        }
+
         let time = HomeModel.time(clock(), timeZone)
         show("Saved at \(time). Restart to apply dictation and hotkey changes.", Theme.muted)
         return true
@@ -334,6 +341,9 @@ public final class SettingsModel: ObservableObject {
                     + "Hindi + English model.", .lines,
                 text: settings.dictationVocabulary.joined(separator: "\n"), read: { rows($0).joined(separator: "\n") },
                 write: { settings, text in settings.dictationVocabulary = rows(text) }))
+
+        // After the word list, so a save adds the role's words to the list as it's saved.
+        fields.append(profession(settings))
         fields.append(
             pairs(
                 "replacements", "Personal dictionary (heard = typed, one per line)", \.replacements, settings,
@@ -423,6 +433,31 @@ public final class SettingsModel: ObservableObject {
                 }
 
                 settings[keyPath: path] = pairs
+            })
+    }
+
+    /// "What do you do?" (ThumbFreeCore's `Professions`): saving a role adds its field's names and terms to "Words I
+    /// use often", case aside and nothing removed; "Not set" adds none.
+    nonisolated static let professions = ["Not set"] + Professions.all.map(\.role)
+
+    private nonisolated static func profession(_ settings: AppSettings) -> Field {
+        let chosen = settings.profession.flatMap { role in
+            professions.dropFirst().first { DotNet.equalsOrdinalIgnoreCase($0, role) }
+        }
+
+        return Field(
+            "profession", "What do you do?",
+            hint: "Saving adds your field's names and terms to Words I use often, so they're spelled right.",
+            .choice(professions), text: chosen ?? professions[0],
+            write: { settings, text in
+                guard text != professions[0] else {
+                    settings.profession = nil
+                    return
+                }
+
+                settings.profession = text
+                let words = settings.dictationVocabulary.joined(separator: "\n")
+                settings.dictationVocabulary = rows(Professions.addTo(words, text))
             })
     }
 
@@ -569,7 +604,7 @@ struct SettingsContent: View {
             section("Dictation") {
                 rows(
                     "pushToTalk", "dictationKey", "maxDictationSeconds", "livePreview", "removeFillerWords",
-                    "spokenPunctuation", "smartFormatting", "insertMethod", "dictationEndSilenceMs",
+                    "spokenPunctuation", "smartFormatting", "insertMethod", "dictationEndSilenceMs", "profession",
                     "dictationVocabulary", "replacements", "snippets")
             }
 

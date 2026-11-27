@@ -8,8 +8,8 @@ import VoiceAssistantCore
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey` and `smartFormatting`, which Windows ignores. Settings only Windows uses
-/// (`microphoneDevice`) are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting` and `profession`, which Windows ignores. Settings only
+/// Windows uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -156,6 +156,10 @@ public struct AppSettings: Equatable, Sendable {
     /// at 3 PM… actually 4 PM" types "Friday at 4 PM"), and where the box takes line breaks an email gets its greeting
     /// and sign-off on lines of their own and a spoken list becomes a list. Mac only: Windows ignores it.
     public var smartFormatting = true
+
+    /// "What do you do?" (Settings): the role whose names and terms were added to `dictationVocabulary`, from
+    /// ThumbFreeCore's `Professions`, as ThumbFree's first-run guide asks it. Mac only: Windows ignores it.
+    public var profession: String?
 
     public init() {}
 
@@ -452,6 +456,7 @@ extension AppSettings {
         flag("wakeAndClickEffects", \.wakeAndClickEffects),
         dictationKeyField,
         flag("smartFormatting", \.smartFormatting),
+        optionalText("profession", \.profession),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
