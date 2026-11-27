@@ -133,14 +133,22 @@ extension InteractionController {
     /// The dictation is over: `phrases` are all of it, those given before and then the rest. False when none of it
     /// was typed while it was spoken: it's then typed as any dictation is (`insertDictation`). Else types the rest into
     /// the same box (a chat message without its final full stop), keeps it in History and for "paste last", and says
-    /// what happened; what couldn't be typed is kept to copy.
-    public func finishLiveDictation(_ live: LiveDictation, phrases: [String]) throws -> Bool {
+    /// what happened; what couldn't be typed is kept to copy. With `endsSentence` (a streaming model's phrases, which
+    /// a pause may cut after a comma or nothing), the last phrase with words ends a sentence: it's never typed before
+    /// the end.
+    public func finishLiveDictation(_ live: LiveDictation, phrases: [String], endsSentence: Bool = false) throws
+        -> Bool {
         guard live.typedAny else { return false }
         guard beginCall("finishLiveDictation") else { throw ControllerBusy(call: "finishLiveDictation") }
         defer { calls.leave() }
         spell(phrases, into: live)
         let heard = TranscriptText.clean(LiveText.join(phrases, ""))
-        var rest = live.typing.finish(live.spelled)
+        var all = live.spelled
+        if endsSentence, let last = all.lastIndex(where: { !formatter.format($0).isEmpty }) {
+            all[last] = LiveText.endSentence(all[last])
+        }
+
+        var rest = live.typing.finish(all)
         var text = live.typing.finalText
         if live.typing.phrasesChanged {
             live.stopped = live.stopped ?? .changed

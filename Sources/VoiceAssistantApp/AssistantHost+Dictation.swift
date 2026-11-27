@@ -96,6 +96,8 @@ extension AssistantHost {
         // runs on the fast one, nor into the guide's practice boxes.
         liveDictation = nil
         liveSession = nil
+        liveSerial += 1
+        let serial = liveSerial
         livePhrases.value = ([], 0)
         if settings.liveTyping && capturePractice.value == nil, let model = captureModel,
            model !== accurateModel.value {
@@ -106,13 +108,13 @@ extension AssistantHost {
             if let streaming = model as? StreamingSpeechModel, let session = try? streaming.startSession() {
                 Log.info("dictation typed as it's spoken, streaming")
                 liveSession = session
-                previewTask.value = Task.detached { [self] in await runStreaming(session) }
+                previewTask.value = Task.detached { [self] in await runStreaming(session, serial) }
             } else {
                 Log.info("dictation typed as it's spoken")
-                previewTask.value = Task.detached { [self] in await runPreview(model, live: true) }
+                previewTask.value = Task.detached { [self] in await runPreview(model, live: serial) }
             }
         } else if settings.livePreview, let previewModel {
-            previewTask.value = Task.detached { [self] in await runPreview(previewModel, live: false) }
+            previewTask.value = Task.detached { [self] in await runPreview(previewModel, live: nil) }
         }
     }
 
@@ -174,6 +176,7 @@ extension AssistantHost {
         }
 
         // Nothing was typed while it was spoken: the whole recording is heard again, as for any dictation.
+        session?.close()
         guard let pieces = try await transcribePieces(audio, model) else {
             report(.info, "I didn't hear any speech.")
             return
@@ -199,22 +202,18 @@ extension AssistantHost {
         _ live: LiveDictation, _ audio: [Float], _ model: SpeechModel, _ session: SpeechSession?
     ) async throws {
         let kept = livePhrases.value
-        var phrases: [String]
+        let phrases: [String]
         if let session {
             try await feed(session, Array(audio[min(session.acceptedSamples, audio.count)...]))
             phrases = try await Blocking.run(cancellable: false) { session.finish() }
                 .map { TranscriptText.clean($0) }.filter { !$0.isEmpty }
-
-            // A phrase cut at a pause may end in a comma, or nothing: the end of a dictation ends a sentence.
-            if let last = phrases.last {
-                phrases[phrases.count - 1] = LiveText.endSentence(last)
-            }
         } else {
             let tail = Array(audio[min(kept.samples, audio.count)...])
             phrases = try await kept.phrases + (transcribePieces(tail, model) ?? []).filter { !$0.isEmpty }
         }
 
-        _ = try controller.finishLiveDictation(live, phrases: phrases)
+        // A streaming model's last phrase, cut at a pause, may end in a comma or nothing: the end ends a sentence.
+        _ = try controller.finishLiveDictation(live, phrases: phrases, endsSentence: session != nil)
         Log.info("dictation typed as spoken: phrases=\(phrases.count) kept-before-end=\(kept.phrases.count)")
         correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
     }
@@ -231,8 +230,8 @@ extension AssistantHost {
     }
 
     /// Gives the streaming session (Live) the audio recorded since the last time, every 0.2 s, and hands what it has
-    /// heard to the queue to be typed (`typeLive`).
-    private func runStreaming(_ session: SpeechSession) async {
+    /// heard to the queue to be typed (`typeLive`) for the dictation `serial` counts.
+    private func runStreaming(_ session: SpeechSession, _ serial: Int) async {
         do {
             while true {
                 try await Task.sleep(nanoseconds: Self.streamInterval)
@@ -243,7 +242,7 @@ extension AssistantHost {
                 let partial = TranscriptText.clean(session.partial)
                 livePhrases.value = (phrases, session.acceptedSamples)
                 if !Task.isCancelled {
-                    enqueue { [self] in try typeLive(phrases, partial) }
+                    enqueue { [self] in try typeLive(serial, phrases, partial) }
                 }
             }
         } catch is CancellationError {
@@ -437,10 +436,10 @@ extension AssistantHost {
 
     // MARK: The live preview
 
-    /// Types what's final of the dictation being spoken and shows the rest (on the queue). The next update brings the
-    /// same phrases again if the controller was busy.
-    private func typeLive(_ phrases: [String], _ partial: String) throws {
-        guard let live = liveDictation, capturing.value else { return }
+    /// Types what's final of the dictation `serial` counts, if it's still being spoken, and shows the rest (on the
+    /// queue). The next update brings the same phrases again if the controller was busy.
+    func typeLive(_ serial: Int, _ phrases: [String], _ partial: String) throws {
+        guard let live = liveDictation, serial == liveSerial, capturing.value else { return }
         let pending: String
         do {
             pending = try controller.updateLiveDictation(live, phrases: phrases, partial: partial)
@@ -453,10 +452,10 @@ extension AssistantHost {
         }
     }
 
-    /// Transcribes the recording so far every 0.6 s and shows it as it grows (C#'s `RunPreviewAsync`). With `live`
-    /// (typed as it's spoken), each pause also ends a phrase, which is kept and handed to the queue to be typed
-    /// (`typeLive`).
-    private func runPreview(_ model: SpeechModel, live: Bool) async {
+    /// Transcribes the recording so far every 0.6 s and shows it as it grows (C#'s `RunPreviewAsync`). For a dictation
+    /// typed as it's spoken (`live`, its serial), each pause also ends a phrase, which is kept and handed to the queue
+    /// to be typed (`typeLive`).
+    private func runPreview(_ model: SpeechModel, live serial: Int?) async {
         let rate = Self.sampleRate
         var detect: (([Float]) throws -> [SpeechRegion])?
         if let detector = detector.value {
@@ -472,7 +471,7 @@ extension AssistantHost {
             },
             detect: detect,
             sampleRate: rate,
-            phrasePauseMs: live ? Self.phrasePauseMs : nil)
+            phrasePauseMs: serial == nil ? nil : Self.phrasePauseMs)
         var seen = 0
         var updates = 0
         var busy: TimeInterval = 0
@@ -492,12 +491,12 @@ extension AssistantHost {
                 let text = try await preview.update(pending)
                 busy += parts.clock() - started
                 updates += 1
-                if live {
+                if let serial {
                     let phrases = preview.phrases
                     let partial = preview.tentative
                     livePhrases.value = (phrases, preview.committedSamples)
                     if !Task.isCancelled {
-                        enqueue { [self] in try typeLive(phrases, partial) }
+                        enqueue { [self] in try typeLive(serial, phrases, partial) }
                     }
 
                     continue

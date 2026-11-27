@@ -796,6 +796,64 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// The live preview of a dictation can hand over its last update as the dictation ends: if the next one has
+    /// started by then, that update is dropped rather than typed into it.
+    func testALateUpdateFromOneDictationNeverTypesIntoTheNext() async throws {
+        let rig = await liveRig()
+        let host = rig.host
+        let serial = Locked(0)
+        let typingLive = Locked(false)
+        host.beginDictationCapture(1)
+        host.endDictationCapture(cancel: true)
+        host.beginDictationCapture(2)
+        try await host.runOnQueue {
+            serial.value = host.liveSerial
+            typingLive.value = host.liveDictation != nil
+        }
+        XCTAssertTrue(typingLive.value)
+
+        let phrases = ["Hello there.", "How are you?"]
+        let late = serial.value - 1
+        try await host.runOnQueue { try host.typeLive(late, phrases, "") }
+        XCTAssertEqual(rig.desktop.typed, [])
+        let now = serial.value
+        try await host.runOnQueue { try host.typeLive(now, phrases, "") }
+        XCTAssertEqual(rig.desktop.typed, ["Hello there."])
+
+        host.endDictationCapture(cancel: true)
+        await rig.close()
+    }
+
+    /// Kroko's phrases often end without a mark: after a pause before the second tap, the last one has been handed
+    /// over already, and still ends the dictation's sentence.
+    func testLiveEndsTheLastSentenceAfterAPauseBeforeTheTap() async throws {
+        var settings = HostRig.settings()
+        settings.liveTyping = true
+        settings.englishDictationModel = .live
+        let rig = HostRig(settings: settings, present: [FakeModels.small, FakeModels.vad, "en-kroko-live"])
+        rig.desktop.box = DictationTarget(multiLine: true, textBefore: "")
+        let phrases: [(level: Float, text: String)] = [
+            (0.2, "Hello there."), (0.4, "How are you doing today?"), (0.6, "see you soon"),
+        ]
+        rig.speech.live.phrases = phrases
+        _ = await rig.startListening()
+        _ = await eventually { rig.host.dictationModel.value != nil }
+
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(Self.spoken(phrases) + TestAudio.silence(1))
+        let two = await eventually { rig.desktop.typed.joined() == "Hello there. How are you doing today?" }
+        XCTAssertTrue(two, "\(rig.desktop.typed)")
+
+        let typedWhileSpoken = rig.desktop.typed.count
+        rig.host.endDictationCapture(cancel: false)
+        let all = await eventually { rig.desktop.typed.count == typedWhileSpoken + 1 }
+        try await rig.settle()
+        XCTAssertTrue(all)
+        XCTAssertEqual(rig.desktop.typed.last, " See you soon.")
+        await rig.close()
+    }
+
     func testTheGuidesPracticeBoxesArentTypedIntoAsTheyreSpoken() async throws {
         let rig = await liveRig()
         let box = PracticeRecorder(DictationTarget(multiLine: true, textBefore: ""))

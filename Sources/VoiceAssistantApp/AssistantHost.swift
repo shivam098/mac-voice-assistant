@@ -211,6 +211,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// The dictation being typed as it's spoken ("Type as I speak"), while it records.
     var liveDictation: LiveDictation?
 
+    /// Counts the dictations, so an update the live preview of one handed over late never reaches the next.
+    var liveSerial = 0
+
     /// The streaming model's session hearing it (Live), while it records.
     var liveSession: SpeechSession?
 

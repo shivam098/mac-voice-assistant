@@ -114,6 +114,20 @@ final class LiveDictationTests: XCTestCase {
         XCTAssertEqual(statuses.last?.message, "Typed.")
     }
 
+    /// A streaming model's phrases often end without a mark: the last one with words ends the dictation's sentence,
+    /// even when it was already handed over while it was spoken (it's never typed before the end).
+    func testAStreamingDictationsLastPhraseEndsASentence() throws {
+        let (desktop, controller) = make()
+        let live = try XCTUnwrap(try controller.startLiveDictation())
+        let phrases = ["Hello there,", "how are you doing today", "see you soon", "um"]
+        _ = try controller.updateLiveDictation(live, phrases: phrases, partial: "")
+        XCTAssertEqual(desktop.actions, ["lines(Shift+Enter):Hello there, how are you doing today"])
+
+        XCTAssertTrue(try controller.finishLiveDictation(live, phrases: phrases, endsSentence: true))
+        XCTAssertEqual(desktop.actions.last, "lines(Shift+Enter): see you soon.")
+        XCTAssertEqual(kept, ["Hello there, how are you doing today see you soon."])
+    }
+
     func testTypingStopsWhenTheFocusMovesAndTheRestIsKeptToCopy() throws {
         let (desktop, controller) = make()
         let live = try XCTUnwrap(try controller.startLiveDictation())
