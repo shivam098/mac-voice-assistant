@@ -10,6 +10,9 @@ private final class BoxDesktop: JarvisDesktop {
     var foreground: WindowInfo?
     var box: DictationTarget?
     var boxHasText = false
+
+    /// The text before the cursor as typing leaves it, when the box can be read (`readTextBeforeCaret`); nil: it can't.
+    var content: String?
     var brainPlatform: BrainPlatform { .mac }
 
     func foregroundWindow() -> WindowInfo? { foreground }
@@ -30,13 +33,21 @@ private final class BoxDesktop: JarvisDesktop {
 
     func dictationTarget() -> DictationTarget? { box }
 
+    func readTextBeforeCaret() -> CaretText? { content.map { CaretText(before: $0, caretKnown: true) } }
+
     func typeText(_ text: String) throws { actions.append("type:\(text)") }
 
-    func typeText(_ text: String, newLineKeys: String) throws { actions.append("lines(\(newLineKeys)):\(text)") }
+    func typeText(_ text: String, newLineKeys: String) throws {
+        actions.append("lines(\(newLineKeys)):\(text)")
+        content = content.map { $0 + text }
+    }
 
     func pressKeys(_ chord: String) throws { actions.append("keys:\(chord)") }
 
-    func backspace(_ count: Int) throws { actions.append("backspace:\(count)") }
+    func backspace(_ count: Int) throws {
+        actions.append("backspace:\(count)")
+        content = content.map { String($0.dropLast(count)) }
+    }
 }
 
 /// Smart formatting, ThumbFree's text pipeline (thumbfree-mac `LiveTyping.shape`, PLAN.md 3.2–3.3) on the box the
@@ -257,6 +268,7 @@ final class SmartFormattingTests: XCTestCase {
     func testVoiceTypingInAChatHoldsEachFullStopUntilAnotherPhraseFollows() async throws {
         let (desktop, controller) = try await startTyping(
             casual: true, DictationTarget(multiLine: true, textBefore: "", chat: true))
+        desktop.content = ""
         for phrase in ["Sounds good.", "See you at 5.", "Scratch that.", "Tomorrow works.", "Send."] {
             try await controller.handleTranscript(phrase, 0.9)
         }
@@ -267,6 +279,39 @@ final class SmartFormattingTests: XCTestCase {
                 "lines(Shift+Enter):. Tomorrow works", "keys:Enter",
             ],
             desktop.actions)
+    }
+
+    /// A message sent with Return (the box is empty again) loses the held full stop: the next one starts afresh.
+    func testVoiceTypingInAChatDropsTheHeldFullStopWhenTheMessageWasSentByHand() async throws {
+        let (desktop, controller) = try await startTyping(
+            casual: true, DictationTarget(multiLine: true, textBefore: "", chat: true))
+        desktop.content = ""
+        try await controller.handleTranscript("Sounds good.", 0.9)
+        desktop.content = ""
+        try await controller.handleTranscript("See you at 5.", 0.9)
+        XCTAssertEqual(["lines(Shift+Enter):Sounds good", "lines(Shift+Enter):See you at 5"], desktop.actions)
+    }
+
+    /// The dictation key's next chat dictation, after its last one in the same box, types the full stop the last
+    /// one held back; a box changed since, or another window, doesn't.
+    func testTheDictationKeysNextChatDictationGivesTheLastOneItsFullStop() throws {
+        let chat = DictationTarget(multiLine: true, textBefore: "", chat: true)
+        let (desktop, controller) = make(casual: true, box: chat)
+        try controller.insertDictation("Sounds good.")
+        desktop.box = DictationTarget(multiLine: true, textBefore: "Sounds good", chat: true)
+        try controller.insertDictation("The meeting is at noon.")
+        desktop.box = DictationTarget(multiLine: true, textBefore: "Sounds good. The meeting is at noon", chat: true)
+        try controller.insertDictation("Bring snacks.")
+        XCTAssertEqual(
+            [
+                "lines(Shift+Enter):Sounds good", "lines(Shift+Enter):. The meeting is at noon",
+                "lines(Shift+Enter):. Bring snacks",
+            ],
+            desktop.actions)
+
+        desktop.box = DictationTarget(multiLine: true, textBefore: "Something else", chat: true)
+        try controller.insertDictation("Bring snacks.")
+        XCTAssertEqual("lines(Shift+Enter): Bring snacks", desktop.actions.last)
     }
 
     /// In a developer app, "camel case", "snake case", "pascal case" and "kebab case" make a name of the words that

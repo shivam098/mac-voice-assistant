@@ -41,11 +41,22 @@ protocol AppWindow: AnyObject {
 
     /// The app is quitting: a note being edited on the board is saved.
     func finishEditing()
+
+    /// `word` was added to "Words I use often" (a correction's Add): Settings' box shows it too.
+    func addedToWordList(_ word: String)
+}
+
+extension AppWindow {
+    func addedToWordList(_ word: String) {}
 }
 
 extension MainWindow: AppWindow {
     func refreshPermissions() {
         model.home.refreshPermissions()
+    }
+
+    func addedToWordList(_ word: String) {
+        model.settings.addedToWordList(word)
     }
 }
 
@@ -275,6 +286,9 @@ final class AppUI {
         })
         keep(host.wordSuggested.subscribe { [weak self] suggestion in
             MainActor.assumeIsolated { self?.suggest(suggestion) }
+        })
+        keep(host.wordAdded.subscribe { [weak self] word in
+            MainActor.assumeIsolated { self?.window.addedToWordList(word) }
         })
         keep(host.untypedTextChanged.subscribe { [weak self] has in
             MainActor.assumeIsolated { self?.hasUntypedText = has }

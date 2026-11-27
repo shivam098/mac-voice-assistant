@@ -113,6 +113,20 @@ public final class SettingsModel: ObservableObject {
         return index
     }
 
+    /// A word added to "Words I use often" elsewhere (a correction's Add): the box and what it was last saved as both
+    /// gain it, so a later save of the box keeps it, along with what was edited there.
+    public func addedToWordList(_ word: String) {
+        let index = index("dictationVocabulary")
+        let has = { (text: String) in Self.rows(text).contains { DotNet.equalsOrdinalIgnoreCase($0, word) } }
+        if !has(fields[index].text) {
+            fields[index].text = (Self.rows(fields[index].text) + [word]).joined(separator: "\n")
+        }
+
+        if !has(fields[index].saved) {
+            fields[index].saved = (Self.rows(fields[index].saved) + [word]).joined(separator: "\n")
+        }
+    }
+
     /// Reads again what isn't kept in settings.json, as Windows does each time the page shows: "Start when I log in"
     /// and the AI brain.
     public func refresh() {

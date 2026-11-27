@@ -347,12 +347,35 @@ final class AssistantHostTests: XCTestCase {
         XCTAssertTrue(offered)
         rig.host.endDictationCapture(cancel: true)
 
+        let announced = Locked<[String]>([])
+        let added = rig.host.wordAdded.subscribe { word in announced.update { $0.append(word) } }
         rig.host.addLearnedWord("Kubernetes")
-        let added = await eventually { rig.log.messages.contains("Added “Kubernetes” to Words I use often.") }
-        XCTAssertTrue(added)
+        let saved = await eventually { rig.log.messages.contains("Added “Kubernetes” to Words I use often.") }
+        XCTAssertTrue(saved)
+        XCTAssertEqual(announced.value, ["Kubernetes"])
+        _ = added
         XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).dictationVocabulary.last, "Kubernetes")
         XCTAssertEqual(rig.host.controller.learnedWords, ["Kubernetes"])
         _ = subscription
+        await rig.close()
+    }
+
+    /// Every word of "Words I use often" spells dictation, not just the first 40 (the Whisper hint's limit).
+    func testTheWholeWordListSpellsDictation() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        settings.listenOnStartup = false
+        settings.dictationVocabulary = (1...44).map { "Term\($0)" } + ["Kubernetes"]
+        let rig = HostRig(settings: settings)
+        rig.host.start()
+        rig.host.beginDictationCapture(1)
+        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.english.hears("deploy it on kubernetis")
+        rig.host.endDictationCapture(cancel: false)
+        let typed = await eventually { rig.desktop.typed == ["Deploy it on Kubernetes"] }
+        XCTAssertTrue(typed, "\(rig.desktop.typed)")
         await rig.close()
     }
 

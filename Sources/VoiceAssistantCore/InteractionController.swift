@@ -136,6 +136,14 @@ public final class InteractionController {
     var targetChat = false
     var targetCode = false
     var periodPending = false
+
+    /// The end of the phrase whose full stop is held (as `typedTail`): the full stop is typed only while the box still
+    /// ends this way.
+    var heldTail: [UInt16]?
+
+    /// The dictation key's last chat message, typed without its full stop, and its window: a dictation that follows it
+    /// there types the full stop first (`resumesChatMessage`).
+    var heldFullStop: (window: Int, typed: String)?
     var atLineStart = true
     var atBoxStart = true
 
@@ -537,16 +545,45 @@ public final class InteractionController {
             return
         }
 
-        let target = desktop.dictationTarget()
+        let box = desktop.dictationTarget()
+        var target = box
+        let resumes = resumesChatMessage(box)
+        if resumes, let before = box?.textBefore {
+            // The message before ends a sentence after all: this dictation starts the next.
+            target?.textBefore = before + "."
+        }
+
         let formatted = formatDictation(transcript, target)
         if formatted.isEmpty {
             report(.info, "I didn't catch anything to type.")
             return
         }
 
+        var laidOut = layOutDictation(formatted, target)
+        var holds = false
+        if options.casualChat && target?.chat == true && target?.search != true,
+           let casual = ChatStyle.withoutFinalFullStop(laidOut) {
+            laidOut = casual
+            holds = true
+        }
+
+        if resumes {
+            laidOut = "." + (laidOut.unicodeScalars.first == "\n" ? "" : " ") + laidOut
+        }
+
         try insertIntoFocused(
-            formatted, cleaned, fileIfNoTextBox: true, laidOut: layOutDictation(formatted, target),
-            textBefore: target?.textBefore)
+            formatted, cleaned, fileIfNoTextBox: true, laidOut: laidOut, textBefore: box?.textBefore,
+            holdsFullStop: holds)
+    }
+
+    /// The box still ends with the dictation key's last chat message in the same window, typed without its full stop:
+    /// the dictation that follows it there types that full stop first.
+    func resumesChatMessage(_ box: DictationTarget?) -> Bool {
+        guard options.casualChat, box?.chat == true, let held = heldFullStop,
+              desktop.foregroundWindow()?.handle == held.window,
+              let before = Insertion.normalizeLineEnds(box?.textBefore) else { return false }
+        let typed = DotNet.trimEnd(Insertion.normalizeLineEnds(held.typed) ?? held.typed)
+        return !typed.isEmpty && DotNet.endsWith(DotNet.trimEnd(before), typed)
     }
 
     // MARK: Smart formatting (ThumbFree's text pipeline: thumbfree-mac `LiveTyping.shape`, PLAN.md 3.2–3.3)
@@ -611,12 +648,7 @@ public final class InteractionController {
             text = !DotNet.ordinalEquals(laid, corrected) && !atStart && midLine ? "\n" + laid : laid
         }
 
-        text = Insertion.forField(text, field)
-        if options.casualChat && target?.chat == true && !field.search {
-            text = ChatStyle.withoutFinalFullStop(text) ?? text
-        }
-
-        return text
+        return Insertion.forField(text, field)
     }
 
     /// ThumbFree's `FieldInfo` for the box: one that doesn't say whether it takes line breaks is taken to, as on
@@ -677,13 +709,14 @@ public final class InteractionController {
         var atBoxStart: Bool
         var known: Bool
         var periodPending = false
+        var heldTail: [UInt16]?
     }
 
     var typingPlace: TypingPlace {
         get {
             TypingPlace(
                 needsLeadingSpace: needsLeadingSpace, endsSentence: endsSentence, atLineStart: atLineStart,
-                atBoxStart: atBoxStart, known: placeKnown, periodPending: periodPending)
+                atBoxStart: atBoxStart, known: placeKnown, periodPending: periodPending, heldTail: heldTail)
         }
         set {
             needsLeadingSpace = newValue.needsLeadingSpace
@@ -692,6 +725,7 @@ public final class InteractionController {
             atBoxStart = newValue.atBoxStart
             placeKnown = newValue.known
             periodPending = newValue.periodPending
+            heldTail = newValue.heldTail
         }
     }
 
@@ -710,6 +744,7 @@ public final class InteractionController {
         noteCursor(textBefore)
         placeKnown = textBefore != nil
         periodPending = false
+        heldTail = nil
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -782,6 +817,7 @@ public final class InteractionController {
                 atLineStart = place?.atLineStart ?? true
                 atBoxStart = place?.atBoxStart ?? false
                 periodPending = place?.periodPending ?? false
+                heldTail = place?.heldTail
                 placeKnown = false
             }
             report(.success, "Removed the last phrase.", heard)
@@ -1321,6 +1357,23 @@ public final class InteractionController {
             return false
         }
 
+        if periodPending {
+            // The held full stop belongs to the phrase before the cursor: a message sent with Return, or a box changed
+            // by hand, gets none, and typing goes on from what the box has now.
+            let before = desktop.readTextBeforeCaret().map { TextEditing.normalizeNewLines($0.before) }
+            let fits = heldTail.map { tail in
+                before.map { Array(DotNet.trimEnd($0).utf16).suffix(tail.count).elementsEqual(tail) } ?? false
+            } ?? false
+            if !fits {
+                periodPending = false
+                if let before {
+                    let trimmed = DotNet.trimEnd(before, [" "])
+                    needsLeadingSpace = !before.isEmpty && !Self.endsWithWhiteSpace(before)
+                    endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
+                }
+            }
+        }
+
         var shaped = formatter.format(spell(text), continuesSentence: !endsSentence, searchField: searchField)
         if shaped.isEmpty {
             return false
@@ -1345,6 +1398,7 @@ public final class InteractionController {
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
         endsSentence = holdsPeriod || Self.endsWithAny(toType, ".!?\n:")
         periodPending = holdsPeriod
+        heldTail = holdsPeriod ? Self.tail(toType) : nil
         noteTyped(toType)
         placeKnown = true
         lastTranscript = formatted
@@ -1354,7 +1408,7 @@ public final class InteractionController {
 
     private func insertIntoFocused(
         _ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false, laidOut: String? = nil,
-        textBefore: String? = nil
+        textBefore: String? = nil, holdsFullStop: Bool = false
     ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
@@ -1400,6 +1454,7 @@ public final class InteractionController {
         lastDictation = textBefore.map { before in
             (toType, Insertion.normalizeLineEnds(before) ?? before, window.handle, options.clock())
         }
+        heldFullStop = holdsFullStop ? (window.handle, toType) : nil
         report(.success, "Typed.", heard)
     }
 

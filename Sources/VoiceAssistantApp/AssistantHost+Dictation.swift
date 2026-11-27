@@ -198,6 +198,7 @@ extension AssistantHost {
                     try file.save(to: paths.settingsFile)
                 }
 
+                raise(wordAdded, word)
                 report(.success, "Added “\(word)” to Words I use often.")
             } catch {
                 Log.warn("couldn't add a learned word to the settings: \(Log.kind(of: error))")
@@ -382,6 +383,15 @@ extension AssistantHost {
         }
 
         return hinglishModel.value
+    }
+
+    /// "Words I use often" for spelling (ThumbFreeCore's `Vocabulary.correct`): each entry, a line or a part of one
+    /// between commas, once, case aside, in order. All of them: only the Whisper hint stops at 40
+    /// (`vocabularyPrompt`), so words added later keep working.
+    static func wordList(_ rows: [String]) -> [String] {
+        var seen = Set<String>()
+        return rows.flatMap { DotNet.split($0, [","]) }.map { DotNet.trim($0) }
+            .filter { !$0.isEmpty && seen.insert(DotNet.lowerInvariant($0)).inserted }
     }
 
     /// The user's vocabulary as a Whisper prompt ("GitHub Copilot, vibe coding, …"); nil when there's none.

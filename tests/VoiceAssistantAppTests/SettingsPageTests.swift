@@ -192,6 +192,27 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(unset.dictationVocabulary, saved.dictationVocabulary, "nothing removed")
     }
 
+    /// A word added elsewhere (a correction's Add) shows in the box and counts as saved, so saving an edit of the box
+    /// keeps it.
+    @MainActor
+    func testAWordAddedElsewhereStaysInTheWordListWhenTheBoxIsSaved() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        let words = model.index("dictationVocabulary")
+        model.fields[words].text = "GitHub Copilot\nvibe coding\nJarvis"
+        model.addedToWordList("Kubernetes")
+        model.addedToWordList("kubernetes")
+        XCTAssertEqual(model.fields[words].text, "GitHub Copilot\nvibe coding\nJarvis\nKubernetes")
+        XCTAssertEqual(
+            model.fields[words].saved, "GitHub Copilot\nvibe coding\niterate\npull request\ncommit\nKubernetes")
+
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(
+            AppSettings.loadOrCreate(from: rig.paths.settingsFile).dictationVocabulary,
+            ["GitHub Copilot", "vibe coding", "Jarvis", "Kubernetes"])
+    }
+
     @MainActor
     func testSaveAndRestartRestartsOnceItsSaved() {
         let rig = PageRig()

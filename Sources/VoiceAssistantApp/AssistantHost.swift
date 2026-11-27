@@ -103,6 +103,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// (`addLearnedWord`).
     public let wordSuggested = HostEvent<WordSuggestion>()
 
+    /// A word went into "Words I use often" in settings.json (`addLearnedWord`).
+    public let wordAdded = HostEvent<String>()
+
     /// Whether there's dictated text that couldn't be typed (`copyUntypedText` copies it). The Mac's addition, so the
     /// menu can offer it only then.
     public let untypedTextChanged = HostEvent<Bool>()
@@ -225,7 +228,7 @@ public final class AssistantHost: @unchecked Sendable {
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
                 awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), smartFormatting: settings.smartFormatting,
-                vocabulary: Vocabulary.parse(settings.dictationVocabulary.joined(separator: "\n")),
+                vocabulary: Self.wordList(settings.dictationVocabulary),
                 casualChat: settings.casualChatStyle),
             formatter: formatter,
             memory: memory)
