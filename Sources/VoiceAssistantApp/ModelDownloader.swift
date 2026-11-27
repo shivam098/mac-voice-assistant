@@ -92,7 +92,7 @@ public struct ModelDownloader: Sendable {
     public func directory(of spec: ModelSpec) -> String { store.directoryOf(spec) }
 
     /// Downloads what's missing of a ThumbFree model (its files, each checked against its SHA-256), reporting whole
-    /// percents of all of it, each once.
+    /// percents of all of it, each once. Afterwards the whole model is in one folder (`gatherInOneFolder`).
     public func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws {
         let last = LastPercent()
         try await store.download(spec) { bytes in
@@ -100,6 +100,33 @@ public struct ModelDownloader: Sendable {
             if last.change(to: percent) {
                 progress(percent)
             }
+        }
+
+        try gatherInOneFolder(spec)
+    }
+
+    /// ThumbFree's store downloads only the files of a model that neither app's folder has intact, but loads a model
+    /// only from a folder that holds all of it. So after one app stopped part way and the other then fetched the rest,
+    /// the model is split between the two folders and neither app can load it. The files only in ThumbFree's folder
+    /// are copied into this one (an APFS clone, which takes no more space), so the model is whole here, where
+    /// ThumbFree finds it too. ThumbFree's copies are left alone.
+    private func gatherInOneFolder(_ spec: ModelSpec) throws {
+        guard !store.isInstalled(spec) else { return }
+        let manager = FileManager.default
+        for file in spec.files {
+            let here = (store.primaryFolder as NSString).appendingPathComponent(file.path)
+            guard let found = store.pathOf(file), !DotNet.equalsOrdinalIgnoreCase(found, here) else { continue }
+            let copying = here + ".copy"
+            try? manager.removeItem(atPath: copying)
+            try manager.createDirectory(
+                atPath: (here as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try manager.copyItem(atPath: found, toPath: copying)
+            try? manager.removeItem(atPath: here)
+            try manager.moveItem(atPath: copying, toPath: here)
+        }
+
+        guard store.isInstalled(spec) else {
+            throw DownloadError("Couldn't put the files of \(spec.id) together in one folder.")
         }
     }
 
