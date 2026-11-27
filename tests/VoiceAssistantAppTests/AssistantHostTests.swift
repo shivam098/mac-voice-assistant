@@ -379,22 +379,36 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
-    /// A dictation typed with the dictation key goes into History with its app.
-    func testADictationGoesIntoHistory() async throws {
+    /// A dictation typed with the dictation key goes into History with its app; one into a browser window that may be
+    /// private (Chrome's Incognito) doesn't.
+    func testADictationGoesIntoHistoryUnlessItsWindowMayBePrivate() async throws {
         var settings = HostRig.settings()
         settings.livePreview = false
         let history = HistoryStore(path: nil, keeps: true)
         let rig = HostRig(settings: settings, history: history)
         _ = await rig.startListening()
-        rig.host.beginDictationCapture(1)
-        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
-        XCTAssertTrue(recording)
-        rig.microphone.feed(TestAudio.tone(1))
-        rig.speech.english.hears("hello world")
-        rig.host.endDictationCapture(cancel: false)
+        func dictate(_ id: Int, _ words: String) async {
+            rig.host.beginDictationCapture(id)
+            let recording = await eventually { rig.log.labels.filter { $0 == DictationLabels.listening }.count == id }
+            XCTAssertTrue(recording)
+            rig.microphone.feed(TestAudio.tone(1))
+            rig.speech.english.hears(words)
+            rig.host.endDictationCapture(cancel: false)
+        }
+
+        func chrome(_ title: String) -> WindowInfo {
+            WindowInfo(handle: 9, processId: 90, processName: "com.google.Chrome", title: title)
+        }
+
+        rig.desktop.front = chrome("New Tab - Google Chrome (Incognito)")
+        await dictate(1, "a private search")
+        let typed = await eventually { rig.desktop.typed.joined().contains("A private search") }
+        XCTAssertTrue(typed, "\(rig.desktop.typed)")
+        rig.desktop.front = chrome("Inbox - Gmail - Google Chrome")
+        await dictate(2, "hello world")
         let kept = await eventually { history.entries().map(\.text) == ["Hello world"] }
         XCTAssertTrue(kept, "\(history.entries())")
-        XCTAssertEqual(history.entries().first?.app, "TextEdit")
+        XCTAssertEqual(history.entries().first?.app, "Google Chrome")
         await rig.close()
     }
 

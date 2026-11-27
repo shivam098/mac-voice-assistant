@@ -194,9 +194,10 @@ public final class InteractionController {
 
     public var onStatus: ((AssistantStatus) -> Void)?
 
-    /// A dictation the dictation key typed, or that found no window to go in, with the name of its app ("" when
-    /// none): History keeps it. Never a dictation a password box refused, nor "paste last" typing one again.
-    public var onDictated: ((_ text: String, _ app: String) -> Void)?
+    /// A dictation the dictation key typed, with the name of its app and its window, or that found no window to go in
+    /// ("" and nil): History keeps it, unless the window may be private. Never a dictation a password box refused, nor
+    /// "paste last" typing one again.
+    public var onDictated: ((_ text: String, _ app: String, _ window: WindowInfo?) -> Void)?
 
     /// A voice command asked to stop listening: the host turns the microphone off.
     public var onPauseRequested: (() -> Void)?
@@ -1428,7 +1429,7 @@ public final class InteractionController {
 
         guard let window = front else {
             if records {
-                onDictated?(laidOut ?? formatted, "")
+                onDictated?(laidOut ?? formatted, "", nil)
             }
 
             report(.warning, "There's no window to type into.", heard)
@@ -1464,7 +1465,7 @@ public final class InteractionController {
         heldFullStop = holdsFullStop ? (window.handle, toType) : nil
         if records {
             let app = desktop.brainPlatform.kind == .mac ? macAppName(window) : window.processName
-            onDictated?(text, app ?? "")
+            onDictated?(text, app ?? "", window)
         }
         report(.success, "Typed.", heard)
     }

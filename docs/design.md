@@ -41,7 +41,10 @@ This page records the Mac decisions made since, the shape of the code, and the o
 - Settings, the board and what it has learned go in `~/Library/Application Support/VoiceAssistant`, in the same files
   and formats as Windows (`settings.json`, `board.json`, `learned.json`). History, the last 30 days of what the
   dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
-  Machine; Keep history off deletes it and keeps nothing. Logs hold states and timings, never words.
+  Machine; Keep history off deletes it and keeps nothing. As ThumbFree does (its `PrivateWindows`), it leaves out
+  browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor
+  Browser and Mullvad Browser, a browser window whose title can't be read, and every browser whose private windows
+  look like its others (Safari, Edge, Arc…). Logs hold states and timings, never words.
 - Reminders pop up as cards in the bottom-right corner, as on Windows, with **Done**, **Snooze 10 min** and **Open
   board**: floating panels that never take the focus and stay until they're answered, which Notification Center's
   banners don't, and they need no permission.

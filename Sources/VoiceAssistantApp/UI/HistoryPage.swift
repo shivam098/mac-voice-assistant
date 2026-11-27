@@ -72,15 +72,11 @@ public final class HistoryModel: ObservableObject {
         refresh()
     }
 
-    /// Keep history on or off, at once; off deletes History.
+    /// Keep history on or off, at once; off deletes History (the store does).
     public func setKeep(_ on: Bool) {
         keep = on
         store.keeps = on
         saveKeep(on)
-        if !on {
-            store.clear()
-        }
-
         refresh()
     }
 

@@ -243,8 +243,18 @@ public final class AssistantHost: @unchecked Sendable {
     }
 
     private func wire(_ board: Board?, persistMemory: Bool) {
-        controller.onDictated = { [weak history] text, app in
-            history?.add(text, app: app)
+        // On the host's queue: PrivateWindows may read Firefox's profiles. The log never has the window's title.
+        let bundleIdentifier = parts.bundleIdentifier
+        controller.onDictated = { [weak history] text, app, window in
+            guard let history, history.keeps else { return }
+            if let window,
+               let reason = PrivateWindows.reason(
+                   bundleIdentifier: bundleIdentifier(window.processId), title: window.title) {
+                Log.info("history: not kept (\(reason.rawValue))")
+                return
+            }
+
+            history.add(text, app: app)
         }
 
         controller.onStatus = { [unowned self] update in

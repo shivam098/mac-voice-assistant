@@ -534,7 +534,11 @@ final class HostRig {
                 sounds.value = cues
                 return cues
             },
-            copyText: { text in copied.update { $0.append(text) } })
+            copyText: { text in copied.update { $0.append(text) } },
+            bundleIdentifier: { [desktop] processId in
+                // The fake's windows have bundle identifiers for process names.
+                desktop.front.flatMap { $0.processId == processId ? $0.processName : nil }
+            })
         host = AssistantHost(
             settings: settings, paths: paths, parts: parts, board: board, history: history,
             persistMemory: persistMemory, post: post ?? onEvents)

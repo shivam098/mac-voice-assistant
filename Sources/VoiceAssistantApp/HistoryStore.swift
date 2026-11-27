@@ -6,7 +6,7 @@ import ThumbFreeCore
 /// and Time Machine backups, so one can be copied again (ThumbFree for Mac's `HistoryStore`). 30 days and at most
 /// 500, in ThumbFreeCore's `History` format, which every ThumbFree platform reads alike. Reads and edits happen in
 /// memory and are safe from any thread; the file is written on a queue of its own. While "Keep history" is off nothing
-/// is kept.
+/// is kept, and History is deleted: as it's turned off, and at launch when it's off in settings.json.
 public final class HistoryStore: @unchecked Sendable {
     /// After every change, on the thread that made it.
     public let changed = HostEvent<Void>()
@@ -28,12 +28,26 @@ public final class HistoryStore: @unchecked Sendable {
         self.path = path
         keepsHistory = keeps
         self.clock = clock
+        if !keeps {
+            lock.withLock { forgetAll() }
+        }
     }
 
-    /// "Keep history": while it's off, `add` keeps nothing.
+    /// "Keep history": while it's off, `add` keeps nothing; turning it off deletes History.
     public var keeps: Bool {
         get { lock.withLock { keepsHistory } }
-        set { lock.withLock { keepsHistory = newValue } }
+        set {
+            let cleared: Bool = lock.withLock {
+                keepsHistory = newValue
+                guard !newValue else { return false }
+                forgetAll()
+                return true
+            }
+
+            if cleared {
+                changed.send(())
+            }
+        }
     }
 
     /// Newest first, without anything older than 30 days.
@@ -53,18 +67,23 @@ public final class HistoryStore: @unchecked Sendable {
     /// Keeps a dictation's text and the name of the app it was for (may be empty). Nothing is kept while Keep history
     /// is off, or for blank text.
     public func add(_ text: String, app: String?) {
-        if DotNet.isNullOrWhiteSpace(text) || !keeps {
+        if DotNet.isNullOrWhiteSpace(text) {
             return
         }
 
-        lock.withLock {
+        // Keep history is checked as the entry goes in, so turning it off and deleting History can't come between.
+        let added: Bool = lock.withLock {
+            guard keepsHistory else { return false }
             let time = now
             let entry = HistoryEntry(time: time, app: app ?? "", text: text)
             loaded = History.prune([entry] + (loaded ?? read()), now: time)
             queueWrite()
+            return true
         }
 
-        changed.send(())
+        if added {
+            changed.send(())
+        }
     }
 
     public func delete(_ entry: HistoryEntry) {
@@ -76,14 +95,9 @@ public final class HistoryStore: @unchecked Sendable {
         changed.send(())
     }
 
-    /// Deletes every entry (Clear history, or Keep history turned off).
+    /// Deletes every entry (Clear history).
     public func clear() {
-        lock.withLock {
-            loaded = []
-            unreadable = false
-            queueWrite()
-        }
-
+        lock.withLock { forgetAll() }
         changed.send(())
     }
 
@@ -93,6 +107,13 @@ public final class HistoryStore: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
         writer.async { done.signal() }
         return done.wait(timeout: .now() + timeout) == .success
+    }
+
+    /// Empties History and deletes its file, even one that couldn't be read. Under the lock.
+    private func forgetAll() {
+        loaded = []
+        unreadable = false
+        queueWrite()
     }
 
     /// Unix milliseconds, as History keeps them.

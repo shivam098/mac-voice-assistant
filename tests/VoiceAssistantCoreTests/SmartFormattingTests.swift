@@ -389,7 +389,12 @@ final class SmartFormattingTests: XCTestCase {
     func testTheDictationKeysDictationsGoToHistory() throws {
         let (desktop, controller) = make(box: DictationTarget(multiLine: true, textBefore: ""))
         var kept: [String] = []
-        controller.onDictated = { text, app in kept.append("\(app): \(text)") }
+        var windows: [String?] = []
+        controller.onDictated = { text, app, window in
+            kept.append("\(app): \(text)")
+            windows.append(window?.title)
+        }
+
         try controller.insertDictation("hello there")
         try controller.repeatLastTranscript()
         desktop.field = .password
@@ -398,6 +403,7 @@ final class SmartFormattingTests: XCTestCase {
         desktop.foreground = nil
         try controller.insertDictation("nowhere to go")
         XCTAssertEqual(kept, ["TextEdit: Hello there", ": Nowhere to go"])
+        XCTAssertEqual(windows, ["Untitled", nil])
     }
 
     func testVoiceTypingWithSmartFormattingOffTypesTheFormattersText() async throws {

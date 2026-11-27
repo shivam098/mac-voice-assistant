@@ -52,6 +52,40 @@ final class HistoryTests: XCTestCase {
         XCTAssertFalse(TestFiles.exists(path))
     }
 
+    /// Keep history off in settings.json at launch deletes History, as turning it off on the page does.
+    func testKeepHistoryOffAtLaunchDeletesHistory() {
+        let folder = TempFolder()
+        defer { folder.remove() }
+        let path = folder.file("history.txt")
+        let store = HistoryStore(path: path, keeps: true)
+        store.add("Kept", app: "Notes")
+        XCTAssertTrue(store.flush(timeout: 5))
+        XCTAssertTrue(TestFiles.exists(path))
+
+        let off = HistoryStore(path: path, keeps: false)
+        XCTAssertTrue(off.flush(timeout: 5))
+        XCTAssertFalse(TestFiles.exists(path))
+        XCTAssertEqual(off.entries(), [])
+    }
+
+    /// Which browser windows History leaves out (ThumbFree's `PrivateWindows`): private ones, and any that can't be
+    /// told apart from one. Never an app that isn't a browser.
+    func testPrivateAndUnknowableBrowserWindowsAreLeftOut() {
+        Browsers.readRegistered { [] }
+        func reason(_ bundle: String, _ title: String?) -> PrivateWindows.Reason? {
+            PrivateWindows.reason(bundleIdentifier: bundle, title: title)
+        }
+
+        XCTAssertNil(reason("com.google.Chrome", "Inbox - Gmail - Google Chrome"))
+        XCTAssertEqual(reason("com.google.Chrome", "New Tab - Google Chrome (Incognito)"), .privateWindow)
+        XCTAssertEqual(reason("com.google.Chrome", ""), .noTitle)
+        XCTAssertEqual(reason("com.brave.Browser", "Search - Brave (Private)"), .privateWindow)
+        XCTAssertEqual(reason("org.torproject.torbrowser", "Tor Browser"), .alwaysPrivate)
+        XCTAssertEqual(reason("com.apple.Safari", "Apple"), .cantTell)
+        XCTAssertEqual(reason("com.microsoft.edgemac", "New tab - Microsoft Edge"), .cantTell)
+        XCTAssertNil(reason("com.apple.TextEdit", ""))
+    }
+
     /// The page: search, click to copy, delete, and Keep history off, which deletes History and keeps none after.
     @MainActor
     func testThePageSearchesCopiesDeletesAndKeepOffDeletesHistory() {

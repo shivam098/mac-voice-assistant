@@ -417,6 +417,10 @@ public struct HostParts: @unchecked Sendable {
     /// Seconds on a clock that doesn't jump, for the level meter and timings.
     public var clock: @Sendable () -> TimeInterval
 
+    /// The bundle identifier of a process ("com.google.Chrome"), which tells History a browser; nil when it can't be
+    /// read.
+    public var bundleIdentifier: @Sendable (_ processId: Int) -> String?
+
     public init(
         desktop: JarvisDesktop,
         discoverApps: (@Sendable () -> [AppEntry])? = nil,
@@ -426,7 +430,8 @@ public struct HostParts: @unchecked Sendable {
         brain: AssistantBrain? = nil,
         makeSounds: @escaping (_ enabled: Bool) -> CuePlayer = { SoundFeedback(enabled: $0) },
         copyText: @escaping @Sendable (String) -> Void = HostParts.copyToPasteboard,
-        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        bundleIdentifier: @escaping @Sendable (_ processId: Int) -> String? = HostParts.bundleIdentifier
     ) {
         self.desktop = desktop
         self.discoverApps = discoverApps
@@ -437,6 +442,12 @@ public struct HostParts: @unchecked Sendable {
         self.makeSounds = makeSounds
         self.copyText = copyText
         self.clock = clock
+        self.bundleIdentifier = bundleIdentifier
+    }
+
+    /// A running app's bundle identifier, from macOS.
+    public static let bundleIdentifier: @Sendable (Int) -> String? = { processId in
+        pid_t(exactly: processId).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
     }
 
     /// The general pasteboard, as Windows' `Clipboard.SetText`. Main thread.

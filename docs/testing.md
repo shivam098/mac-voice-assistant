@@ -197,6 +197,8 @@ down.
   isn't kept, nor anything in a password box.
 - [ ] **History › Keep history off.** History empties and the next dictation isn't kept; switched on again, the
   dictations after it are. Clear history… asks first, then empties it.
+- [ ] **Dictate into a Chrome Incognito window, then into Safari.** Both are typed, and neither is in History; one into
+  a normal Chrome window is.
 
 ThumbFree for Mac's checklist
 ([thumbfree-mac docs/mac-testing.md](https://github.com/shivam098/thumbfree-mac/blob/main/docs/mac-testing.md)) tests
