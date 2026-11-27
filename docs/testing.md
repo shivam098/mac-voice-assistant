@@ -216,6 +216,19 @@ settings.json and restart.
 - [ ] **With Right Option as the key** (step 7 above): tap, speak, tap works the same, and Option+letter (é) doesn't
   start dictation.
 - [ ] **Dictate for a minute or two.** It's all typed.
+- [ ] **Type as I speak, in TextEdit: "Hello there." (pause) "How are you doing today?" (pause) "See you soon."**
+  "Hello there." appears after the second pause, while you're still speaking; the bubble shows the words not typed
+  yet; the rest is typed when you tap Fn again. The log says `dictation typed as it's spoken`. How soon after each
+  pause did the words appear?
+- [ ] **Press Esc after a phrase has been typed.** The bubble says "Dictation cancelled. The words already typed
+  stay.", and nothing more is typed.
+- [ ] **Start a dictation in TextEdit, click into Notes after a phrase is typed, and keep speaking.** Nothing more is
+  typed anywhere; at the end Voice Assistant says typing stopped, and menu › Copy the untyped text has the rest.
+- [ ] **Typed at the end, as before:** the list above (laid out whole); "Add renew passport to my to-do list" (on the
+  idea board, nothing typed); a dictation in VS Code; "make this shorter" with text selected (rewritten). With
+  Settings › Type as I speak off, every dictation is typed at the end.
+- [ ] **Settings › English dictation model › Live, Save and restart.** It downloads Kroko (79 MB) or uses ThumbFree's
+  copy; the log says `dictation typed as it's spoken, streaming`, and words come as you say them.
 - [ ] **English dictation's model.** After the first run's "English dictation now uses Parakeet 110M.",
   `ls ~/Library/Application\ Support/VoiceAssistant/models` also lists `parakeet-tdt-110m`, and each dictation's line
   in the log ends `model=en-parakeet-110m`. Dictate the email and the list above, and a name from Words I use often.

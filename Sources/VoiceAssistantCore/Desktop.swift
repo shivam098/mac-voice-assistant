@@ -194,6 +194,13 @@ public protocol JarvisDesktop: AnyObject {
     /// a password box, or when it can't be read. Default: nil.
     func selectedText() -> String?
 
+    /// The focused element, to tell later whether it still has the focus (`isStillFocused`): live typing types into
+    /// one box only. Nil when it can't be read. Default: nil, and then only the window is compared.
+    func focusedBox() -> AnyObject?
+
+    /// Whether `box` (from `focusedBox`) has the focus now; nil when that can't be told in time. Default: nil.
+    func isStillFocused(_ box: AnyObject) -> Bool?
+
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.
     func pressKeysRepeated(_ chord: String, _ count: Int) throws
 
@@ -282,6 +289,10 @@ extension JarvisDesktop {
     public func dictationTarget() -> DictationTarget? { nil }
 
     public func selectedText() -> String? { nil }
+
+    public func focusedBox() -> AnyObject? { nil }
+
+    public func isStillFocused(_ box: AnyObject) -> Bool? { nil }
 
     public func pressKeysRepeated(_ chord: String, _ count: Int) throws {
         for _ in 0..<max(0, count) {

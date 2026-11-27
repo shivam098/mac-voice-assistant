@@ -186,6 +186,15 @@ public enum BoardGrammar {
 
     private static let wordEnd = DotNetRegex.wordEnd
 
+    /// Dictation that starts the way a request to the board does ("add …", "put this on …", "jot …", after "please",
+    /// "okay" and the like), so only its end tells whether it names a list (`parse` with `explicitOnly`): live typing
+    /// types none of it while it's spoken.
+    public static func mayFileDictation(_ spokenStart: String) -> Bool {
+        mayFile.isMatch(DotNet.replace(DotNet.trim(spokenStart), "\u{2019}", with: "'"))
+    }
+
+    private static let mayFile = DotNetRegex(lead + #"(?:add|put|save|write|note|jot)"# + wordEnd, ignoreCase: true)
+
     private static let list: String =
         #"(?<list>idea\s+board|ideas?(?:\s+list)?|board|brain\s?storm(?:ing)?(?:\s+(?:list|board|ideas))?"#
         + #"|to[\s\-]?do(?:\s+list)?|to[\s\-]?dos|todos?|task\s+list|tasks|reminders?(?:\s+list)?|notes?)"#

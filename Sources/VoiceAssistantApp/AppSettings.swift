@@ -9,8 +9,8 @@ import VoiceAssistantCore
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
 /// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
-/// `guideDone` and `englishDictationModel`, which Windows ignores. Settings only Windows uses (`microphoneDevice`) are
-/// kept, so the file stays the same.
+/// `guideDone`, `englishDictationModel` and `liveTyping`, which Windows ignores. Settings only Windows uses
+/// (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -178,6 +178,10 @@ public struct AppSettings: Equatable, Sendable {
     /// in the background (Whisper small.en meanwhile), or Whisper small.en itself, as voice commands always are. Mac
     /// only: Windows ignores it.
     public var englishDictationModel = EnglishDictationModel.standard
+
+    /// Type as I speak: each finished phrase of a dictation is typed at a pause while you go on speaking (ThumbFree's
+    /// live typing, `LiveTyping`), rather than all of it at the end. Mac only: Windows ignores it.
+    public var liveTyping = true
 
     public init() {}
 
@@ -479,6 +483,7 @@ extension AppSettings {
         flag("keepHistory", \.keepHistory),
         flag("guideDone", \.guideDone),
         englishDictationModelField,
+        flag("liveTyping", \.liveTyping),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.

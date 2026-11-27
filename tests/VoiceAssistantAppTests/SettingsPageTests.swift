@@ -24,8 +24,8 @@ final class SettingsPageTests: XCTestCase {
             model.fields.map(\.id),
             [
                 "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
-                "englishDictationModel", "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation",
-                "smartFormatting",
+                "englishDictationModel", "maxDictationSeconds", "liveTyping", "livePreview", "removeFillerWords",
+                "spokenPunctuation", "smartFormatting",
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
                 "dictationLanguageHotkey", "brainEnabled", "brainKeepLoadedMinutes",
@@ -35,13 +35,16 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(field("pushToTalk").text, "True")
         XCTAssertEqual(field("dictationKey").input, .choice(["Fn (🌐)", "Right Option"]))
         XCTAssertEqual(field("dictationKey").text, "Right Option")
-        XCTAssertEqual(field("englishDictationModel").input, .choice(["Standard", "Accurate", "Whisper small.en"]))
+        XCTAssertEqual(
+            field("englishDictationModel").input, .choice(["Standard", "Accurate", "Live", "Whisper small.en"]))
         XCTAssertEqual(field("englishDictationModel").text, "Standard")
         XCTAssertEqual(
             field("englishDictationModel").hint,
-            "Standard is NVIDIA Parakeet 110M (a 136 MB download); Accurate is Parakeet 0.6B (661 MB; slower, and needs "
-                + "6 GB+ of memory); Whisper small.en is what voice commands use. A model downloads once, in the "
-                + "background, and dictation uses Whisper small.en until it's ready.")
+            "Standard is NVIDIA Parakeet 110M (a 136 MB download); Accurate is Parakeet 0.6B (661 MB; slower, and "
+                + "needs 6 GB+ of memory); Live is Kroko (79 MB), which hears words as you say them; Whisper small.en "
+                + "is what voice commands use. A model downloads once, in the background, and dictation uses Whisper "
+                + "small.en until it's ready.")
+        XCTAssertEqual(field("liveTyping").text, "True")
         XCTAssertEqual(field("insertMethod").text, "Type", "chosen case aside, as Windows' combo box")
         XCTAssertEqual(field("awakeSeconds").text, "45")
         XCTAssertEqual(field("hotkey").text, "Ctrl+Shift+Space", "as settings.json writes it")
@@ -64,7 +67,7 @@ final class SettingsPageTests: XCTestCase {
     }
 
     @MainActor
-    func testTheEnglishDictationModelSavesItsNameAndOffersLiveOnlyWhenTheFileChoseIt() {
+    func testTheEnglishDictationModelSavesItsName() {
         let rig = PageRig()
         defer { rig.folder.remove() }
         let model = rig.settings()
@@ -75,9 +78,7 @@ final class SettingsPageTests: XCTestCase {
 
         var live = AppSettings()
         live.englishDictationModel = .live
-        let chosen = rig.settings(live).fields.first { $0.id == "englishDictationModel" }
-        XCTAssertEqual(chosen?.input, .choice(["Standard", "Accurate", "Live", "Whisper small.en"]))
-        XCTAssertEqual(chosen?.text, "Live")
+        XCTAssertEqual(rig.settings(live).fields.first { $0.id == "englishDictationModel" }?.text, "Live")
     }
 
     @MainActor

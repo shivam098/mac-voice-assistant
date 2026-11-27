@@ -46,6 +46,12 @@ public final class AssistantHost: @unchecked Sendable {
     static let maxQueuedUtterances = 6
     static let sampleRate = Decoding.sampleRate
     static let previewInterval: UInt64 = 600_000_000
+
+    /// A pause this long ends a phrase of a dictation typed as it's spoken, as in ThumbFree.
+    static let phrasePauseMs = 700
+
+    /// How often a streaming session (Live) gets the audio recorded since the last time.
+    static let streamInterval: UInt64 = 200_000_000
     static let levelInterval: TimeInterval = 0.05
 
     // Standby hears everything near the microphone (meetings, videos, people talking). The wake-word check transcribes
@@ -201,6 +207,16 @@ public final class AssistantHost: @unchecked Sendable {
     // The queue's own (only queue items use them).
     var captureStartedMicrophone = false
     var captureModel: SpeechModel?
+
+    /// The dictation being typed as it's spoken ("Type as I speak"), while it records.
+    var liveDictation: LiveDictation?
+
+    /// The streaming model's session hearing it (Live), while it records.
+    var liveSession: SpeechSession?
+
+    /// What the live preview has kept of the recording typed as it's spoken: its finished phrases, and how much of
+    /// the audio they cover.
+    let livePhrases = Locked<(phrases: [String], samples: Int)>(([], 0))
 
     /// - Parameters:
     ///   - board: The idea board voice commands add to; nil turns them off.

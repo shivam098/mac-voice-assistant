@@ -81,10 +81,23 @@ This page records the Mac decisions made since, the shape of the code, and the o
 ## Speech
 
 - **Dictation** uses ThumbFree's models and engines. English is heard with the model `englishDictationModel` names:
-  Standard, Parakeet 110M (the default); Accurate, Parakeet 0.6B; Live, Kroko (typed when you finish, until live
-  typing); or Whisper, the commands' small.en. ThumbFree's models download once, in the background, into their own
-  folders (or are used from ThumbFree's), and dictation uses small.en until they're ready. Their pieces are up to 30 s,
-  as in ThumbFree; Whisper's are 14 s. Hindi + English uses its own Whisper models.
+  Standard, Parakeet 110M (the default); Accurate, Parakeet 0.6B; Live, Kroko, which streams; or Whisper, the
+  commands' small.en. ThumbFree's models download once, in the background, into their own folders (or are used from
+  ThumbFree's), and dictation uses small.en until they're ready. Their pieces are up to 30 s, as in ThumbFree;
+  Whisper's are 14 s. Hindi + English uses its own Whisper models.
+- **Type as I speak** (`liveTyping`, on by default) is ThumbFree's live typing, its `LiveTyping` rules unchanged:
+  - A pause of 0.7 s ends a phrase, which is heard once more by the model that types (Kroko's session finishes its
+    own phrases), and a phrase is typed once the next one has finished too, so "…actually 4 pm" and "scratch that"
+    still change it. Nothing typed is ever taken back; lists and emails are typed whole at the end. The bubble shows
+    the words not typed yet.
+  - The text goes only into the box the dictation started in (same window, same focused element). If the focus
+    moves, or typing fails, nothing more is typed and the rest is kept for "Copy the untyped text". Esc and pausing
+    stop it; what's typed stays.
+  - It's typed at the end, as before, when text is selected (it may be a rewrite instruction), when it starts the way
+    a request to the idea board does (add, put, save, write, note or jot), in code editors and terminals (code
+    casing runs across phrases), when the box can't be read, in the guide's practice boxes, and with the accurate
+    Hindi + English model (its preview runs on the fast one). A dictation with nothing typed while it was spoken ends
+    exactly as before, from the whole recording.
 - **"Hey Jarvis" and commands** start on whisper.cpp with the same `small.en` model and Silero filter as Windows, so the
   command measurements in
   [BENCHMARKS.md](https://github.com/shivam098/windows-voice-assistant/blob/main/docs/BENCHMARKS.md) carry over.

@@ -91,8 +91,28 @@ extension AssistantHost {
 
         // The last dictation's box is likely where this one goes: a word fixed there by hand is noticed now.
         checkCorrection()
-        if settings.livePreview, let previewModel {
-            previewTask.value = Task.detached { [self] in await runPreview(previewModel) }
+
+        // Typed as it's spoken, by the model that types it: not by the accurate Hindi + English model, whose preview
+        // runs on the fast one, nor into the guide's practice boxes.
+        liveDictation = nil
+        liveSession = nil
+        livePhrases.value = ([], 0)
+        if settings.liveTyping && capturePractice.value == nil, let model = captureModel,
+           model !== accurateModel.value {
+            liveDictation = try? controller.startLiveDictation()
+        }
+
+        if liveDictation != nil, let model = captureModel {
+            if let streaming = model as? StreamingSpeechModel, let session = try? streaming.startSession() {
+                Log.info("dictation typed as it's spoken, streaming")
+                liveSession = session
+                previewTask.value = Task.detached { [self] in await runStreaming(session) }
+            } else {
+                Log.info("dictation typed as it's spoken")
+                previewTask.value = Task.detached { [self] in await runPreview(model, live: true) }
+            }
+        } else if settings.livePreview, let previewModel {
+            previewTask.value = Task.detached { [self] in await runPreview(previewModel, live: false) }
         }
     }
 
@@ -106,7 +126,14 @@ extension AssistantHost {
         }
 
         capturing.value = false
-        defer { capturePractice.value = nil }
+        let live = liveDictation
+        liveDictation = nil
+        let session = liveSession
+        liveSession = nil
+        defer {
+            capturePractice.value = nil
+            session?.close()
+        }
 
         // "Transcribing…" straight away: stopping the live preview may wait for a pass that is still running.
         postActivity(cancel ? nil : DictationLabels.transcribing)
@@ -135,11 +162,102 @@ extension AssistantHost {
 
         sounds.play(cancel ? .standby : .stopTyping)
         if cancel {
-            report(.info, "Dictation cancelled.")
+            let typedSome = live.map { controller.cancelLiveDictation($0) } ?? false
+            report(.info, typedSome ? "Dictation cancelled. The words already typed stay." : "Dictation cancelled.")
             return
         }
 
         guard let model = captureModel ?? englishModel.value, audio.count >= Self.sampleRate / 4 else { return }
+        if let live, live.typedAny {
+            try await finishLive(live, audio, model, session)
+            return
+        }
+
+        // Nothing was typed while it was spoken: the whole recording is heard again, as for any dictation.
+        guard let pieces = try await transcribePieces(audio, model) else {
+            report(.info, "I didn't hear any speech.")
+            return
+        }
+
+        let text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
+        if let box = capturePractice.value {
+            try practiceDictation(text, box)
+            return
+        }
+
+        if try await rewroteDictation(text) {
+            return
+        }
+
+        try insertDictation(text)
+        correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+    }
+
+    /// The end of a dictation typed as it's spoken: the audio after the phrases already kept is heard (a streaming
+    /// session hears the rest and its last words), and the rest typed (`InteractionController.finishLiveDictation`).
+    private func finishLive(
+        _ live: LiveDictation, _ audio: [Float], _ model: SpeechModel, _ session: SpeechSession?
+    ) async throws {
+        let kept = livePhrases.value
+        var phrases: [String]
+        if let session {
+            try await feed(session, Array(audio[min(session.acceptedSamples, audio.count)...]))
+            phrases = try await Blocking.run(cancellable: false) { session.finish() }
+                .map { TranscriptText.clean($0) }.filter { !$0.isEmpty }
+
+            // A phrase cut at a pause may end in a comma, or nothing: the end of a dictation ends a sentence.
+            if let last = phrases.last {
+                phrases[phrases.count - 1] = LiveText.endSentence(last)
+            }
+        } else {
+            let tail = Array(audio[min(kept.samples, audio.count)...])
+            phrases = try await kept.phrases + (transcribePieces(tail, model) ?? []).filter { !$0.isEmpty }
+        }
+
+        _ = try controller.finishLiveDictation(live, phrases: phrases)
+        Log.info("dictation typed as spoken: phrases=\(phrases.count) kept-before-end=\(kept.phrases.count)")
+        correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+    }
+
+    /// Gives a streaming session `audio`, 100 ms at a time.
+    private func feed(_ session: SpeechSession, _ audio: [Float]) async throws {
+        guard !audio.isEmpty else { return }
+        let step = Self.sampleRate / 10
+        try await Blocking.run(cancellable: false) {
+            for start in stride(from: 0, to: audio.count, by: step) {
+                session.accept(Array(audio[start..<min(audio.count, start + step)]))
+            }
+        }
+    }
+
+    /// Gives the streaming session (Live) the audio recorded since the last time, every 0.2 s, and hands what it has
+    /// heard to the queue to be typed (`typeLive`).
+    private func runStreaming(_ session: SpeechSession) async {
+        do {
+            while true {
+                try await Task.sleep(nanoseconds: Self.streamInterval)
+                let from = session.acceptedSamples
+                let fresh = captured.update { audio in Array(audio[min(from, audio.count)...]) }
+                try await feed(session, fresh)
+                let phrases = session.finished.map { TranscriptText.clean($0) }.filter { !$0.isEmpty }
+                let partial = TranscriptText.clean(session.partial)
+                livePhrases.value = (phrases, session.acceptedSamples)
+                if !Task.isCancelled {
+                    enqueue { [self] in try typeLive(phrases, partial) }
+                }
+            }
+        } catch is CancellationError {
+        } catch {
+            Log.warn("streaming stopped: \(Log.kind(of: error))")
+        }
+    }
+
+    /// The speech in `audio`, cut into pieces `model` can take and each transcribed and cleaned; nil when there's no
+    /// speech in it.
+    private func transcribePieces(_ audio: [Float], _ model: SpeechModel) async throws -> [String]? {
+        if audio.isEmpty {
+            return nil
+        }
 
         // Whisper hears 14 s at a time; English dictation's own model as much as its spec allows (Parakeet 30 s), as
         // ThumbFree does: longer pieces keep its punctuation's context.
@@ -155,8 +273,7 @@ extension AssistantHost {
         }
 
         if chunks.isEmpty {
-            report(.info, "I didn't hear any speech.")
-            return
+            return nil
         }
 
         var pieces: [String] = []
@@ -175,18 +292,7 @@ extension AssistantHost {
             pieces.append(TranscriptText.clean(result.text))
         }
 
-        let text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
-        if let box = capturePractice.value {
-            try practiceDictation(text, box)
-            return
-        }
-
-        if try await rewroteDictation(text) {
-            return
-        }
-
-        try insertDictation(text)
-        correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+        return pieces
     }
 
     /// What the dictation key does with its text (the self-test's `ptt:` too): rewrites the selected text when the
@@ -331,8 +437,26 @@ extension AssistantHost {
 
     // MARK: The live preview
 
-    /// Transcribes the recording so far every 0.6 s and shows it as it grows (C#'s `RunPreviewAsync`).
-    private func runPreview(_ model: SpeechModel) async {
+    /// Types what's final of the dictation being spoken and shows the rest (on the queue). The next update brings the
+    /// same phrases again if the controller was busy.
+    private func typeLive(_ phrases: [String], _ partial: String) throws {
+        guard let live = liveDictation, capturing.value else { return }
+        let pending: String
+        do {
+            pending = try controller.updateLiveDictation(live, phrases: phrases, partial: partial)
+        } catch is ControllerBusy {
+            return
+        }
+
+        if settings.livePreview {
+            raise(dictationPreview, DotNet.replace(DotNet.replace(pending, "\r", ""), "\n", " ↵ "))
+        }
+    }
+
+    /// Transcribes the recording so far every 0.6 s and shows it as it grows (C#'s `RunPreviewAsync`). With `live`
+    /// (typed as it's spoken), each pause also ends a phrase, which is kept and handed to the queue to be typed
+    /// (`typeLive`).
+    private func runPreview(_ model: SpeechModel, live: Bool) async {
         let rate = Self.sampleRate
         var detect: (([Float]) throws -> [SpeechRegion])?
         if let detector = detector.value {
@@ -347,7 +471,8 @@ extension AssistantHost {
                 return audio.count < rate * 5 / 2 && Self.isHallucination(text) ? "" : text
             },
             detect: detect,
-            sampleRate: rate)
+            sampleRate: rate,
+            phrasePauseMs: live ? Self.phrasePauseMs : nil)
         var seen = 0
         var updates = 0
         var busy: TimeInterval = 0
@@ -367,6 +492,16 @@ extension AssistantHost {
                 let text = try await preview.update(pending)
                 busy += parts.clock() - started
                 updates += 1
+                if live {
+                    let phrases = preview.phrases
+                    let partial = preview.tentative
+                    livePhrases.value = (phrases, preview.committedSamples)
+                    if !Task.isCancelled {
+                        enqueue { [self] in try typeLive(phrases, partial) }
+                    }
+
+                    continue
+                }
                 let formatted = text.isEmpty
                     ? "" : DotNet.replace(DotNet.replace(formatter.format(text), "\r", ""), "\n", " ↵ ")
                 if !Task.isCancelled && formatted != shown {

@@ -704,6 +704,119 @@ final class AssistantHostTests: XCTestCase {
         await damaged.close()
     }
 
+    /// Three phrases, told apart by how loud they are, with pauses after the first two.
+    private static let threePhrases: [(level: Float, text: String)] = [
+        (0.2, "Hello there."), (0.4, "How are you doing today?"), (0.6, "See you soon."),
+    ]
+
+    private static func spoken(_ phrases: [(level: Float, text: String)]) -> [Float] {
+        phrases.enumerated().flatMap { i, phrase in
+            TestAudio.tone(1, level: phrase.level) + (i < phrases.count - 1 ? TestAudio.silence(1) : [])
+        }
+    }
+
+    private func liveRig() async -> HostRig {
+        var settings = HostRig.settings()
+        settings.liveTyping = true
+        let rig = HostRig(settings: settings)
+        rig.desktop.box = DictationTarget(multiLine: true, textBefore: "")
+        rig.speech.english.phrases = Self.threePhrases
+        rig.speech.detector.bySound = true
+        _ = await rig.startListening()
+        return rig
+    }
+
+    func testADictationIsTypedAsItsSpokenAndTheRestWhenItEnds() async throws {
+        let rig = await liveRig()
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(Self.spoken(Self.threePhrases))
+
+        // The first phrase once the second has finished too; the pill shows the rest.
+        let first = await eventually { rig.desktop.typed == ["Hello there."] }
+        XCTAssertTrue(first)
+        let shown = await eventually { rig.log.previews.contains("How are you doing today? See you soon.") }
+        XCTAssertTrue(shown)
+
+        rig.host.endDictationCapture(cancel: false)
+        let all = await eventually { rig.desktop.typed.count == 2 }
+        try await rig.settle()
+        XCTAssertTrue(all)
+        XCTAssertEqual(rig.desktop.typed, ["Hello there.", " How are you doing today? See you soon."])
+        XCTAssertTrue(rig.log.messages.contains("Typed."))
+        await rig.close()
+    }
+
+    func testEscStopsADictationTypedAsItsSpokenAndWhatsTypedStays() async throws {
+        let rig = await liveRig()
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(Self.spoken(Self.threePhrases))
+        let first = await eventually { rig.desktop.typed == ["Hello there."] }
+        XCTAssertTrue(first)
+
+        rig.host.endDictationCapture(cancel: true)
+        let said = await eventually {
+            rig.log.messages.contains("Dictation cancelled. The words already typed stay.")
+        }
+        try await rig.settle()
+        XCTAssertTrue(said)
+        XCTAssertEqual(rig.desktop.typed, ["Hello there."])
+        await rig.close()
+    }
+
+    /// Live (Kroko) hears the words as they're said: its session's finished phrases are typed, and its end flushes
+    /// the last words; the recording isn't heard again.
+    func testLiveTypesWhatItsSessionHearsAsItsSaid() async throws {
+        var settings = HostRig.settings()
+        settings.liveTyping = true
+        settings.englishDictationModel = .live
+        let rig = HostRig(settings: settings, present: [FakeModels.small, FakeModels.vad, "en-kroko-live"])
+        rig.desktop.box = DictationTarget(multiLine: true, textBefore: "")
+        rig.speech.live.phrases = Self.threePhrases
+        _ = await rig.startListening()
+        let loaded = await eventually { rig.host.dictationModel.value != nil }
+        XCTAssertTrue(loaded)
+
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(Self.spoken(Self.threePhrases))
+        let first = await eventually { rig.desktop.typed == ["Hello there."] }
+        XCTAssertTrue(first)
+
+        rig.host.endDictationCapture(cancel: false)
+        let all = await eventually { rig.desktop.typed.count == 2 }
+        try await rig.settle()
+        XCTAssertTrue(all)
+        XCTAssertEqual(rig.desktop.typed, ["Hello there.", " How are you doing today? See you soon."])
+        let session = try XCTUnwrap(rig.speech.live.sessions.first)
+        XCTAssertEqual(session.finishCalls, 1)
+        XCTAssertTrue(session.closed)
+        XCTAssertEqual(rig.speech.live.transcriptions, 0)
+        await rig.close()
+    }
+
+    func testTheGuidesPracticeBoxesArentTypedIntoAsTheyreSpoken() async throws {
+        let rig = await liveRig()
+        let box = PracticeRecorder(DictationTarget(multiLine: true, textBefore: ""))
+        rig.host.practice.setActive(box)
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(Self.spoken(Self.threePhrases))
+
+        // Shown as it's said, all of it: nothing was typed.
+        let shown = await eventually { rig.log.previews.contains { $0?.contains("See you soon") == true } }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(rig.desktop.typed, [])
+
+        rig.host.endDictationCapture(cancel: false)
+        let practised = await eventually { !box.inserted.value.isEmpty }
+        XCTAssertTrue(practised)
+        XCTAssertEqual(box.inserted.value, ["Hello there. How are you doing today? See you soon."])
+        XCTAssertEqual(rig.desktop.typed, [])
+        await rig.close()
+    }
+
     func testTextThatCouldntBeTypedIsCopiedOnRequest() async throws {
         let rig = HostRig()
         _ = await rig.startListening()

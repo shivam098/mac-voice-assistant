@@ -56,6 +56,27 @@ extension MacDesktop {
         }
     }
 
+    /// The focused element, 1 s at most, so live typing can tell whether it still has the focus.
+    public func focusedBox() -> AnyObject? {
+        switch Background.wait(1, { [self] in FocusedElement(focus()) }) {
+        case .finished(let found): return found.element
+        case .timedOut: return nil
+        }
+    }
+
+    /// Whether `box` has the focus now (the same element, CFEqual), half a second at most: nil when that can't be told
+    /// in time, false when nothing has the focus.
+    public func isStillFocused(_ box: AnyObject) -> Bool? {
+        let start = FocusedElement(box)
+        switch Background.wait(0.5, { [self] in
+            guard let now = focus(), let then = start.element else { return false }
+            return ax.isSame(now, as: then)
+        }) {
+        case .finished(let same): return same
+        case .timedOut: return nil
+        }
+    }
+
     /// The text selected in the focused box (kAXSelectedTextAttribute, else its selected range of the value), 1.5 s at
     /// most; nil when nothing is selected, and never from a password box.
     public func selectedText() -> String? {
@@ -575,5 +596,14 @@ enum TextUnits {
         return (0...(whole.count - wanted.count)).contains { start in
             whole[start..<(start + wanted.count)].elementsEqual(wanted)
         }
+    }
+}
+
+/// An Accessibility element carried to and from `Background`'s thread. AXUIElement is thread-safe; Swift can't tell.
+private struct FocusedElement: @unchecked Sendable {
+    let element: AnyObject?
+
+    init(_ element: AnyObject?) {
+        self.element = element
     }
 }

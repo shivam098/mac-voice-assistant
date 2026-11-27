@@ -294,22 +294,20 @@ public final class SettingsModel: ObservableObject {
     /// Under the English dictation model: what each choice is.
     nonisolated static let englishDictationHint =
         "Standard is NVIDIA Parakeet 110M (a \(EnglishDictationModel.standard.downloadSize) download); Accurate is "
-        + "Parakeet 0.6B (\(EnglishDictationModel.accurate.downloadSize); slower, and needs 6 GB+ of memory); Whisper "
-        + "small.en is what voice commands use. A model downloads once, in the background, and dictation uses Whisper "
-        + "small.en until it's ready."
+        + "Parakeet 0.6B (\(EnglishDictationModel.accurate.downloadSize); slower, and needs 6 GB+ of memory); Live is "
+        + "Kroko (\(EnglishDictationModel.live.downloadSize)), which hears words as you say them; Whisper small.en is "
+        + "what voice commands use. A model downloads once, in the background, and dictation uses Whisper small.en "
+        + "until it's ready."
 
     /// What the English dictation model's menu shows for `model`.
     nonisolated static func englishDictationChoice(_ model: EnglishDictationModel) -> String {
         model == .whisper ? "Whisper small.en" : model.settingsName
     }
 
-    /// The English dictation models offered. Live (Kroko) only when settings.json already has it: it isn't offered
-    /// until it types as you speak.
-    nonisolated static func englishDictationChoices(_ settings: AppSettings) -> [String] {
-        let offered: [EnglishDictationModel] = settings.englishDictationModel == .live
-            ? [.standard, .accurate, .live, .whisper] : [.standard, .accurate, .whisper]
-        return offered.map(englishDictationChoice)
-    }
+    /// The English dictation models offered, in the menu's order.
+    nonisolated static let englishDictationChoices = [
+        EnglishDictationModel.standard, .accurate, .live, .whisper,
+    ].map(englishDictationChoice)
 
     /// Under the hotkeys: how settings.json writes the Mac's keys, and that Windows' three default chords, which a
     /// settings.json copied from Windows holds, mean the Mac's defaults (`AppSettings.macHotkey`), Alt or not.
@@ -345,7 +343,7 @@ public final class SettingsModel: ObservableObject {
         fields.append(
             Field(
                 "englishDictationModel", "English dictation model", hint: englishDictationHint,
-                .choice(englishDictationChoices(settings)),
+                .choice(englishDictationChoices),
                 text: englishDictationChoice(settings.englishDictationModel),
                 write: { (settings: inout AppSettings, text: String) in
                     if let model = EnglishDictationModel.allCases.first(where: { englishDictationChoice($0) == text }) {
@@ -358,6 +356,11 @@ public final class SettingsModel: ObservableObject {
                 \.maxDictationSeconds, 0...3600, settings,
                 hint: "If you forget to tap \(key) again, the recording is typed after this long so the microphone "
                     + "doesn't stay on (default 600 = 10 minutes)."))
+        fields.append(
+            check(
+                "liveTyping", "Type as I speak: each phrase is typed when I pause", \.liveTyping, settings,
+                hint: "Lists, emails, and dictations into code editors or over selected text are typed when you "
+                    + "finish. Esc stops the dictation; what's typed stays."))
         fields.append(check("livePreview", "Show my words in the status pill while I speak", \.livePreview, settings))
         fields.append(
             check(
@@ -430,10 +433,11 @@ public final class SettingsModel: ObservableObject {
     }
 
     private nonisolated static func check(
-        _ key: String, _ label: String, _ path: WritableKeyPath<AppSettings, Bool>, _ settings: AppSettings
+        _ key: String, _ label: String, _ path: WritableKeyPath<AppSettings, Bool>, _ settings: AppSettings,
+        hint: String? = nil
     ) -> Field {
         Field(
-            key, label, .check, text: settings[keyPath: path] ? "True" : "False",
+            key, label, hint: hint, .check, text: settings[keyPath: path] ? "True" : "False",
             write: { settings, text in settings[keyPath: path] = text == "True" })
     }
 
@@ -660,9 +664,10 @@ struct SettingsContent: View {
 
             section("Dictation") {
                 rows(
-                    "pushToTalk", "dictationKey", "englishDictationModel", "maxDictationSeconds", "livePreview",
-                    "removeFillerWords", "spokenPunctuation", "smartFormatting", "casualChatStyle", "insertMethod",
-                    "dictationEndSilenceMs", "profession", "dictationVocabulary", "replacements", "snippets")
+                    "pushToTalk", "dictationKey", "englishDictationModel", "maxDictationSeconds", "liveTyping",
+                    "livePreview", "removeFillerWords", "spokenPunctuation", "smartFormatting", "casualChatStyle",
+                    "insertMethod", "dictationEndSilenceMs", "profession", "dictationVocabulary", "replacements",
+                    "snippets")
             }
 
             section("Voice commands") {
@@ -741,10 +746,16 @@ struct SettingsFieldView: View {
     var body: some View {
         switch field.input {
         case .check:
-            Toggle(isOn: checked) {
-                Text(verbatim: field.label).font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(isOn: checked) {
+                    Text(verbatim: field.label).font(.system(size: 13))
+                }
+                .toggleStyle(.checkbox)
+                if let hint = field.hint {
+                    // Under the label, past the box.
+                    Theme.label(hint, size: 12, colour: Theme.muted).padding(.leading, 20)
+                }
             }
-            .toggleStyle(.checkbox)
         case .number:
             labelled(box(width: 100))
         case .text:

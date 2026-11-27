@@ -311,9 +311,6 @@ final class FocusTests: XCTestCase {
 
     // MARK: dictationTarget
 
-    /// The box as dictation's smart formatting reads it, by ThumbFreeMac's `FocusedField` rules: a text area takes
-    /// line breaks, a text field doesn't, other roles don't say; a search field, or a box whose label or identifier
-    /// says "search" (browsers' address bars), is a search box; with the text before the cursor.
     /// The text selected in the focused box, which a rewrite replaces: what the app says is selected, else the
     /// selected range of its text; none with nothing selected, and never from a password box.
     func testTheSelectedTextIsReadButNeverFromAPasswordBox() {
@@ -339,6 +336,26 @@ final class FocusTests: XCTestCase {
         XCTAssertNil(rig.desktop.selectedText())
     }
 
+    /// Live typing types into the box that had the focus when the dictation started: that same element, not another
+    /// box, and not nothing.
+    func testTheBoxADictationStartedInIsToldApartFromAnother() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        rig.front(focus: notes)
+        let box = rig.desktop.focusedBox()
+        XCTAssertTrue(box === notes)
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), true)
+
+        rig.front(focus: FakeElement.textField())
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), false)
+
+        rig.front()
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), false, "nothing has the focus")
+    }
+
+    /// The box as dictation's smart formatting reads it, by ThumbFreeMac's `FocusedField` rules: a text area takes
+    /// line breaks, a text field doesn't, other roles don't say; a search field, or a box whose label or identifier
+    /// says "search" (browsers' address bars), is a search box; with the text before the cursor.
     func testTheDictationTargetSaysWhatKindOfBoxHasTheFocus() {
         let rig = Rig()
         let notes = FakeElement.textArea()

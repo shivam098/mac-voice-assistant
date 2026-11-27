@@ -1544,7 +1544,7 @@ public final class InteractionController {
         return false
     }
 
-    private func keepUntyped(_ text: String) {
+    func keepUntyped(_ text: String) {
         untypedText = untypedText.map { $0.isEmpty ? text : $0 + " " + text } ?? text
     }
 

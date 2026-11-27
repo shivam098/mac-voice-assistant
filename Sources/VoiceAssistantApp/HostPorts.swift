@@ -173,6 +173,33 @@ public protocol SpeechModel: AnyObject, Sendable {
     func close()
 }
 
+/// A model that hears words as they're said (Kroko, English dictation's Live): a session for each dictation.
+public protocol StreamingSpeechModel: SpeechModel {
+    func startSession() throws -> SpeechSession
+}
+
+/// One dictation heard as it's spoken (ThumbFreeSpeech's `StreamingRecognizer.Session`). `accept` and `finish` are
+/// called one at a time; what it has heard can be read from any thread.
+public protocol SpeechSession: AnyObject, Sendable {
+    /// The phrases that ended at a pause, punctuated, in order.
+    var finished: [String] { get }
+
+    /// The words of the phrase still being said (no punctuation yet).
+    var partial: String { get }
+
+    /// How much audio it has been given.
+    var acceptedSamples: Int { get }
+
+    /// Adds 16 kHz audio (100 ms at a time).
+    func accept(_ chunk: [Float])
+
+    /// Flushes the last words and returns every phrase of the dictation.
+    func finish() -> [String]
+
+    /// Stops without flushing. Safe to call twice.
+    func close()
+}
+
 /// Silero's voice activity detection (windows-voice-assistant `SpeechDetector`): speech, as opposed to music and
 /// noise.
 public protocol SpeechDetecting: AnyObject, Sendable {
@@ -224,7 +251,7 @@ public final class WhisperSpeech: SpeechEngine, @unchecked Sendable {
         case .parakeet:
             return RecognizerModel(try ParakeetRecognizer.load(directory, threads: threads))
         case .streaming:
-            return RecognizerModel(try StreamingRecognizer.load(directory, threads: threads))
+            return StreamingModel(try StreamingRecognizer.load(directory, threads: threads))
         case .whisper:
             throw SpeechError.invalidData("Whisper models load with loadModel.")
         }
@@ -273,6 +300,54 @@ final class RecognizerModel: SpeechModel, @unchecked Sendable {
 
     func close() {
         recognizer.close()
+    }
+}
+
+/// ThumbFreeSpeech's streaming recognizer (Kroko): a whole recording at once, or a session that hears it as it's
+/// spoken.
+final class StreamingModel: StreamingSpeechModel, @unchecked Sendable {
+    private let recognizer: StreamingRecognizer
+
+    init(_ recognizer: StreamingRecognizer) {
+        self.recognizer = recognizer
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        let started = ProcessInfo.processInfo.systemUptime
+        let text = try recognizer.transcribe(samples, preview: false) ?? ""
+        return Transcription(text: text, elapsed: ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    func startSession() throws -> SpeechSession { Session(try recognizer.startSession()) }
+
+    func close() {
+        recognizer.close()
+    }
+
+    private final class Session: SpeechSession, @unchecked Sendable {
+        private let session: StreamingRecognizer.Session
+        private let accepted = Locked(0)
+
+        init(_ session: StreamingRecognizer.Session) {
+            self.session = session
+        }
+
+        var finished: [String] { session.finished }
+
+        var partial: String { session.partial }
+
+        var acceptedSamples: Int { accepted.value }
+
+        func accept(_ chunk: [Float]) {
+            _ = session.accept(chunk)
+            accepted.update { $0 += chunk.count }
+        }
+
+        func finish() -> [String] { session.finish() }
+
+        func close() {
+            session.close()
+        }
     }
 }
 

@@ -169,6 +169,7 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String] = []
     private var standing = ""
+    private var byLevel: [(level: Float, text: String)] = []
     private var heard: [Int] = []
     private var isClosed = false
 
@@ -187,6 +188,13 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
         set { lock.withLock { standing = newValue } }
     }
 
+    /// Phrases told apart by how loud they are (`TestAudio.tone(_:level:)`): what it hears is the text of each
+    /// stretch of sound in the audio, in order, whatever audio it's given and however often. Before `hears`.
+    var phrases: [(level: Float, text: String)] {
+        get { lock.withLock { byLevel } }
+        set { lock.withLock { byLevel = newValue } }
+    }
+
     /// The lengths of the audio it was given, silence aside.
     var calls: [Int] { lock.withLock { heard } }
 
@@ -197,6 +205,14 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
             // A warm-up's silence hears nothing and doesn't use up a reply.
             guard samples.contains(where: { $0 != 0 }) else { return Transcription(text: "", probability: 0) }
             heard.append(samples.count)
+            if !byLevel.isEmpty {
+                let texts = TestAudio.sounds(in: samples).compactMap { sound in
+                    byLevel.first { abs($0.level - sound.peak) < 0.02 }?.text
+                }
+
+                return Transcription(text: texts.joined(separator: " "), probability: 0.9, elapsed: 0.01)
+            }
+
             let text = replies.isEmpty ? standing : replies.removeFirst()
             return Transcription(text: text, probability: 0.9, elapsed: 0.01)
         }
@@ -207,10 +223,110 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
     }
 }
 
-/// Silero that finds speech in all of the audio, or in none of it.
+/// Kroko in memory, phrases told apart by how loud they are (`phrases`, as `FakeModel.phrases`). A session finishes
+/// each stretch of sound once 0.7 s of silence follows it; the one still going is the partial, unpunctuated; `finish`
+/// finishes it too.
+final class FakeStreamingModel: StreamingSpeechModel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var byLevel: [(level: Float, text: String)] = []
+    private var made: [FakeSession] = []
+    private var whole = 0
+
+    var phrases: [(level: Float, text: String)] {
+        get { lock.withLock { byLevel } }
+        set { lock.withLock { byLevel = newValue } }
+    }
+
+    /// The sessions it started, in order.
+    var sessions: [FakeSession] { lock.withLock { made } }
+
+    /// Recordings it heard whole, rather than as they were spoken (warm-ups aside).
+    var transcriptions: Int { lock.withLock { whole } }
+
+    func text(of peak: Float) -> String {
+        lock.withLock { byLevel.first { abs($0.level - peak) < 0.02 }?.text ?? "" }
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        guard samples.contains(where: { $0 != 0 }) else { return Transcription(text: "", probability: 0) }
+        lock.withLock { whole += 1 }
+        let text = TestAudio.sounds(in: samples).map { self.text(of: $0.peak) }.joined(separator: " ")
+        return Transcription(text: text, probability: 0.9, elapsed: 0.01)
+    }
+
+    func startSession() throws -> SpeechSession {
+        let session = FakeSession(self)
+        lock.withLock { made.append(session) }
+        return session
+    }
+
+    func close() {}
+}
+
+final class FakeSession: SpeechSession, @unchecked Sendable {
+    private let model: FakeStreamingModel
+    private let lock = NSLock()
+    private var audio: [Float] = []
+    private var finishes = 0
+    private var isClosed = false
+
+    init(_ model: FakeStreamingModel) {
+        self.model = model
+    }
+
+    var finished: [String] { heard(atEnd: false).finished }
+
+    var partial: String { heard(atEnd: false).partial }
+
+    var acceptedSamples: Int { lock.withLock { audio.count } }
+
+    var finishCalls: Int { lock.withLock { finishes } }
+
+    var closed: Bool { lock.withLock { isClosed } }
+
+    func accept(_ chunk: [Float]) {
+        lock.withLock { audio += chunk }
+    }
+
+    func finish() -> [String] {
+        lock.withLock { finishes += 1 }
+        return heard(atEnd: true).finished
+    }
+
+    func close() {
+        lock.withLock { isClosed = true }
+    }
+
+    private func heard(atEnd: Bool) -> (finished: [String], partial: String) {
+        let audio = lock.withLock { self.audio }
+        let sounds = TestAudio.sounds(in: audio)
+        var finished: [String] = []
+        var partial = ""
+        for (i, sound) in sounds.enumerated() {
+            let next = i + 1 < sounds.count ? sounds[i + 1].start : audio.count
+            let text = model.text(of: sound.peak)
+            if atEnd || next - sound.end >= 11_200 {
+                finished.append(text)
+            } else {
+                partial = text.trimmingCharacters(in: CharacterSet(charactersIn: ".?!")).lowercased()
+            }
+        }
+
+        return (finished, partial)
+    }
+}
+
+/// Silero that finds speech in all of the audio, or in none of it, or (`bySound`) where there's sound.
 final class FakeDetector: SpeechDetecting, @unchecked Sendable {
     private let lock = NSLock()
     private var finds = true
+    private var sounds = false
+
+    /// Speech is each stretch of sound (`TestAudio.sounds`), so pauses end phrases.
+    var bySound: Bool {
+        get { lock.withLock { sounds } }
+        set { lock.withLock { sounds = newValue } }
+    }
 
     /// False: no speech anywhere, as in music or noise.
     var findsSpeech: Bool {
@@ -220,6 +336,12 @@ final class FakeDetector: SpeechDetecting, @unchecked Sendable {
 
     func detect(_ samples: [Float]) throws -> [SpeechRegion] {
         guard findsSpeech, !samples.isEmpty else { return [] }
+        if bySound {
+            return TestAudio.sounds(in: samples).map {
+                SpeechRegion(start: Double($0.start) / 16_000, end: Double($0.end) / 16_000)
+            }
+        }
+
         return [SpeechRegion(start: 0, end: Double(samples.count) / 16_000)]
     }
 
@@ -259,6 +381,7 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     let hinglish = FakeModel("hinglish")
     let accurate = FakeModel("accurate")
     let dictation = FakeModel("dictation")
+    let live = FakeStreamingModel()
     let detector = FakeDetector()
 
     private let lock = NSLock()
@@ -298,7 +421,7 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
             dictationLoads.append("\(spec.id) from \(directory) with \(threads) threads")
         }
 
-        return dictation
+        return spec.streaming ? live : dictation
     }
 
     func loadModel(at path: String, options: WhisperOptions) throws -> SpeechModel {
@@ -624,12 +747,14 @@ final class HostRig {
         log = HostLog(host)
     }
 
-    /// The defaults, with a fixed number of threads, and English dictation heard with Whisper small.en (the voice
-    /// commands' model), so no other model loads.
+    /// The defaults, with a fixed number of threads, English dictation heard with Whisper small.en (the voice
+    /// commands' model), so no other model loads, and dictation typed at the end, so the live preview doesn't use up
+    /// a model's replies.
     static func settings() -> AppSettings {
         var settings = AppSettings()
         settings.threads = 4
         settings.englishDictationModel = .whisper
+        settings.liveTyping = false
         return settings
     }
 
@@ -659,8 +784,32 @@ final class HostRig {
 enum TestAudio {
     static func silence(_ seconds: Double) -> [Float] { [Float](repeating: 0, count: Int(seconds * 16_000)) }
 
-    static func tone(_ seconds: Double) -> [Float] {
-        (0..<Int(seconds * 16_000)).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000) * 0.3) }
+    /// A 440 Hz tone `level` loud at its peak.
+    static func tone(_ seconds: Double, level: Float = 0.3) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000)) * level }
+    }
+
+    /// The stretches of sound in `samples` (runs without 0.1 s of silence), in order: where each starts and ends,
+    /// and its peak.
+    static func sounds(in samples: [Float]) -> [(start: Int, end: Int, peak: Float)] {
+        var found: [(start: Int, end: Int, peak: Float)] = []
+        var quiet = 0
+        for (i, sample) in samples.enumerated() {
+            if sample == 0 {
+                quiet += 1
+                continue
+            }
+
+            if let last = found.last, i - last.end <= 1_600 {
+                found[found.count - 1] = (last.start, i + 1, max(last.peak, abs(sample)))
+            } else {
+                found.append((i, i + 1, abs(sample)))
+            }
+
+            quiet = 0
+        }
+
+        return found
     }
 
     /// A quiet room, a phrase, and the pause that ends it.

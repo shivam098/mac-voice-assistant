@@ -173,7 +173,8 @@ final class SettingsTests: XCTestCase {
       "casualChatStyle": true,
       "keepHistory": true,
       "guideDone": false,
-      "englishDictationModel": "Standard"
+      "englishDictationModel": "Standard",
+      "liveTyping": true
     }
     """#
 
@@ -183,7 +184,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
             + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
-            + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\"\n}"
+            + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
+            + "\n  \"liveTyping\": true\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -393,7 +395,7 @@ final class SettingsTests: XCTestCase {
             TestFiles.text(path).hasSuffix(
                 ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
                     + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
-                    + "\n  \"englishDictationModel\": \"Standard\"\n}"))
+                    + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -464,7 +466,9 @@ final class SettingsTests: XCTestCase {
 
         var settings = AppSettings()
         settings.englishDictationModel = .accurate
-        XCTAssertTrue(try settings.fileText().hasSuffix(",\n  \"englishDictationModel\": \"Accurate\"\n}"))
+        XCTAssertTrue(
+            try settings.fileText().hasSuffix(
+                ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true\n}"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

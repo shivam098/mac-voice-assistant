@@ -13,14 +13,16 @@ Nothing you say is uploaded, and there's no account.
 
 ## What it does
 
-- **Dictate anywhere.** Tap **Fn (🌐)**, speak, and tap it again: your words are typed into the app you're using,
-  cleaned up and punctuated, in English or Hindi + English. Emails get their greeting and sign-off on lines of their
+- **Dictate anywhere.** Tap **Fn (🌐)**, speak, and tap it again: your words are typed into the app you're using as
+  you speak, a phrase at each pause, cleaned up and punctuated, in English or Hindi + English. Emails get their
+  greeting and sign-off on lines of their
   own, spoken lists become lists ("things to do today: order groceries, go on a walk, and call mom"), "3 pm… actually
   4 pm" types 4 pm, and the words you list in Settings are spelled your way. In chat apps a message ends without a
   full stop, and in code editors and terminals "camel case user name" types `userName`. Fix a name it got wrong and
   it offers to remember your spelling. History keeps 30 days of what you dictate, only on this Mac and never from
   private browser windows, to search and copy again. English is heard with NVIDIA's Parakeet (Settings also has its
-  larger, more accurate model, and Whisper). This is ThumbFree's dictation, from
+  larger, more accurate model, Kroko, which hears words as you say them, and Whisper). This is ThumbFree's dictation,
+  from
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
