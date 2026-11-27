@@ -139,6 +139,19 @@ final class RewriteTests: XCTestCase {
             ("Can you say it more politely?", "say it more politely"),
             ("Write this more simply.", "write this more simply"),
             ("Fix the grammar and spelling.", "fix the grammar and spelling"),
+            ("Fix the spelling mistakes.", "fix the spelling mistakes"),
+            ("Correct the grammar errors.", "correct the grammar errors"),
+            ("Fix the spelling and grammar in this.", "fix the spelling and grammar in this"),
+            ("Fix the grammar, spelling and punctuation.", "fix the grammar spelling and punctuation"),
+            ("Fix the grammar and make it more formal.", "fix the grammar and make it more formal"),
+            ("Write this in a more formal tone.", "write this in a more formal tone"),
+            ("Say it in simpler words.", "say it in simpler words"),
+            ("Write it as a list.", "write it as a list"),
+            ("Change this to a friendlier tone.", "change this to a friendlier tone"),
+            ("Make this more formal so I can send it to my boss.", "make this more formal so i can send it to my boss"),
+            ("Make it a bit shorter.", "make it a bit shorter"),
+            ("Make this slightly more formal.", "make this slightly more formal"),
+            ("Say it a little more politely.", "say it a little more politely"),
         ]
         for (said, instruction) in instructions {
             XCTAssertEqual(RewriteGrammar.instruction(said), instruction, said)

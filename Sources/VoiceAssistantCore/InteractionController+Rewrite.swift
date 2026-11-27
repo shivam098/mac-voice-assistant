@@ -132,16 +132,17 @@ extension InteractionController {
             return true
         }
 
-        // Esc while the selection was read again: nothing is typed.
+        // A box that takes no line breaks gets spaces, so no new-line key submits a form or sends a message.
+        let typed = Insertion.forField(lead + text + trail, Self.field(desktop.dictationTarget()))
+        let profile = apps.findProfileForProcess(window.processName, window.title)
+
+        // Esc while the box was read again: nothing is typed.
         if Task.isCancelled {
             trace("rewrite: stopped")
             report(.info, "Stopped.", heard)
             return false
         }
 
-        // A box that takes no line breaks gets spaces, so no new-line key submits a form or sends a message.
-        let typed = Insertion.forField(lead + text + trail, Self.field(desktop.dictationTarget()))
-        let profile = apps.findProfileForProcess(window.processName, window.title)
         _ = try typeWithNewLines(typed, profile?.newLineKeys ?? "Shift+Enter")
         forgetPhrases()
         typedTail = nil

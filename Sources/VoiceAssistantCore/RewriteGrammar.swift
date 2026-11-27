@@ -5,8 +5,8 @@ import ThumbFreeCore
 /// "make this more formal", "make it shorter", "fix the grammar", "rewrite this as an email", "translate it into
 /// Hindi", "summarise this", "turn this into a bullet list", "say it more politely". The whole phrase must be the
 /// instruction, short, about "this", "it", "that" or the text, so ordinary dictation and conversation aren't taken for
-/// one ("make it clear to the team that…", "put it in the fridge", "fix it", "make that two"). It's given to the brain
-/// as said (normalized).
+/// one ("make it clear to the team that…", "put it in the fridge", "fix it", "make that two"); by voice it also has to
+/// be said to Jarvis. It's given to the brain as said (normalized).
 public enum RewriteGrammar {
     /// The instruction ("make this more formal"); nil when the phrase isn't one.
     public static func instruction(_ transcript: String) -> String? {
@@ -35,7 +35,7 @@ public enum RewriteGrammar {
         }
 
         if fixVerbs.contains(verb) {
-            let next = ["the", "my", "any", "all"].contains(words[1]) ? 2 : 1
+            let next = determiners.contains(words[1]) ? 2 : 1
             if next < words.count && mistakes.contains(words[next]) {
                 return fixesOnly(Array(words[(next + 1)...]))
             }
@@ -55,32 +55,74 @@ public enum RewriteGrammar {
         }
 
         if turnVerbs.contains(verb), let after = object(words, 1) {
-            return after + 1 < words.count && ["into", "to", "in"].contains(words[after])
+            // "change this to that" isn't how it should become; "change this to a friendlier tone" is.
+            let least = verb == "change" ? 2 : 1
+            return after + least < words.count && ["into", "to", "in"].contains(words[after])
         }
 
-        if sayVerbs.contains(verb), let after = object(words, 1), after < words.count {
-            return sayHow.contains(words[after])
+        if sayVerbs.contains(verb), let after = object(words, 1) {
+            let how = withoutIntensifiers(Array(words[after...]))
+            return how.first.map { sayHow.contains($0) } ?? false
         }
 
         return false
     }
 
-    /// After "fix the grammar": nothing, more mistakes ("and spelling"), or what to fix them in ("in this"); never a
-    /// sentence going on ("of the names in the list").
+    /// After "fix the grammar": more mistakes ("mistakes", "spelling and punctuation"), then nothing, what to fix them
+    /// in ("in this"), or another instruction ("and make it more formal"); never a sentence going on ("of the names in
+    /// the list").
     private static func fixesOnly(_ rest: [String]) -> Bool {
-        guard let first = rest.first else { return true }
-        if first == "and" {
-            return rest.dropFirst().allSatisfy { mistakes.contains($0) || $0 == "the" } && rest.count > 1
+        var at = 0
+        while at < rest.count {
+            if mistakes.contains(rest[at]) {
+                at += 1
+                continue
+            }
+
+            // "and the spelling", "and punctuation": joined to more mistakes.
+            var next = at
+            while next < rest.count && (rest[next] == "and" || determiners.contains(rest[next])) {
+                next += 1
+            }
+
+            if next > at && next < rest.count && mistakes.contains(rest[next]) {
+                at = next
+                continue
+            }
+
+            break
         }
 
-        return ["in", "of"].contains(first) && object(rest, 1) == rest.count
+        let tail = Array(rest[at...])
+        guard let first = tail.first else { return true }
+        if ["in", "of"].contains(first) {
+            return object(tail, 1) == tail.count
+        }
+
+        return first == "and" && tail.count >= 3 && matches(Array(tail.dropFirst()))
+    }
+
+    /// Without "a bit", "a little", "slightly", "much" … at the start: "make it a bit shorter".
+    private static func withoutIntensifiers(_ words: [String]) -> [String] {
+        var rest = words[...]
+        while true {
+            if rest.count > 2, rest.first == "a", let second = rest.dropFirst().first,
+               ["bit", "little", "lot", "tad"].contains(second) {
+                rest = rest.dropFirst(2)
+            } else if let first = rest.first, rest.count > 1, intensifiers.contains(first) {
+                rest = rest.dropFirst()
+            } else {
+                return Array(rest)
+            }
+        }
     }
 
     /// After "make this": how it should become ("more formal", "shorter", "sound friendlier", "a bullet list",
     /// "into a tweet"), briefly, not something to happen ("make this happen", "make it work") or a sentence going on
     /// ("make it clear to the team that the deadline is Friday").
-    private static func makesOver(_ rest: [String]) -> Bool {
-        guard let first = rest.first, rest.count <= 6, !rest.contains("that") else { return false }
+    private static func makesOver(_ words: [String]) -> Bool {
+        let rest = withoutIntensifiers(words)
+        guard let first = rest.first, rest.count <= 10, !rest.contains("that") else { return false }
         if makeWords.contains(first) {
             return true
         }
@@ -141,6 +183,10 @@ public enum RewriteGrammar {
     /// Only with the mistakes they fix: "fix the grammar", never "fix it".
     private static let fixVerbs: Set = ["fix", "correct", "check"]
 
+    private static let determiners: Set = ["the", "my", "any", "all", "its"]
+
+    private static let intensifiers: Set = ["slightly", "much", "even", "way", "far", "somewhat", "lot", "lots"]
+
     private static let mistakes: Set = [
         "grammar", "spelling", "spellings", "punctuation", "typos", "typo", "mistakes", "errors", "wording",
         "capitalisation", "capitalization", "tense", "tone",
@@ -157,15 +203,16 @@ public enum RewriteGrammar {
         "clean", "tidy", "tighten", "spruce", "punch", "tone", "sum", "jazz", "smooth", "dumb", "water", "beef",
     ]
 
-    /// "change this to …" is the edit grammar's ("change Monday to Tuesday").
-    private static let turnVerbs: Set = ["turn", "convert", "transform"]
+    /// After "Hey Jarvis", "change this to …" is the edit grammar's ("change Monday to Tuesday"), which comes first;
+    /// with the dictation key it's a rewrite.
+    private static let turnVerbs: Set = ["turn", "convert", "transform", "change"]
 
     private static let sayVerbs: Set = ["say", "write", "phrase", "word"]
 
-    /// "say it more politely", "write this more simply": how, not where ("put it in the fridge").
+    /// "say it more politely", "write this in a more formal tone", "write it as a list".
     private static let sayHow: Set = [
-        "more", "less", "differently", "better", "politely", "formally", "nicely", "professionally", "simply",
-        "clearly", "briefly", "shorter", "kindly", "gently", "casually", "concisely",
+        "more", "less", "in", "as", "differently", "better", "politely", "formally", "nicely", "professionally",
+        "simply", "clearly", "briefly", "shorter", "kindly", "gently", "casually", "concisely",
     ]
 
     private static let makeWords: Set = [
