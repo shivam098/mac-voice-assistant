@@ -72,6 +72,7 @@ final class AssistantHostTests: XCTestCase {
         XCTAssertTrue(said)
         XCTAssertFalse(rig.microphone.isRunning)
         XCTAssertEqual(rig.host.mode, .paused)
+        XCTAssertEqual(rig.host.speechProblem, "Speech model ggml-custom.bin not found in \(rig.paths.models).")
         await rig.close()
     }
 

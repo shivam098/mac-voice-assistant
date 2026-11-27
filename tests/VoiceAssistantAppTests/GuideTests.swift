@@ -72,6 +72,11 @@ final class GuideTests: XCTestCase {
 
         guide.model.showActivity(AssistantActivity(mode: .paused, label: "Downloading speech model… 3%"))
         XCTAssertNil(guide.model.speechProblem, "trying again")
+
+        // Opened again after the failure, the guide still says why.
+        guide.assistant.speechProblem = failed
+        guide.model.refresh()
+        XCTAssertEqual(guide.model.speechProblem, failed)
     }
 
     /// "Start listening" goes by whether the assistant listens now, not by what the step last showed: it never pauses
@@ -320,6 +325,7 @@ final class GuideAssistant: GuideControls, @unchecked Sendable {
     var hinglishDictation = false
     var hinglishAccurate = false
     var speechReady: Bool
+    var speechProblem: String?
     let practice = PracticeHost()
     private(set) var calls: [String] = []
     private(set) var roles: [String] = []

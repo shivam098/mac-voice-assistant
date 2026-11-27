@@ -123,6 +123,9 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The speech model dictation needs is loaded (downloaded first on the first run).
     public var speechReady: Bool { englishModel.value != nil }
+
+    /// Why the speech model dictation needs couldn't be downloaded or loaded, as the status said; nil once it's loaded.
+    public var speechProblem: String? { speechReady ? nil : speechFailure.value }
     let parts: HostParts
     let controller: InteractionController
     let catalog: AppCatalog
@@ -154,6 +157,7 @@ public final class AssistantHost: @unchecked Sendable {
     let hinglishOn: Locked<Bool>
     let accurateOn: Locked<Bool>
     let englishModel = Locked<SpeechModel?>(nil)
+    let speechFailure = Locked<String?>(nil)
     let wakeModel = Locked<SpeechModel?>(nil)
     let detector = Locked<SpeechDetecting?>(nil)
     let hinglishModel = Locked<SpeechModel?>(nil)
@@ -630,8 +634,9 @@ public final class AssistantHost: @unchecked Sendable {
             throw CancellationError()
         } catch {
             Log.error("model load failed: \(Log.kind(of: error))")
-            report(
-                .error, "Couldn't load the speech model. Delete it from the models folder and restart to re-download.")
+            let problem = "Couldn't load the speech model. Delete it from the models folder and restart to re-download."
+            speechFailure.value = problem
+            report(.error, problem)
             postActivity(nil)
             return
         }
@@ -663,7 +668,12 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         if !models.isDownloadable(file) {
-            report(.error, "Speech model \(file) not found in \(models.folder).")
+            let problem = "Speech model \(file) not found in \(models.folder)."
+            if firstRun {
+                speechFailure.value = problem
+            }
+
+            report(.error, problem)
             return false
         }
 
@@ -706,11 +716,15 @@ public final class AssistantHost: @unchecked Sendable {
             return false
         } catch {
             Log.error("download of \(file) failed: \(Log.kind(of: error))")
-            report(
-                .error,
-                firstRun
-                    ? "Couldn't download the speech model. Check the internet connection and restart Voice Assistant."
-                    : "Couldn't download the \(name). Check the internet connection and switch it on again.")
+            if firstRun {
+                let problem = "Couldn't download the speech model. Check the internet connection and restart Voice "
+                    + "Assistant."
+                speechFailure.value = problem
+                report(.error, problem)
+            } else {
+                report(.error, "Couldn't download the \(name). Check the internet connection and switch it on again.")
+            }
+
             return false
         }
     }

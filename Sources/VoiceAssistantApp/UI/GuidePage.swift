@@ -9,6 +9,9 @@ public protocol GuideControls: AssistantControls {
     /// The speech model dictation needs is loaded.
     var speechReady: Bool { get }
 
+    /// Why that model couldn't be downloaded or loaded; nil once it's loaded.
+    var speechProblem: String? { get }
+
     /// Where the practice boxes take dictation.
     var practice: PracticeHost { get }
 
@@ -109,6 +112,7 @@ public final class GuideModel: ObservableObject {
         languageIndex = HomeModel.languageIndex(
             hinglish: assistant.hinglishDictation, accurate: assistant.hinglishAccurate)
         speechReady = assistant.speechReady
+        speechProblem = assistant.speechProblem
         mode = assistant.mode
         tryBox = PracticeBox(email: false, practice: assistant.practice)
         emailBox = PracticeBox(email: true, practice: assistant.practice)
@@ -150,6 +154,11 @@ public final class GuideModel: ObservableObject {
         refreshPermissions()
         mode = assistant.mode
         speechReady = assistant.speechReady
+        if let problem = assistant.speechProblem {
+            speechProblem = problem
+        } else if speechReady {
+            speechProblem = nil
+        }
     }
 
     /// Finish, or Skip: done for good (until it's asked for again), and the window opens at Home.
