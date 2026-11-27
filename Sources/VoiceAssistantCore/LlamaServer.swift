@@ -124,9 +124,14 @@ public struct LlamaReply: Hashable, Sendable {
     public var content: String
     public var timings: LlamaTimings?
 
-    public init(content: String, timings: LlamaTimings? = nil) {
+    /// Why the model stopped (`choices[0].finish_reason`): "stop", or "length" when the reply was cut off at its
+    /// token limit or the context's end. Nil when the server didn't say.
+    public var finishReason: String?
+
+    public init(content: String, timings: LlamaTimings? = nil, finishReason: String? = nil) {
         self.content = content
         self.timings = timings
+        self.finishReason = finishReason
     }
 }
 
@@ -150,8 +155,9 @@ public struct LlamaServerClient: Sendable {
     /// The longest reply asked for, in tokens.
     public static let maxTokens = 300
 
-    /// The longest rewrite asked for, in tokens: a few paragraphs (`InteractionController.rewriteLimit`).
-    public static let rewriteMaxTokens = 1536
+    /// The longest rewrite asked for, in tokens: a few paragraphs (`InteractionController.rewriteLimit`), within the
+    /// context with its prompt. A longer reply is cut off, and then never typed.
+    public static let rewriteMaxTokens = 2048
 
     /// The environment variable that gives the server its key (it keeps the key off the command line).
     public static let keyVariable = "LLAMA_API_KEY"
@@ -276,10 +282,20 @@ public struct LlamaServerClient: Sendable {
                 replyMs: try value(property(t, "predicted_ms")))
         }
 
-        let content = try property(property(item(property(json, "choices"), 0), "message"), "content")
-        guard let found = content else { return LlamaReply(content: "", timings: timings) }
+        let choice = try item(property(json, "choices"), 0)
+        // The finish reason, which the C# doesn't read, never makes a reply unreadable.
+        var finishReason: String?
+        if case .string(let reason?)? = try? property(choice, "finish_reason") {
+            finishReason = reason
+        }
+
+        let content = try property(property(choice, "message"), "content")
+        guard let found = content else {
+            return LlamaReply(content: "", timings: timings, finishReason: finishReason)
+        }
+
         guard case .string(let text?) = found else { throw LlamaServerError.unreadableReply }
-        return LlamaReply(content: text, timings: timings)
+        return LlamaReply(content: text, timings: timings, finishReason: finishReason)
     }
 
     /// `node?[name]` on a JsonNode: nil for a missing node or JSON null; throws unless it's an object without a name

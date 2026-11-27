@@ -173,7 +173,7 @@ extension AssistantHost {
             return
         }
 
-        if controller.mayRewrite(text), try await rewroteDictation(text) {
+        if try await rewroteDictation(text) {
             return
         }
 
@@ -181,9 +181,20 @@ extension AssistantHost {
         correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
     }
 
+    /// What the dictation key does with its text (the self-test's `ptt:` too): rewrites the selected text when the
+    /// text asks to and some is selected, else types it. On the host's queue.
+    func typeOrRewrite(_ text: String) async throws {
+        if try await rewroteDictation(text) {
+            return
+        }
+
+        try insertDictation(text)
+    }
+
     /// The dictation asked to rewrite the selected text ("make this shorter") and text was selected: the AI brain
     /// rewrote it, or said why it didn't, as a voice action, so Esc (and pausing) stops it. False: a dictation to type.
     private func rewroteDictation(_ text: String) async throws -> Bool {
+        guard controller.mayRewrite(text) else { return false }
         let handled = Locked(false)
         do {
             try await actions.run { [self] in

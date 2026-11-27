@@ -95,7 +95,7 @@ public struct SelfTestPlatform: Sendable {
 ///
 ///     listen                 start listening (standby, or command mode without the wake word)
 ///     say: <transcript>      as if Whisper heard it (confidence 0.9)
-///     ptt: <transcript>      as if dictated with the dictation key
+///     ptt: <transcript>      as if dictated with the dictation key (an instruction rewrites selected text)
 ///     wait <ms>
 ///     fg                     record the bundle identifier of the app with the keyboard focus
 ///     read                   record the focused element's role, text length and hash (not its text)
@@ -220,7 +220,7 @@ public enum SelfTest {
             try await host.runOnQueue { try await host.controller.handleTranscript(text, 0.9) }
         } else if line.hasPrefix("ptt:") {
             let text = rest(line, "ptt:")
-            try await host.runOnQueue { try host.controller.insertDictation(text) }
+            try await host.runOnQueue { try await host.typeOrRewrite(text) }
         } else if line.hasPrefix("wait ") {
             let milliseconds = try number(rest(line, "wait "))
             try await Task.sleep(nanoseconds: UInt64(max(0, milliseconds)) * 1_000_000)

@@ -4,8 +4,9 @@ import ThumbFreeCore
 /// What asks the AI brain to rewrite the selected text (the Mac's addition, with `InteractionController.rewrite`):
 /// "make this more formal", "make it shorter", "fix the grammar", "rewrite this as an email", "translate it into
 /// Hindi", "summarise this", "turn this into a bullet list", "say it more politely". The whole phrase must be the
-/// instruction, short, about "this", "it", "that" or the text, so ordinary dictation isn't taken for one. It's given to
-/// the brain as said (normalized).
+/// instruction, short, about "this", "it", "that" or the text, so ordinary dictation and conversation aren't taken for
+/// one ("make it clear to the team that…", "put it in the fridge", "fix it", "make that two"). It's given to the brain
+/// as said (normalized).
 public enum RewriteGrammar {
     /// The instruction ("make this more formal"); nil when the phrase isn't one.
     public static func instruction(_ transcript: String) -> String? {
@@ -36,7 +37,7 @@ public enum RewriteGrammar {
         if fixVerbs.contains(verb) {
             let next = ["the", "my", "any", "all"].contains(words[1]) ? 2 : 1
             if next < words.count && mistakes.contains(words[next]) {
-                return true
+                return fixesOnly(Array(words[(next + 1)...]))
             }
         }
 
@@ -64,10 +65,22 @@ public enum RewriteGrammar {
         return false
     }
 
+    /// After "fix the grammar": nothing, more mistakes ("and spelling"), or what to fix them in ("in this"); never a
+    /// sentence going on ("of the names in the list").
+    private static func fixesOnly(_ rest: [String]) -> Bool {
+        guard let first = rest.first else { return true }
+        if first == "and" {
+            return rest.dropFirst().allSatisfy { mistakes.contains($0) || $0 == "the" } && rest.count > 1
+        }
+
+        return ["in", "of"].contains(first) && object(rest, 1) == rest.count
+    }
+
     /// After "make this": how it should become ("more formal", "shorter", "sound friendlier", "a bullet list",
-    /// "into a tweet"), not something to happen ("make this happen", "make it work").
+    /// "into a tweet"), briefly, not something to happen ("make this happen", "make it work") or a sentence going on
+    /// ("make it clear to the team that the deadline is Friday").
     private static func makesOver(_ rest: [String]) -> Bool {
-        guard let first = rest.first else { return false }
+        guard let first = rest.first, rest.count <= 6, !rest.contains("that") else { return false }
         if makeWords.contains(first) {
             return true
         }
@@ -125,6 +138,7 @@ public enum RewriteGrammar {
     /// What may follow a rewrite verb instead of "this": "rewrite as a formal email", "rephrase more politely".
     private static let rewriteLinks: Set = ["as", "in", "to", "into", "so", "for", "more", "less", "with", "without"]
 
+    /// Only with the mistakes they fix: "fix the grammar", never "fix it".
     private static let fixVerbs: Set = ["fix", "correct", "check"]
 
     private static let mistakes: Set = [
@@ -133,7 +147,7 @@ public enum RewriteGrammar {
     ]
 
     private static let editVerbs: Set = [
-        "fix", "correct", "proofread", "polish", "improve", "shorten", "summarise", "summarize", "simplify", "expand",
+        "proofread", "polish", "improve", "shorten", "summarise", "summarize", "simplify", "expand",
         "condense", "lengthen", "tighten", "clarify", "formalise", "formalize", "soften", "reformat", "restructure",
         "rewrite", "rephrase", "reword", "paraphrase", "bulletize", "bulletise", "proof",
     ]
@@ -143,14 +157,15 @@ public enum RewriteGrammar {
         "clean", "tidy", "tighten", "spruce", "punch", "tone", "sum", "jazz", "smooth", "dumb", "water", "beef",
     ]
 
-    private static let turnVerbs: Set = ["turn", "convert", "change", "transform"]
+    /// "change this to …" is the edit grammar's ("change Monday to Tuesday").
+    private static let turnVerbs: Set = ["turn", "convert", "transform"]
 
-    private static let sayVerbs: Set = ["say", "write", "put", "phrase", "word"]
+    private static let sayVerbs: Set = ["say", "write", "phrase", "word"]
 
-    /// "say it more politely", "put this in bullet points", "write it as a haiku".
+    /// "say it more politely", "write this more simply": how, not where ("put it in the fridge").
     private static let sayHow: Set = [
-        "more", "less", "in", "as", "differently", "better", "politely", "formally", "nicely", "professionally",
-        "simply", "clearly", "briefly", "shorter", "kindly", "gently", "casually", "concisely",
+        "more", "less", "differently", "better", "politely", "formally", "nicely", "professionally", "simply",
+        "clearly", "briefly", "shorter", "kindly", "gently", "casually", "concisely",
     ]
 
     private static let makeWords: Set = [
@@ -160,7 +175,7 @@ public enum RewriteGrammar {
         "brief", "friendly", "clear", "simple", "short", "readable", "persuasive", "confident", "positive", "neutral",
         "grammatical", "correct", "proper", "plain", "bullet", "bullets", "bulleted", "numbered", "lowercase",
         "uppercase", "funny", "diplomatic", "assertive", "enthusiastic", "empathetic", "gentle", "direct", "succinct",
-        "detailed", "fluent", "natural", "one", "two", "three",
+        "detailed", "fluent", "natural",
     ]
 
     /// "make this a bullet list", "make it an email".

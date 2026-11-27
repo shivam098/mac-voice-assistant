@@ -55,7 +55,7 @@ lines starting `#` are skipped.
 |---|---|
 | `listen` | Starts listening: standby, or command mode when the wake word is off. |
 | `say: <transcript>` | As if Whisper heard it, with confidence 0.9, through the host's work queue as speech goes. |
-| `ptt: <transcript>` | As if dictated with the dictation key (Fn): typed where the cursor is. |
+| `ptt: <transcript>` | As if dictated with the dictation key (Fn): typed where the cursor is, or, when it asks to rewrite the selected text and some is selected, the selection rewritten by the AI brain. |
 | `wait <ms>` | Waits. |
 | `fg` | Records the bundle identifier of the app with the keyboard focus. |
 | `read` | Records the focused element's Accessibility role, its text's length and a hash of it, never the text. |

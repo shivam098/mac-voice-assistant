@@ -209,8 +209,21 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             try await start.wait()
         }
 
-        return try await send(
-            RewritePrompt.messages(text, instruction), grammar: nil, maxTokens: LlamaServerClient.rewriteMaxTokens)
+        let reply: LlamaReply
+        do {
+            reply = try await sendReply(
+                RewritePrompt.messages(text, instruction), grammar: nil, maxTokens: LlamaServerClient.rewriteMaxTokens)
+        } catch LlamaServerError.answered(400) {
+            // llama-server refuses a prompt longer than its context.
+            throw BrainRewriteTooLong()
+        }
+
+        if reply.finishReason == "length" {
+            log(.info, "brain: rewrite cut off at its limit")
+            throw BrainRewriteTooLong()
+        }
+
+        return reply.content
     }
 
     /// "Hey Jarvis" on its own (`BrainModel`): a sleeping model starts loading, and fills its prompt cache, while the
@@ -372,9 +385,13 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         }
     }
 
-    private func send(
+    private func send(_ messages: [ChatTurn]) async throws -> String {
+        try await sendReply(messages).content
+    }
+
+    private func sendReply(
         _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens
-    ) async throws -> String {
+    ) async throws -> LlamaReply {
         let (client, server) = lock.withLock { (self.client, self.server) }
         guard let client else { throw BrainError("The AI brain isn't running.") }
         let reply: LlamaReply
@@ -404,7 +421,7 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             log(.info, timings.logLine)
         }
 
-        return reply.content
+        return reply
     }
 
     private func warmUpNow() async {

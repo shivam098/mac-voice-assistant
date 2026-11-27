@@ -1047,7 +1047,7 @@ public final class InteractionController {
     // "yes", "no", "two" are everyday words: no hint for those.
     private func isCommandWithoutWakeWord(_ transcript: String) -> Bool {
         parser.parse(transcript, .command).commands.contains {
-            ![.confirm, .cancel, .choose, .showNumbers, .hideNumbers].contains($0.kind)
+            ![.confirm, .cancel, .choose, .showNumbers, .hideNumbers, .rewrite].contains($0.kind)
         }
     }
 

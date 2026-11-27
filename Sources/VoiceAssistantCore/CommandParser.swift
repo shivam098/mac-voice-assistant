@@ -505,7 +505,6 @@ public final class CommandParser {
         "open", "launch", "start", "switch", "go", "click", "select", "press", "search", "show", "close", "new", "type",
         "scroll", "pause", "stop", "remind", "add", "note", "mark", "delete", "replace", "send", "expand", "refresh",
         "copy", "paste", "undo", "save", "hide", "focus", "bring", "pull", "fire", "please", "can", "could",
-        "make", "rewrite", "rephrase", "fix", "translate", "shorten", "summarise", "summarize", "turn",
     ])
 
     /// Whether a transcript cut short could be the start of a command (its first word starts one).
