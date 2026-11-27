@@ -57,6 +57,35 @@ final class GuideTests: XCTestCase {
         XCTAssertNil(guide.model.practiceStatus)
     }
 
+    /// A download that fails says why, on the speech step and under the practice boxes, rather than stopping at its
+    /// last progress.
+    @MainActor
+    func testAFailedDownloadSaysWhyInsteadOfItsLastProgress() {
+        let guide = GuideRig(ready: false)
+        guide.model.showActivity(AssistantActivity(mode: .paused, label: "Downloading speech model… 42%"))
+        let failed = "Couldn't download the speech model. Check the internet connection and restart Voice Assistant."
+        guide.model.showStatus(AssistantStatus(mode: .paused, kind: .error, message: failed))
+        guide.model.showActivity(AssistantActivity(mode: .paused, label: nil))
+        XCTAssertNil(guide.model.speechProgress)
+        XCTAssertEqual(guide.model.speechProblem, failed)
+        XCTAssertEqual(guide.model.practiceStatus?.text, failed)
+
+        guide.model.showActivity(AssistantActivity(mode: .paused, label: "Downloading speech model… 3%"))
+        XCTAssertNil(guide.model.speechProblem, "trying again")
+    }
+
+    /// "Start listening" goes by whether the assistant listens now, not by what the step last showed: it never pauses
+    /// listening.
+    @MainActor
+    func testStartListeningNeverPausesListening() {
+        let guide = GuideRig()
+        guide.model.showStatus(AssistantStatus(mode: .paused, kind: .info, message: ""))
+        guide.assistant.mode = .standby
+        guide.model.startListening()
+        XCTAssertEqual(guide.assistant.calls, [])
+        XCTAssertEqual(guide.model.mode, .standby)
+    }
+
     /// The choices act at once: the dictation language, listening, "What do you do?" and History.
     @MainActor
     func testTheStepsChoicesActAtOnce() {
@@ -211,6 +240,9 @@ final class GuideTests: XCTestCase {
         XCTAssertEqual(made.count, 1)
         XCTAssertEqual(made[0].brought, 1)
         XCTAssertEqual(rig.window.opened, [])
+        let listening = await rig.startListening()
+        XCTAssertTrue(listening)
+        XCTAssertTrue(made[0].statuses.contains(HostRig.listening), "the guide follows the assistant's status")
         rig.ui.showGuide()
         XCTAssertEqual(made.count, 1, "brought forward, not made again")
         XCTAssertEqual(made[0].brought, 2)
@@ -347,6 +379,7 @@ final class GuideRecorder: GuideShowing {
     private(set) var brought = 0
     private(set) var closedByApp = false
     private(set) var activities: [AssistantActivity] = []
+    private(set) var statuses: [String] = []
     private(set) var wakes = 0
 
     func bring() {
@@ -363,7 +396,9 @@ final class GuideRecorder: GuideShowing {
         activities.append(activity)
     }
 
-    func showStatus(_ update: AssistantStatus) {}
+    func showStatus(_ update: AssistantStatus) {
+        statuses.append(update.message)
+    }
 
     func woke() {
         wakes += 1

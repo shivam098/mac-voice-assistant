@@ -37,7 +37,7 @@ public final class GuideWindow: NSObject, NSWindowDelegate {
 
     /// Shows it and brings it forward, as `MainWindow.bring` does.
     public func bring() {
-        model.refreshPermissions()
+        model.refresh()
         if NSApp.isHidden {
             NSApp.unhide(nil)
         }
@@ -67,7 +67,7 @@ public final class GuideWindow: NSObject, NSWindowDelegate {
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
-        model.refreshPermissions()
+        model.refresh()
     }
 }
 

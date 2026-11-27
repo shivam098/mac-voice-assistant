@@ -48,6 +48,8 @@ public final class GuideModel: ObservableObject {
     @Published public private(set) var speechReady: Bool
     /// While the speech model isn't ready: its download's or load's line ("Downloading speech model… 42%").
     @Published public private(set) var speechProgress: String?
+    /// Why the speech model couldn't be downloaded or loaded, as the assistant said it.
+    @Published public private(set) var speechProblem: String?
     @Published public private(set) var mode: InteractionMode
     /// "Listening…" or "Transcribing…" while a dictation runs.
     @Published public private(set) var dictation: String?
@@ -139,7 +141,15 @@ public final class GuideModel: ObservableObject {
         }
 
         self.step = step
+        refresh()
+    }
+
+    /// Reads again what may have changed while the guide wasn't looking: what macOS allows, whether the assistant
+    /// listens, and the speech model.
+    public func refresh() {
         refreshPermissions()
+        mode = assistant.mode
+        speechReady = assistant.speechReady
     }
 
     /// Finish, or Skip: done for good (until it's asked for again), and the window opens at Home.
@@ -179,11 +189,14 @@ public final class GuideModel: ObservableObject {
         assistant.setDictationLanguage(hinglish: index > 0, accurate: index == 2)
     }
 
-    /// "Start listening" on the "Hey Jarvis" step.
+    /// "Start listening" on the "Hey Jarvis" step: as the assistant is now, never as the step last showed it, so it
+    /// can't pause listening instead.
     public func startListening() {
-        if mode == .paused {
+        if assistant.mode == .paused {
             assistant.toggleListening()
         }
+
+        mode = assistant.mode
     }
 
     /// A role of "What do you do?": its words go into "Words I use often" at once.
@@ -213,16 +226,27 @@ public final class GuideModel: ObservableObject {
         speechReady = assistant.speechReady
         let label = activity.label
         dictation = label == DictationLabels.listening || label == DictationLabels.transcribing ? label : nil
-        if !speechReady, let label, dictation == nil {
-            speechProgress = label
-        } else if speechReady {
+        if speechReady {
             speechProgress = nil
+            speechProblem = nil
+        } else if dictation == nil {
+            // A download or load that ended without the model clears its line: the status says why.
+            speechProgress = label
+            if label != nil {
+                speechProblem = nil
+            }
         }
     }
 
+    /// A status line: the mode, and while the speech model isn't ready, an error is why (its download or load failed).
     public func showStatus(_ update: AssistantStatus) {
         mode = update.mode
         speechReady = assistant.speechReady
+        if speechReady {
+            speechProblem = nil
+        } else if update.kind == .error {
+            speechProblem = update.message
+        }
     }
 
     /// "Hey Jarvis" was heard.
@@ -241,6 +265,10 @@ public final class GuideModel: ObservableObject {
     /// Under a practice box: why dictation can't work yet, or what it's doing.
     public var practiceStatus: (text: String, warning: Bool)? {
         if !speechReady {
+            if let speechProblem {
+                return (speechProblem, true)
+            }
+
             let progress = speechProgress.map { " (\($0))" } ?? ""
             return ("The speech model isn't ready yet\(progress). Try this once it is.", true)
         }
@@ -328,11 +356,16 @@ struct GuideView: View {
                 Button(primaryTitle) { model.next() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(Self.returnGoesOn(model.step) ? .defaultAction : nil)
             }
             .padding(EdgeInsets(top: 12, leading: 48, bottom: 22, trailing: 48))
         }
         .frame(minWidth: 640, minHeight: 560)
+    }
+
+    /// Return presses the step's main button, except where there's a practice box, in which it types a new line.
+    static func returnGoesOn(_ step: GuideModel.Step) -> Bool {
+        ![.tryIt, .email, .list].contains(step)
     }
 
     private var primaryTitle: String {
@@ -443,6 +476,8 @@ struct GuideView: View {
                     + "Voice commands are always English.")
             if model.speechReady {
                 GuideText.done("The speech model is ready.")
+            } else if let problem = model.speechProblem {
+                GuideText.problem(problem)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: model.speechProgress ?? "Getting the speech model ready…").font(.headline)

@@ -404,6 +404,7 @@ final class AppUI {
         pill.showStatus(update)
         menuBar.update(update.mode)
         window.showStatus(update)
+        guide?.showStatus(update)
     }
 
     /// The hotkey or the menu changed the dictation language: the pill's badge and Home's choice follow.
