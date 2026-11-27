@@ -36,7 +36,7 @@ This page records the Mac decisions made since, the shape of the code, and the o
 | `VoiceAssistantBoard` | `src/VoiceAssistant.Board`: notes, lists, reminder times, the board's voice grammar, the JSON store | Nothing |
 | `VoiceAssistantCore` | `src/VoiceAssistant.Core`: command parser and wake word, navigation and editing grammars, text editing, utterance segmenter, phrase memory, app catalog, screen summary, the brain's prompt and plan reader, the interaction controller, and the `IDesktop` interface | Board, ThumbFreeCore |
 | `VoiceAssistantMac` | The Windows `IDesktop` (Win32 and UI Automation in `src/VoiceAssistant.App`), rebuilt on `AXUIElement`, `NSWorkspace` and `CGEvent`; the number badges and click outlines; the brain's `llama-server` and its download | Core, ThumbFreeMac |
-| `VoiceAssistant` (the app) | The menu-bar app: the pill, the window (Home, Idea board, History, Settings, What you can say), reminders | Everything, ThumbFreeSpeech |
+| `VoiceAssistant` (the app) | The menu-bar app: the pill, the window (Home, Idea board, History, Settings, What you can say), the first-run guide, reminders | Everything, ThumbFreeSpeech |
 
 - Settings, the board and what it has learned go in `~/Library/Application Support/VoiceAssistant`, in the same files
   and formats as Windows (`settings.json`, `board.json`, `learned.json`). History, the last 30 days of what the
@@ -45,6 +45,13 @@ This page records the Mac decisions made since, the shape of the code, and the o
   browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor
   Browser and Mullvad Browser, a browser window whose title can't be read, and every browser whose private windows
   look like its others (Safari, Edge, Arc…). Logs hold states and timings, never words.
+- The first-run guide is ThumbFree for Windows' (`GuideWindow`), for Voice Assistant: what it is, the permissions, the
+  speech model and dictation language, a first dictation, an email and a list to practise, "Hey Jarvis", "What do you
+  do?" and History. It opens at launch until it's been finished, skipped or closed once (`guideDone` in
+  settings.json); Home, Settings and the menu open it again. Voice Assistant never types into its own windows, so a
+  dictation that starts while a practice box has the keyboard focus goes to that box (`PracticeHost`, as ThumbFree
+  has it), laid out as the dictation key would type it into a box like it, and nowhere else: nothing is typed, filed
+  or kept in History.
 - Reminders pop up as cards in the bottom-right corner, as on Windows, with **Done**, **Snooze 10 min** and **Open
   board**: floating panels that never take the focus and stay until they're answered, which Notification Center's
   banners don't, and they need no permission.

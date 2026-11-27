@@ -8,8 +8,9 @@ import VoiceAssistantCore
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle` and `keepHistory`,
-/// which Windows ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory` and
+/// `guideDone`, which Windows ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the
+/// same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -168,6 +169,10 @@ public struct AppSettings: Equatable, Sendable {
     /// History: the text of each dictation is kept on this Mac for 30 days (`HistoryStore`), to copy again. Turning it
     /// off deletes History. Mac only: Windows ignores it.
     public var keepHistory = true
+
+    /// The first-run guide was finished, skipped or closed: it no longer opens at launch (Home, Settings and the menu
+    /// offer it again). Mac only: Windows ignores it.
+    public var guideDone = false
 
     public init() {}
 
@@ -467,6 +472,7 @@ extension AppSettings {
         optionalText("profession", \.profession),
         flag("casualChatStyle", \.casualChatStyle),
         flag("keepHistory", \.keepHistory),
+        flag("guideDone", \.guideDone),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.

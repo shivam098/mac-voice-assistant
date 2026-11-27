@@ -67,6 +67,9 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var loginProblem: String?
     @Published public private(set) var brainCard: BrainCard
 
+    /// "Show the guide again".
+    public var showGuide: @MainActor () -> Void = {}
+
     private let launch: AppSettings
     private let paths: AppPaths
     private let assistant: AssistantControls
@@ -596,6 +599,8 @@ struct SettingsContent: View {
         "Saving changes only the fields you edited here; other entries in the file (such as apps) are kept. "
         + "Comments in the file are removed."
 
+    static let guideNote = "The first-run guide: practise an email and a list again, or change the choices you made."
+
     static let brainIntro =
         "Ask for anything the fixed commands don't cover, like “open the MrBeast video on YouTube” or “reply thanks to "
         + "Rahul on WhatsApp”. An AI model on this Mac reads the window names and buttons on screen and plans the "
@@ -617,6 +622,10 @@ struct SettingsContent: View {
                 }
 
                 rows("listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage")
+                Theme.label(Self.guideNote, size: 12, colour: Theme.muted).padding(.bottom, 6)
+                Button("Show the guide again") { model.showGuide() }
+                    .buttonStyle(.bordered)
+                    .padding(.bottom, 10)
             }
 
             section("Dictation") {

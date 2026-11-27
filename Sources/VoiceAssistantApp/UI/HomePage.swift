@@ -56,17 +56,17 @@ public final class HomeModel: ObservableObject {
     /// Opens the window at the board ("Open board": the whole board).
     public var openBoard: @MainActor (BoardList?) -> Void = { _ in }
 
+    /// "Show the guide again".
+    public var showGuide: @MainActor () -> Void = {}
+
     public let keys: KeyNames
     private let assistant: AssistantControls
     private let board: BoardStore?
-    private let checks: Permissions
+    private let requests: PermissionRequests
     private let dictationKeyOn: Bool
     private let clock: () -> Date
     private let timeZone: TimeZone
     private var lines = 0
-    /// What macOS has been asked for here (Accessibility, Input Monitoring): it shows its prompt once, so their
-    /// buttons open System Settings after.
-    private var asked: Set<Permissions.Kind> = []
 
     /// - Parameters:
     ///   - board: Where the reminders are; nil shows none.
@@ -81,7 +81,7 @@ public final class HomeModel: ObservableObject {
         self.assistant = assistant
         self.board = board
         self.keys = keys
-        checks = permissions
+        requests = PermissionRequests(permissions)
         self.dictationKeyOn = dictationKeyOn
         self.clock = clock
         self.timeZone = timeZone
@@ -179,39 +179,12 @@ public final class HomeModel: ObservableObject {
 
     /// Reads again what macOS allows: when the window comes forward, and after a button here.
     public func refreshPermissions() {
-        permissions = Self.permissionRows(checks, key: keys.dictation, dictationKeyOn: dictationKeyOn, asked: asked)
+        permissions = requests.rows(key: keys.dictation, dictationKeyOn: dictationKeyOn)
     }
 
-    /// A permission's button, as ThumbFree's menu does it: macOS's own prompt where it can still ask, which also lists
-    /// Voice Assistant in System Settings (an app nothing has asked for isn't in the list), and System Settings at the
-    /// switch when that didn't allow it. The microphone's prompt comes the first time only; Accessibility's and Input
-    /// Monitoring's are asked once here, then their buttons open System Settings.
+    /// A permission's button (`PermissionRequests.allow`).
     public func allow(_ kind: Permissions.Kind) {
-        if kind == .microphone {
-            guard checks.status(.microphone) == .notDetermined else {
-                checks.openSettings(.microphone)
-                return
-            }
-
-            checks.request(.microphone) { [weak self] _ in self?.refreshPermissions() }
-            return
-        }
-
-        let pane: Permissions.Kind = kind == .inputMonitoring ? .inputMonitoring : .accessibility
-        guard !asked.contains(pane) else {
-            checks.openSettings(pane)
-            return
-        }
-
-        asked.insert(pane)
-        checks.request(pane) { [weak self] status in
-            guard let self else { return }
-            if status != .granted {
-                self.checks.openSettings(pane)
-            }
-
-            self.refreshPermissions()
-        }
+        requests.allow(kind) { [weak self] in self?.refreshPermissions() }
     }
 
     /// The status card for `mode`, naming the dictation key `key` (Windows' `ShowMode`).
@@ -297,6 +270,57 @@ public final class HomeModel: ObservableObject {
         formatter.timeZone = timeZone
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+/// Asking macOS for a permission, as Home's and the first-run guide's buttons do, as ThumbFree's menu does it: macOS's
+/// own prompt where it can still ask, which also lists Voice Assistant in System Settings (an app nothing has asked
+/// for isn't in the list), and System Settings at the switch when that didn't allow it. The microphone's prompt comes
+/// the first time only; Accessibility's and Input Monitoring's are asked once here, then their buttons open System
+/// Settings.
+@MainActor
+public final class PermissionRequests {
+    public let checks: Permissions
+
+    /// What macOS has been asked for here (Accessibility, Input Monitoring): it shows its prompt once, so their
+    /// buttons open System Settings after.
+    public private(set) var asked: Set<Permissions.Kind> = []
+
+    public init(_ checks: Permissions) {
+        self.checks = checks
+    }
+
+    /// What macOS hasn't allowed yet, each with its button (`HomeModel.permissionRows`).
+    public func rows(key: String, dictationKeyOn: Bool) -> [PermissionRow] {
+        HomeModel.permissionRows(checks, key: key, dictationKeyOn: dictationKeyOn, asked: asked)
+    }
+
+    /// A permission's button; `answered` runs once macOS has answered its prompt.
+    public func allow(_ kind: Permissions.Kind, answered: @escaping @MainActor () -> Void) {
+        if kind == .microphone {
+            guard checks.status(.microphone) == .notDetermined else {
+                checks.openSettings(.microphone)
+                return
+            }
+
+            checks.request(.microphone) { _ in answered() }
+            return
+        }
+
+        let pane: Permissions.Kind = kind == .inputMonitoring ? .inputMonitoring : .accessibility
+        guard !asked.contains(pane) else {
+            checks.openSettings(pane)
+            return
+        }
+
+        asked.insert(pane)
+        checks.request(pane) { [weak self] status in
+            if status != .granted {
+                self?.checks.openSettings(pane)
+            }
+
+            answered()
+        }
     }
 }
 
@@ -450,6 +474,9 @@ struct HomeContent: View {
                     }
                 }
             }
+
+            Button("Show the guide again") { model.showGuide() }
+                .buttonStyle(.link)
         }
     }
 

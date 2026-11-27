@@ -64,6 +64,8 @@ public struct MenuActions {
     public var setPillAlwaysShown: @MainActor (Bool) -> Void
     /// "Start when I log in" on or off.
     public var setStartsAtLogin: @MainActor (Bool) -> Void
+    /// Opens the first-run guide.
+    public var showGuide: @MainActor () -> Void
     public var quit: @MainActor () -> Void
     /// The ticks, now.
     public var state: @MainActor () -> MenuState
@@ -76,6 +78,7 @@ public struct MenuActions {
         copyUntyped: @escaping @MainActor () -> Void,
         setPillAlwaysShown: @escaping @MainActor (Bool) -> Void,
         setStartsAtLogin: @escaping @MainActor (Bool) -> Void,
+        showGuide: @escaping @MainActor () -> Void = {},
         quit: @escaping @MainActor () -> Void,
         state: @escaping @MainActor () -> MenuState
     ) {
@@ -86,6 +89,7 @@ public struct MenuActions {
         self.copyUntyped = copyUntyped
         self.setPillAlwaysShown = setPillAlwaysShown
         self.setStartsAtLogin = setStartsAtLogin
+        self.showGuide = showGuide
         self.quit = quit
         self.state = state
     }
@@ -168,6 +172,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     let hinglishAccurate = NSMenuItem()
     let copyUntyped = NSMenuItem()
     let whatYouCanSay = NSMenuItem()
+    let guide = NSMenuItem()
     let settings = NSMenuItem()
     let showPill = NSMenuItem()
     let startAtLogin = NSMenuItem()
@@ -216,6 +221,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         language.isEnabled = true
         set(copyUntyped, "Copy text that wasn't typed") { [weak self] in self?.actions.copyUntyped() }
         set(whatYouCanSay, "What you can say") { [weak self] in self?.actions.open(.help) }
+        set(guide, "Show the guide again") { [weak self] in self?.actions.showGuide() }
         set(settings, "Settings…") { [weak self] in self?.actions.open(.settings) }
         settings.keyEquivalent = ","
         settings.keyEquivalentModifierMask = [.command]
@@ -234,7 +240,8 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         quit.keyEquivalentModifierMask = [.command]
         for item in [
             openApp, ideaBoard, NSMenuItem.separator(), statusLine, noteLine, toggle, pasteLast, language, copyUntyped,
-            NSMenuItem.separator(), whatYouCanSay, settings, showPill, startAtLogin, NSMenuItem.separator(), quit,
+            NSMenuItem.separator(), whatYouCanSay, guide, settings, showPill, startAtLogin, NSMenuItem.separator(),
+            quit,
         ] {
             menu.addItem(item)
         }

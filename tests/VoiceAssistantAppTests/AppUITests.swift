@@ -474,7 +474,8 @@ final class AppUIRig {
     func makeUI(
         thumbFreeRunsToo: Bool = false,
         settings: AppSettings = AppSettings(),
-        window: (@MainActor (_ notice: @escaping @MainActor (String, Bool) -> Void) -> AppWindow)? = nil
+        window: (@MainActor (_ notice: @escaping @MainActor (String, Bool) -> Void) -> AppWindow)? = nil,
+        guide: (@MainActor (AppUI.GuideEvents) -> GuideShowing)? = nil
     ) {
         let events = AppUI.AppEvents(
             notice: notice, thumbFreeChanged: thumbFreeChanged, permissionsChanged: permissionsChanged,
@@ -483,6 +484,8 @@ final class AppUIRig {
         if let window {
             parts.window = window
         }
+
+        parts.guide = guide
 
         ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
     }

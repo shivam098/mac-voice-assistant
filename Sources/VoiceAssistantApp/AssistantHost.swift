@@ -117,6 +117,12 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// History (`HistoryStore`); nil keeps none.
     public let history: HistoryStore?
+
+    /// The first-run guide's practice boxes, which take dictation directly.
+    public let practice = PracticeHost()
+
+    /// The speech model dictation needs is loaded (downloaded first on the first run).
+    public var speechReady: Bool { englishModel.value != nil }
     let parts: HostParts
     let controller: InteractionController
     let catalog: AppCatalog
@@ -163,6 +169,10 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// When to look once for a word fixed by hand in the last dictation (`checkCorrection`), on the clock's time.
     let correctionCheckAt = Locked<TimeInterval?>(nil)
+
+    /// The guide's practice box the dictation being recorded goes to (`practice.active` as it started); nil: the app in
+    /// front.
+    let capturePractice = Locked<PracticeTarget?>(nil)
     let previewTask = Locked<Task<Void, Never>?>(nil)
     let queueTask = Locked<Task<Void, Never>?>(nil)
     let tickTask = Locked<Task<Void, Never>?>(nil)

@@ -16,8 +16,8 @@ final class MenuBarTests: XCTestCase {
             Self.shown(menu),
             [
                 "Open Voice Assistant", "Idea board", "—", "Starting…", "Start listening", "Paste last dictation",
-                "Dictation language (⌃⇧H)", "—", "What you can say", "Settings…", "Always show status pill",
-                "Start when I log in", "—", "Quit Voice Assistant",
+                "Dictation language (⌃⇧H)", "—", "What you can say", "Show the guide again", "Settings…",
+                "Always show status pill", "Start when I log in", "—", "Quit Voice Assistant",
             ])
         let font = try XCTUnwrap(items[0].attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
         XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.bold), "Open Voice Assistant is bold")

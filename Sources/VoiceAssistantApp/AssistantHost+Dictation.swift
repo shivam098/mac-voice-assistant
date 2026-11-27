@@ -79,6 +79,11 @@ extension AssistantHost {
             }
         }
 
+        capturePractice.value = practice.active
+        if capturePractice.value != nil {
+            Log.info("dictation for the guide's practice box")
+        }
+
         sounds.play(.startTyping)
         postActivity(DictationLabels.listening)
 
@@ -99,6 +104,7 @@ extension AssistantHost {
         }
 
         capturing.value = false
+        defer { capturePractice.value = nil }
 
         // "Transcribing…" straight away: stopping the live preview may wait for a pass that is still running.
         postActivity(cancel ? nil : DictationLabels.transcribing)
@@ -161,8 +167,33 @@ extension AssistantHost {
             pieces.append(TranscriptText.clean(result.text))
         }
 
-        try insertDictation(pieces.filter { !$0.isEmpty }.joined(separator: " "))
+        let text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
+        if let box = capturePractice.value {
+            try practiceDictation(text, box)
+            return
+        }
+
+        try insertDictation(text)
         correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
+    }
+
+    /// A dictation for the guide's practice box: laid out as the dictation key would type it into a box like it, and
+    /// given to the box. Nothing is typed, filed or kept.
+    private func practiceDictation(_ text: String, _ box: PracticeTarget) throws {
+        let laidOut: String
+        do {
+            laidOut = try controller.practiceDictation(text, into: box.target)
+        } catch is ControllerBusy {
+            enqueue { [self] in try practiceDictation(text, box) }
+            return
+        }
+
+        if DotNet.isNullOrWhiteSpace(laidOut) {
+            report(.info, "I didn't catch anything to type.")
+            return
+        }
+
+        box.insert(laidOut)
     }
 
     // MARK: Learning from corrections
@@ -185,6 +216,37 @@ extension AssistantHost {
         guard !listed.contains(where: { DotNet.equalsOrdinalIgnoreCase($0, found.to) }) else { return }
         Log.info("a word of the last dictation was fixed by hand: asking to add it")
         raise(wordSuggested, WordSuggestion(heard: found.from, word: found.to))
+    }
+
+    /// "What do you do?" in the first-run guide: the role's names and terms (ThumbFreeCore's `Professions`) are added
+    /// to "Words I use often" and spell dictation from the next one, and settings.json keeps the role and the words, as
+    /// Settings' Save does. `done` gets the words added (none when they were all there), through `post`; nil when
+    /// settings.json couldn't be saved.
+    public func addProfession(_ role: String, done: @escaping @Sendable ([String]?) -> Void) {
+        enqueue { [self] in
+            let added: [String]?
+            do {
+                var file = try AppSettings.loadForEdit(from: paths.settingsFile)
+                let before = file.dictationVocabulary
+                let words = SettingsModel.rows(Professions.addTo(before.joined(separator: "\n"), role))
+                file.profession = role
+                file.dictationVocabulary = words
+                try file.save(to: paths.settingsFile)
+                let new = words.filter { word in !before.contains { DotNet.equalsOrdinalIgnoreCase($0, word) } }
+                for word in new {
+                    controller.learnWord(word)
+                    raise(wordAdded, word)
+                }
+
+                added = new
+            } catch {
+                Log.warn("couldn't save a profession's words: \(Log.kind(of: error))")
+                report(.warning, "Couldn't save your field's words to the settings.")
+                added = nil
+            }
+
+            post { done(added) }
+        }
     }
 
     /// "Add": `word` is spelled that way from the next dictation, and added to "Words I use often" in settings.json.
@@ -271,6 +333,7 @@ extension AssistantHost {
                 if !Task.isCancelled && formatted != shown {
                     shown = formatted
                     raise(dictationPreview, formatted)
+                    capturePractice.value?.showLive(formatted.isEmpty ? nil : formatted)
                 }
             }
         } catch is CancellationError {
@@ -291,6 +354,7 @@ extension AssistantHost {
         }
 
         raise(dictationPreview, nil)
+        capturePractice.value?.showLive(nil)
     }
 
     // MARK: Paste last, and text that couldn't be typed

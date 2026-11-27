@@ -30,8 +30,9 @@ how to record results.
    them: open Voice Assistant once, then go to System Settings › Privacy & Security and choose **Open Anyway**.
    (Right-click › Open no longer works on macOS 15 and later. A `.dmg` downloaded with `gh` isn't marked as coming from
    the internet, so macOS may not ask at all.)
-5. **Permissions.** The window opens at Home, whose "Permissions needed" card lists what macOS hasn't allowed yet, each
-   with **Allow…**, which asks macOS (and then, since macOS asks only once, **Open System Settings**):
+5. **Permissions.** The first-run guide opens (afterwards, the window opens at Home). Its second step, like Home's
+   "Permissions needed" card, lists what macOS hasn't allowed yet, each with **Allow…**, which asks macOS (and then,
+   since macOS asks only once, **Open System Settings**):
    - the **microphone**, to hear "Hey Jarvis", commands and dictation;
    - **Accessibility** (System Settings › Privacy & Security › Accessibility), to read other apps' windows and
      buttons, to click them, and to press keys and type;
@@ -72,9 +73,9 @@ down.
 
 ### First run and permissions
 
-- [ ] **Open it the first time** (step 4 above). The window opens at Home with "Permissions needed" and an icon
-  appears in the menu bar (there's no Dock icon). In v0.1.0 the status pill is by the Dock; in the glass preview
-  the notch stays clear until an interaction.
+- [ ] **Open it the first time** (step 4 above). The first-run guide opens, and an icon appears in the menu bar
+  (there's no Dock icon). Skip it: the window opens at Home, with "Permissions needed" while something isn't allowed.
+  In v0.1.0 the status pill is by the Dock; in the glass preview the notch stays clear until an interaction.
 - [ ] **Watch the first run's download.** In v0.1.0 the pill shows progress; then macOS asks for the microphone. Allow it:
   the menu reports it's waiting for "Hey Jarvis", and macOS's orange microphone dot is on. Afterwards
   `ls ~/Library/Application\ Support/VoiceAssistant/models` lists `ggml-small.en-q8_0.bin` and
@@ -89,13 +90,34 @@ down.
 - [ ] **Open Voice Assistant again while it runs** (from Applications, or `open -a "Voice Assistant"`). No second copy
   starts: the running one opens its window.
 
+### The first-run guide
+
+Home's "Show the guide again", Settings' and the menu's open it again; to see it at launch, set `"guideDone": false` in
+settings.json and restart.
+
+- [ ] **Go through it with Next and Back.** Nine steps, the bar at the top filling as it goes. The permissions step
+  says "macOS allows everything Voice Assistant needs" once they're allowed, or lists what isn't with Allow…; back
+  from System Settings, it has caught up. The speech step's language choice switches dictation at once (the menu's
+  tick follows), and it shows the download until the model is ready.
+- [ ] **Try it, the email and the list.** Click in the box, tap the dictation key, speak, tap again: the words appear
+  under the box as they're heard ("Hearing: …"), then the text goes into the box, not into another app, and isn't in
+  History. The email is laid out like "Voice Assistant writes" beside it, with only 4 PM, and a tick says well done;
+  the list too. Click another app's window and dictate: it's typed there, not in the box.
+- [ ] **"Hey Jarvis" step.** Say "Hey Jarvis": the notch lights up and the step says "Jarvis heard you". While
+  listening is paused it offers Start listening.
+- [ ] **What do you do? › Developer.** A tick says what was added; Settings › Words I use often has them, and the next
+  dictation spells them that way without a restart.
+- [ ] **History step › Keep nothing, then Finish.** History is empty, Keep history is off on its page, and the window
+  opens at Home. Quit and reopen: the guide doesn't open again. Closing the guide with its close button counts as
+  done too.
+
 ### The menu bar and the pill
 
 - [ ] **Click the menu bar icon.** Its menu opens: Open Voice Assistant, Idea board, the status, Pause listening (or
   Start listening), Paste last dictation, Dictation language (English, Hindi + English — fast, and — accurate), What
-  you can say, Settings…, Always show status pill (Show expanded notch details in the glass preview), Start when I
-  log in and Quit Voice Assistant; Copy text that wasn't
-  typed shows only while there's some. The icon reads well on light and dark menu bars, and its dot follows the mode.
+  you can say, Show the guide again, Settings…, Always show status pill (Show expanded notch details in the glass
+  preview), Start when I log in and Quit Voice Assistant; Copy text that wasn't typed shows only while there's some.
+  The icon reads well on light and dark menu bars, and its dot follows the mode.
 - [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, History, Settings and
   What you can say.
 - [ ] **Use it for a while.** The menu follows standby and pause. The active bubble shows listening for a command,

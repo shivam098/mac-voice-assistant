@@ -33,18 +33,22 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    /// "Keep history": while it's off, `add` keeps nothing; turning it off deletes History.
+    /// "Keep history": while it's off, `add` keeps nothing; turning it off deletes History. `changed` says when it
+    /// changes.
     public var keeps: Bool {
         get { lock.withLock { keepsHistory } }
         set {
-            let cleared: Bool = lock.withLock {
+            let changes: Bool = lock.withLock {
+                guard keepsHistory != newValue else { return false }
                 keepsHistory = newValue
-                guard !newValue else { return false }
-                forgetAll()
+                if !newValue {
+                    forgetAll()
+                }
+
                 return true
             }
 
-            if cleared {
+            if changes {
                 changed.send(())
             }
         }

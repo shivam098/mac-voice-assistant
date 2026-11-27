@@ -382,6 +382,28 @@ final class SmartFormattingTests: XCTestCase {
         XCTAssertEqual("lines(Shift+Enter): Kubernetes is up", desktop.actions.last)
     }
 
+    // MARK: The first-run guide's practice boxes
+
+    /// A practice dictation is laid out for its box, after the text before its cursor, and nothing is typed, kept or
+    /// remembered.
+    func testAPracticeDictationIsLaidOutForItsBoxWithoutTypingAnything() throws {
+        let (desktop, controller) = make(box: DictationTarget(multiLine: true, textBefore: ""))
+        var kept: [String] = []
+        controller.onDictated = { text, _, _ in kept.append(text) }
+        let list = try controller.practiceDictation(
+            "things to do today: order groceries, go on a walk, and call mom.",
+            into: DictationTarget(multiLine: true, textBefore: "My notes."))
+        XCTAssertEqual(list, "\nThings to do today:\n- Order groceries.\n- Go on a walk.\n- Call mom.")
+        let sentence = try controller.practiceDictation(
+            "see you soon", into: DictationTarget(multiLine: true, textBefore: "Hello."))
+        XCTAssertEqual(sentence, " See you soon")
+        XCTAssertEqual(desktop.content, nil)
+        XCTAssertEqual(desktop.actions, [])
+        XCTAssertEqual(kept, [])
+        try controller.repeatLastTranscript()
+        XCTAssertEqual(desktop.actions, [], "nothing to paste again")
+    }
+
     // MARK: History
 
     /// History keeps what the dictation key typed, with its app, and what found no window to go in; never what a

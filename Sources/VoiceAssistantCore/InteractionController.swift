@@ -578,6 +578,18 @@ public final class InteractionController {
             resumesFullStop: resumes, holdsFullStop: holds, records: true)
     }
 
+    /// A dictation for the first-run guide's practice box: the text the dictation key would type into a box like
+    /// `target` (formatted, laid out and spaced from the text before its cursor), without typing it, filing it on the
+    /// board or keeping it (History, paste last, corrections). Throws `ControllerBusy` as `insertDictation` does.
+    public func practiceDictation(_ transcript: String, into target: DictationTarget) throws -> String {
+        guard beginCall("practiceDictation") else { throw ControllerBusy(call: "practiceDictation") }
+        defer { calls.leave() }
+        let formatted = formatDictation(transcript, target)
+        guard !formatted.isEmpty else { return "" }
+        return Insertion.withSpacing(
+            Insertion.normalizeLineEnds(target.textBefore), layOutDictation(formatted, target))
+    }
+
     /// The box still ends with the dictation key's last chat message in the same window, typed without its full stop:
     /// the dictation that follows it there types that full stop first.
     func resumesChatMessage(_ box: DictationTarget?) -> Bool {

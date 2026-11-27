@@ -44,10 +44,15 @@ protocol AppWindow: AnyObject {
 
     /// `word` was added to "Words I use often" (a correction's Add): Settings' box shows it too.
     func addedToWordList(_ word: String)
+
+    /// What Home's and Settings' "Show the guide again" do.
+    func setShowGuide(_ show: @escaping @MainActor () -> Void)
 }
 
 extension AppWindow {
     func addedToWordList(_ word: String) {}
+
+    func setShowGuide(_ show: @escaping @MainActor () -> Void) {}
 }
 
 extension MainWindow: AppWindow {
@@ -57,6 +62,11 @@ extension MainWindow: AppWindow {
 
     func addedToWordList(_ word: String) {
         model.settings.addedToWordList(word)
+    }
+
+    func setShowGuide(_ show: @escaping @MainActor () -> Void) {
+        model.home.showGuide = show
+        model.settings.showGuide = show
     }
 }
 
@@ -110,6 +120,24 @@ final class AppUI {
         /// The card asking to add a word fixed by hand to "Words I use often"; nil: never asked.
         var suggestionCard: (@MainActor (WordSuggestion, @escaping @MainActor (Bool) -> Void) -> ReminderCardWindow)?
             = nil
+
+        /// The first-run guide; nil: none.
+        var guide: (@MainActor (GuideEvents) -> GuideShowing)? = nil
+    }
+
+    /// What the first-run guide tells the app.
+    struct GuideEvents {
+        /// Finish or Skip: the window opens at Home.
+        var finished: @MainActor () -> Void
+
+        /// Its window closed.
+        var closed: @MainActor () -> Void
+
+        /// "Open Settings".
+        var openSettings: @MainActor () -> Void
+
+        /// Says something by the menu bar icon, with a warning sign when it's a warning.
+        var notice: @MainActor (String, Bool) -> Void
     }
 
     /// What the app (`AppController`) tells its UI.
@@ -142,12 +170,17 @@ final class AppUI {
     /// The card asking to add a word fixed by hand (`suggest`), while it shows.
     private(set) var suggestionCard: ReminderCardWindow?
 
+    /// The first-run guide, while it's open.
+    private(set) var guide: GuideShowing?
+
     /// How long the card stays unless it's answered.
     static let suggestionTime: TimeInterval = 15
 
     private let host: AssistantHost
     private let paths: AppPaths
     private let parts: Parts
+    /// settings.json said the guide was done, at launch.
+    private let guideDone: Bool
     private var badges: NumberBadges?
     private var subscriptions: [HostSubscription] = []
     private var closed = false
@@ -160,6 +193,7 @@ final class AppUI {
         self.host = host
         self.paths = paths
         self.parts = parts
+        guideDone = settings.guideDone
         let hasWakeControl = settings.wakeAndClickEffects && settings.wakeWordEnabled
         let wake: (@MainActor () -> Void)?
         if hasWakeControl { wake = { host.wakeFromNotch() } } else { wake = nil }
@@ -172,6 +206,7 @@ final class AppUI {
         window = parts.window({ [weak self] (message: String, warning: Bool) in
             self?.menuBar.showBalloon(message, warning: warning)
         })
+        window.setShowGuide { [weak self] in self?.showGuide() }
         reminders = ReminderCards(
             board: board,
             openBoard: { [weak self] in self?.window.showBoard(.reminders) },
@@ -199,9 +234,16 @@ final class AppUI {
         return KeyNames(dictation: settings.dictationKeyLabel, hotkeys: hotkeys)
     }
 
-    /// At launch the window opens at Home, unless the app started in the background (at login, or restarted with the
-    /// window closed); then too while macOS hasn't given a permission the assistant needs, so Home can ask for it.
+    /// At launch the first-run guide opens until it's been finished, skipped or closed once, as ThumbFree's does. Then
+    /// the window opens at Home, unless the app started in the background (at login, or restarted with the window
+    /// closed); then too while macOS hasn't given a permission the assistant needs, so Home can ask for it.
     func showAtLaunch(background: Bool) {
+        if !guideDone && parts.guide != nil {
+            Log.info("ui: the first-run guide opened")
+            showGuide()
+            return
+        }
+
         guard !background || window.permissionsNeeded else {
             Log.info("ui: the window stays closed (started in the background)")
             return
@@ -209,6 +251,27 @@ final class AppUI {
 
         Log.info(background ? "ui: window opened at Home for a missing permission" : "ui: window opened at Home")
         window.open(.home)
+    }
+
+    /// Opens the first-run guide, or brings it forward.
+    func showGuide() {
+        if let guide {
+            guide.bring()
+            return
+        }
+
+        guard let make = parts.guide else { return }
+        let events = GuideEvents(
+            finished: { [weak self] in
+                self?.guide?.close()
+                self?.window.open(.home)
+            },
+            closed: { [weak self] in self?.guide = nil },
+            openSettings: { [weak self] in self?.window.open(.settings) },
+            notice: { [weak self] message, warning in self?.menuBar.showBalloon(message, warning: warning) })
+        let guide = make(events)
+        self.guide = guide
+        guide.bring()
     }
 
     /// Takes the UI off the screen and stops listening to the host: the app is quitting. A note being edited on the
@@ -219,6 +282,7 @@ final class AppUI {
         // What's being typed on the board is kept before anything goes (the board saves at once).
         window.finishEditing()
         reminders.stop()
+        guide?.close()
         for subscription in subscriptions {
             subscription.cancel()
         }
@@ -251,6 +315,7 @@ final class AppUI {
             copyUntyped: { host.copyUntypedText() },
             setPillAlwaysShown: { [weak self] shown in self?.pill.minimized = !shown },
             setStartsAtLogin: parts.startAtLogin.set,
+            showGuide: { [weak self] in self?.showGuide() },
             quit: parts.quit,
             state: { [weak self] in self?.menuState ?? MenuState() })
     }
@@ -264,10 +329,14 @@ final class AppUI {
         keep(host.activity.subscribe { [weak self] activity in
             MainActor.assumeIsolated {
                 self?.pill.showMode(activity.mode, activity: activity.label)
+                self?.guide?.showActivity(activity)
             }
         })
         keep(host.woke.subscribe { [weak self] _ in
-            MainActor.assumeIsolated { self?.pill.woke() }
+            MainActor.assumeIsolated {
+                self?.pill.woke()
+                self?.guide?.woke()
+            }
         })
         keep(host.dictationPreview.subscribe { [weak self] text in
             MainActor.assumeIsolated { self?.pill.showPreview(text) }
@@ -316,7 +385,10 @@ final class AppUI {
             MainActor.assumeIsolated { self?.showThumbFreeWarning(clash) }
         })
         keep(app.permissionsChanged.subscribe { [weak self] _ in
-            MainActor.assumeIsolated { self?.window.refreshPermissions() }
+            MainActor.assumeIsolated {
+                self?.window.refreshPermissions()
+                self?.guide?.refreshPermissions()
+            }
         })
         keep(app.showRequested.subscribe { [weak self] _ in
             MainActor.assumeIsolated { self?.window.bring() }
@@ -364,6 +436,7 @@ final class AppUI {
     private func languageChanged(_ language: DictationLanguage) {
         pill.setDictationLanguage(hinglish: language.hinglish, accurate: language.accurate)
         window.setDictationLanguage(hinglish: language.hinglish, accurate: language.accurate)
+        guide?.setDictationLanguage(hinglish: language.hinglish, accurate: language.accurate)
     }
 
     /// The pill was minimized or brought back: its state flag, and the first word on what minimizing does.
@@ -385,16 +458,25 @@ final class AppUI {
 extension AppUI.Parts {
     /// The app's: the menu bar item, the window on the assistant host and its AI brain, reminder cards with the Mac's
     /// alert sound, the login item, quitting, and the number badges over other apps.
-    /// "Keep history" changed on History's page: settings.json keeps it.
+    /// "Keep history" changed on History's page or in the guide: settings.json keeps it.
     @MainActor
     static func saveKeepHistory(_ on: Bool, paths: AppPaths, notice: @MainActor (String, Bool) -> Void) {
+        saveSetting("Keep history", paths: paths, notice: notice) { $0.keepHistory = on }
+    }
+
+    /// Changes one setting in settings.json as it is now, keeping the rest; says so by the menu bar icon when it can't.
+    @MainActor
+    static func saveSetting(
+        _ name: String, paths: AppPaths, notice: @MainActor (String, Bool) -> Void,
+        _ change: (inout AppSettings) -> Void
+    ) {
         do {
             var file = try AppSettings.loadForEdit(from: paths.settingsFile)
-            file.keepHistory = on
+            change(&file)
             try file.save(to: paths.settingsFile)
         } catch {
-            Log.warn("couldn't save Keep history: \(Log.kind(of: error))")
-            notice("Couldn't save Keep history: \(error.localizedDescription)", true)
+            Log.warn("couldn't save \(name): \(Log.kind(of: error))")
+            notice("Couldn't save \(name): \(error.localizedDescription)", true)
         }
     }
 
@@ -423,6 +505,19 @@ extension AppUI.Parts {
             startAtLogin: startAtLogin,
             quit: { NSApp.terminate(nil) },
             badges: { MarkerOverlay() },
-            suggestionCard: { suggestion, answer in WordSuggestionPanel(suggestion, answer: answer) })
+            suggestionCard: { suggestion, answer in WordSuggestionPanel(suggestion, answer: answer) },
+            guide: { events in
+                let model = GuideModel(
+                    assistant: host, keys: keys, settings: settings, history: host.history,
+                    saveDone: {
+                        AppUI.Parts.saveSetting("that the guide is done", paths: paths, notice: events.notice) {
+                            $0.guideDone = true
+                        }
+                    },
+                    saveKeepHistory: { on in AppUI.Parts.saveKeepHistory(on, paths: paths, notice: events.notice) },
+                    finished: events.finished)
+                model.openSettings = events.openSettings
+                return GuideWindow(model: model, closed: events.closed)
+            })
     }
 }

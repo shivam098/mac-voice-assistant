@@ -50,7 +50,9 @@ public final class HistoryModel: ObservableObject {
         !keep ? Self.off : entries.isEmpty ? Self.empty : Self.noMatch
     }
 
+    /// Reads History again, and Keep history, which the first-run guide may have changed.
     public func refresh() {
+        keep = store.keeps
         entries = store.entries()
         if let copied, !entries.contains(copied) {
             self.copied = nil

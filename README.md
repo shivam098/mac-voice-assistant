@@ -47,9 +47,9 @@ for macOS 13 or later, on Apple silicon and Intel Macs; the AI brain needs Apple
    The release's notes say what's in it and what isn't done yet.
 2. Open the `.dmg` and drag Voice Assistant to Applications. Test builds are signed ad hoc, not by Apple, so the first
    time, open it, then choose System Settings › Privacy & Security › **Open Anyway**.
-3. Give it the microphone and Accessibility: the window opens at Home, whose "Permissions needed" card lists what
-   macOS hasn't allowed yet, each with a button that asks macOS. The first run downloads the speech models (about
-   265 MB).
+3. A first-run guide opens: it asks for the microphone and Accessibility (each with a button that asks macOS), shows
+   the speech models downloading (about 265 MB), and has you try dictation in its own boxes, an email and a list
+   among them, and "Hey Jarvis". Every step can be skipped; Home, Settings and the menu offer the guide again.
 
 [docs/testing.md](docs/testing.md) has each step, the checklist to test it with, and how to report a problem.
 
