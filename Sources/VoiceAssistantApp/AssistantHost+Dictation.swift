@@ -54,8 +54,10 @@ extension AssistantHost {
         // Phrases voice listening finished before the key was tapped (still queued) are dropped, not run mid-recording.
         generation.update { $0 += 1 }
         capturing.value = true
-        captureModel = english
-        var previewModel: SpeechModel? = english
+        // English dictation's own model once it's loaded; Whisper small.en until then.
+        let englishDictation = dictationModel.value ?? english
+        captureModel = englishDictation
+        var previewModel: SpeechModel? = englishDictation
         if hinglishOn.value {
             let chosen = hinglishForTyping()
             if accurateOn.value && accurateModel.value == nil {
@@ -138,13 +140,18 @@ extension AssistantHost {
         }
 
         guard let model = captureModel ?? englishModel.value, audio.count >= Self.sampleRate / 4 else { return }
+
+        // Whisper hears 14 s at a time; English dictation's own model as much as its spec allows (Parakeet 30 s), as
+        // ThumbFree does: longer pieces keep its punctuation's context.
+        let spec = model === dictationModel.value ? settings.englishDictationModel.spec : nil
+        let maxMs = spec.map { $0.maxPieceSamples * 1000 / Self.sampleRate } ?? 14000
         let chunks: [[Float]]
         if let detector = detector.value {
             let speech = try await Blocking.run { try detector.detect(audio) }
-            chunks = SpeechSegments.chunk(audio, speech, sampleRate: Self.sampleRate, maxMs: 14000, padMs: 200)
+            chunks = SpeechSegments.chunk(audio, speech, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 200)
         } else {
             let all = [SpeechRegion(start: 0, end: Double(audio.count) / Double(Self.sampleRate))]
-            chunks = SpeechSegments.chunk(audio, all, sampleRate: Self.sampleRate, maxMs: 14000, padMs: 0)
+            chunks = SpeechSegments.chunk(audio, all, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 0)
         }
 
         if chunks.isEmpty {
@@ -156,7 +163,8 @@ extension AssistantHost {
         for chunk in chunks {
             let result = try await transcribe(model, chunk)
             let which = model === accurateModel.value
-                ? " model=hinglish-accurate" : model === hinglishModel.value ? " model=hinglish" : ""
+                ? " model=hinglish-accurate" : model === hinglishModel.value ? " model=hinglish"
+                : spec.map { " model=\($0.id)" } ?? ""
             let audioMs = chunk.count * 1000 / Self.sampleRate
             Log.info("dictation chunk audio=\(audioMs)ms asr=\(Self.ms(result.elapsed))ms\(which)")
             if model === accurateModel.value && isPromptEcho(result.text) {
@@ -510,6 +518,90 @@ extension AssistantHost {
         // Freeing waits for a pass in progress, so it happens off the queue.
         DispatchQueue.global(qos: .utility).async { model.close() }
         Log.info("hinglish-accurate model unloaded")
+    }
+
+    /// Downloads (the first time) and loads English dictation's model in the background (`englishDictationModel`), so
+    /// dictation and commands keep working with Whisper small.en meanwhile. Nothing for Whisper itself.
+    func ensureDictationModelLoading() {
+        guard settings.englishDictationModel.spec != nil else { return }
+        hinglishGate.withLock {
+            if dictationModel.value == nil && dictationLoad == nil {
+                dictationLoad = Task.detached { [self] in await loadDictationModel() }
+            }
+        }
+    }
+
+    private func loadDictationModel() async {
+        let choice = settings.englishDictationModel
+        guard let spec = choice.spec else { return }
+        defer {
+            // Allows another try after a failure.
+            hinglishGate.withLock { dictationLoad = nil }
+        }
+
+        let models = parts.models
+        let downloading = !models.isInstalled(spec)
+        if downloading {
+            Log.info("downloading \(spec.id)")
+            report(
+                .info,
+                "Downloading the English dictation model (\(choice.name), about \(choice.downloadSize), one time)… "
+                    + "Dictation uses Whisper small.en meanwhile.")
+            do {
+                let lastTenth = Locked(0)
+                try await models.download(spec) { [weak self] percent in
+                    guard let self, percent / 10 > lastTenth.value && percent < 100 else { return }
+                    lastTenth.value = percent / 10
+                    self.report(.info, "Downloading the English dictation model… \(percent)%")
+                }
+
+                Log.info("downloaded \(spec.id)")
+            } catch is CancellationError {
+                Log.info("download of \(spec.id) cancelled")
+                return
+            } catch {
+                Log.error("download of \(spec.id) failed: \(Log.kind(of: error))")
+                report(
+                    .error,
+                    "Couldn't download the English dictation model, so dictation uses Whisper small.en. Check the "
+                        + "internet connection and restart Voice Assistant.")
+                return
+            }
+        }
+
+        do {
+            let started = parts.clock()
+            let speech = parts.speech
+            let directory = models.directory(of: spec)
+            let threads = settings.threads
+            let model = try await Blocking.run(cancellable: false) {
+                try speech.loadDictationModel(spec, from: directory, threads: threads)
+            }
+
+            do {
+                // Not cancellable: the recognizer runs to its end, which must come before the model is freed.
+                _ = try await transcribe(model, Self.silence, cancellable: false)
+            } catch {
+                model.close()
+                throw error
+            }
+
+            if Task.isCancelled {
+                // The app is quitting.
+                model.close()
+                return
+            }
+
+            dictationModel.value = model
+            Log.info("\(spec.id) loaded in \(Self.ms(parts.clock() - started)) ms")
+            if downloading {
+                report(.success, "English dictation now uses \(choice.name).")
+            }
+        } catch is CancellationError {
+        } catch {
+            Log.error("\(spec.id) load failed: \(Log.kind(of: error))")
+            report(.error, "Couldn't load the English dictation model, so dictation uses Whisper small.en.")
+        }
     }
 
     /// Downloads (the first time) and loads the Hindi + English model or models in the background, so commands keep

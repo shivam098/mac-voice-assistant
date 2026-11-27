@@ -27,9 +27,10 @@ public struct ModelDownloader: Sendable {
         "ggml-base.en.bin", whisperCpp + "ggml-base.en.bin",
         "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002", 147_964_211)
 
-    /// Every model it can download, in Windows' order: the English models above, then Silero and the two Hindi +
-    /// English models (Oriserve's, from windows-voice-assistant's releases), which are ThumbFreeCore's own catalog
-    /// entries: ThumbFree uses the same files, addresses and hashes.
+    /// Every model file it can download by name, in Windows' order: the English models above, then Silero and the two
+    /// Hindi + English models (Oriserve's, from windows-voice-assistant's releases), which are ThumbFreeCore's own
+    /// catalog entries: ThumbFree uses the same files, addresses and hashes. English dictation's models
+    /// (`EnglishDictationModel`) are ThumbFree's too, and download whole, into their own folders, as `ModelSpec`s.
     public static let catalog: [ModelFile] = [
         smallEnglish, baseEnglishQ8, baseEnglish, ModelCatalog.vad, ModelCatalog.hinglish.files[0],
         ModelCatalog.hinglishAccurate.files[0],
@@ -77,6 +78,24 @@ public struct ModelDownloader: Sendable {
 
         let last = LastPercent()
         try await store.download(file) { bytes in
+            let percent = bytes.total > 0 ? Int(bytes.done * 100 / bytes.total) : 0
+            if last.change(to: percent) {
+                progress(percent)
+            }
+        }
+    }
+
+    /// Whether every file of a ThumbFree model is here or in ThumbFree's folder.
+    public func isInstalled(_ spec: ModelSpec) -> Bool { store.isInstalled(spec) }
+
+    /// The folder `spec` loads from: ThumbFree's when it has it, else Voice Assistant's.
+    public func directory(of spec: ModelSpec) -> String { store.directoryOf(spec) }
+
+    /// Downloads what's missing of a ThumbFree model (its files, each checked against its SHA-256), reporting whole
+    /// percents of all of it, each once.
+    public func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws {
+        let last = LastPercent()
+        try await store.download(spec) { bytes in
             let percent = bytes.total > 0 ? Int(bytes.done * 100 / bytes.total) : 0
             if last.change(to: percent) {
                 progress(percent)

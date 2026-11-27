@@ -187,6 +187,10 @@ public protocol SpeechDetecting: AnyObject, Sendable {
 public protocol SpeechEngine: AnyObject, Sendable {
     func loadModel(at path: String, options: WhisperOptions) throws -> SpeechModel
 
+    /// One of ThumbFree's dictation models (Parakeet, or the streaming one) from its folder, with `threads` decoding
+    /// threads.
+    func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel
+
     /// The same loaded model with other options, without a second copy in memory (C#'s `WithOptions`).
     func variant(of model: SpeechModel, options: WhisperOptions) throws -> SpeechModel
 
@@ -215,6 +219,17 @@ public final class WhisperSpeech: SpeechEngine, @unchecked Sendable {
         WhisperModel(try load(path, Self.recognizerOptions(options)))
     }
 
+    public func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel {
+        switch spec.engine {
+        case .parakeet:
+            return RecognizerModel(try ParakeetRecognizer.load(directory, threads: threads))
+        case .streaming:
+            return RecognizerModel(try StreamingRecognizer.load(directory, threads: threads))
+        case .whisper:
+            throw SpeechError.invalidData("Whisper models load with loadModel.")
+        }
+    }
+
     /// The same loaded model with `options`, without loading it again (Whisper.net's `WithOptions`, ThumbFreeSpeech's
     /// `withOptions`): the standby check runs small.en with its own options and decoding state, sharing the model's
     /// weights, which are freed once both have closed.
@@ -239,6 +254,25 @@ public final class WhisperSpeech: SpeechEngine, @unchecked Sendable {
         RecognizerOptions(
             threads: options.threads, audioContextSize: options.audioContextSize, prompt: options.prompt,
             maxTokens: options.maxTokens, temperatureFallback: options.temperatureFallback)
+    }
+}
+
+/// One of ThumbFreeSpeech's recognizers as a `SpeechModel`: its text, and how long it took. It has no probability.
+final class RecognizerModel: SpeechModel, @unchecked Sendable {
+    private let recognizer: Recognizer
+
+    init(_ recognizer: Recognizer) {
+        self.recognizer = recognizer
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        let started = ProcessInfo.processInfo.systemUptime
+        let text = try recognizer.transcribe(samples, preview: false) ?? ""
+        return Transcription(text: text, elapsed: ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    func close() {
+        recognizer.close()
     }
 }
 
@@ -306,6 +340,15 @@ public protocol ModelFiles: Sendable {
 
     /// Downloads `name`, reporting whole percents. Throws a `DownloadError`, or `CancellationError`.
     func download(_ name: String, progress: @escaping @Sendable (Int) -> Void) async throws
+
+    /// Whether every file of a ThumbFree model is on this Mac, in Voice Assistant's folder or ThumbFree's.
+    func isInstalled(_ spec: ModelSpec) -> Bool
+
+    /// The folder `spec` loads from.
+    func directory(of spec: ModelSpec) -> String
+
+    /// Downloads what's missing of `spec`, reporting whole percents. Throws a `DownloadError`, or `CancellationError`.
+    func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws
 }
 
 extension ModelDownloader: ModelFiles {

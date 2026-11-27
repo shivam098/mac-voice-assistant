@@ -158,6 +158,10 @@ public final class AssistantHost: @unchecked Sendable {
     let accurateOn: Locked<Bool>
     let englishModel = Locked<SpeechModel?>(nil)
     let speechFailure = Locked<String?>(nil)
+
+    /// English dictation's own model (`AppSettings.englishDictationModel`), once it's loaded; until then, and for
+    /// Whisper, dictation is heard with `englishModel`.
+    let dictationModel = Locked<SpeechModel?>(nil)
     let wakeModel = Locked<SpeechModel?>(nil)
     let detector = Locked<SpeechDetecting?>(nil)
     let hinglishModel = Locked<SpeechModel?>(nil)
@@ -188,10 +192,11 @@ public final class AssistantHost: @unchecked Sendable {
     let brainDownloadFailure = Locked<String?>(nil)
     let hadUntypedText = Locked(false)
 
-    /// The Hindi + English models' loads, behind `hinglishGate`.
+    /// The Hindi + English models' loads, and English dictation's, behind `hinglishGate`.
     let hinglishGate = NSLock()
     var hinglishLoad: Task<Void, Never>?
     var accurateLoad: Task<Void, Never>?
+    var dictationLoad: Task<Void, Never>?
 
     // The queue's own (only queue items use them).
     var captureStartedMicrophone = false
@@ -403,14 +408,16 @@ public final class AssistantHost: @unchecked Sendable {
         queue.finish()
         let running = queueTask.value
         running?.cancel()
-        let loads = hinglishGate.withLock { (hinglishLoad, accurateLoad) }
+        let loads = hinglishGate.withLock { (hinglishLoad, accurateLoad, dictationLoad) }
         loads.0?.cancel()
         loads.1?.cancel()
+        loads.2?.cancel()
         let queueDone = await Blocking.finished(running, within: 5)
         let previewDone = await Blocking.finished(preview, within: 5)
         let fastDone = await Blocking.finished(loads.0, within: 5)
         let accurateDone = await Blocking.finished(loads.1, within: 5)
-        let drained = queueDone && previewDone && fastDone && accurateDone
+        let dictationDone = await Blocking.finished(loads.2, within: 5)
+        let drained = queueDone && previewDone && fastDone && accurateDone && dictationDone
         parts.brain?.shutdown()
         await parts.microphone.stop()
         sounds.close()
@@ -418,6 +425,7 @@ public final class AssistantHost: @unchecked Sendable {
             // The standby check shares the English model's weights, which are freed once both have closed.
             wakeModel.value?.close()
             englishModel.value?.close()
+            dictationModel.value?.close()
             hinglishModel.value?.close()
             accurateModel.value?.close()
             detector.value?.close()
@@ -647,6 +655,7 @@ public final class AssistantHost: @unchecked Sendable {
             ensureHinglishLoading()
         }
 
+        ensureDictationModelLoading()
         if let brain = parts.brain, brain.availability == .sleeping {
             // Loads in the background (about 10 s) so the first request is quick.
             brain.warmUp()

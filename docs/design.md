@@ -80,7 +80,11 @@ This page records the Mac decisions made since, the shape of the code, and the o
 
 ## Speech
 
-- **Dictation** uses ThumbFree's models and engines (Kroko, Parakeet, and the Hindi + English Whisper models).
+- **Dictation** uses ThumbFree's models and engines. English is heard with the model `englishDictationModel` names:
+  Standard, Parakeet 110M (the default); Accurate, Parakeet 0.6B; Live, Kroko (typed when you finish, until live
+  typing); or Whisper, the commands' small.en. ThumbFree's models download once, in the background, into their own
+  folders (or are used from ThumbFree's), and dictation uses small.en until they're ready. Their pieces are up to 30 s,
+  as in ThumbFree; Whisper's are 14 s. Hindi + English uses its own Whisper models.
 - **"Hey Jarvis" and commands** start on whisper.cpp with the same `small.en` model and Silero filter as Windows, so the
   command measurements in
   [BENCHMARKS.md](https://github.com/shivam098/windows-voice-assistant/blob/main/docs/BENCHMARKS.md) carry over.

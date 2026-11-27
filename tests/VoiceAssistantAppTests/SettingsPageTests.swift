@@ -24,7 +24,8 @@ final class SettingsPageTests: XCTestCase {
             model.fields.map(\.id),
             [
                 "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
-                "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "smartFormatting",
+                "englishDictationModel", "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation",
+                "smartFormatting",
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
                 "dictationLanguageHotkey", "brainEnabled", "brainKeepLoadedMinutes",
@@ -34,6 +35,13 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(field("pushToTalk").text, "True")
         XCTAssertEqual(field("dictationKey").input, .choice(["Fn (🌐)", "Right Option"]))
         XCTAssertEqual(field("dictationKey").text, "Right Option")
+        XCTAssertEqual(field("englishDictationModel").input, .choice(["Standard", "Accurate", "Whisper small.en"]))
+        XCTAssertEqual(field("englishDictationModel").text, "Standard")
+        XCTAssertEqual(
+            field("englishDictationModel").hint,
+            "Standard is NVIDIA Parakeet 110M (a 136 MB download); Accurate is Parakeet 0.6B (661 MB; slower, and needs "
+                + "6 GB+ of memory); Whisper small.en is what voice commands use. A model downloads once, in the "
+                + "background, and dictation uses Whisper small.en until it's ready.")
         XCTAssertEqual(field("insertMethod").text, "Type", "chosen case aside, as Windows' combo box")
         XCTAssertEqual(field("awakeSeconds").text, "45")
         XCTAssertEqual(field("hotkey").text, "Ctrl+Shift+Space", "as settings.json writes it")
@@ -53,6 +61,23 @@ final class SettingsPageTests: XCTestCase {
             fromWindows.macHotkey, fromWindows.macPasteLastHotkey, fromWindows.macDictationLanguageHotkey,
         ]
         XCTAssertEqual(registered.map { AppSettings.hotkeyLabel($0) }, ["⌃⇧Space", "⌃⇧Z", "⌃⇧H"], "as the hint says")
+    }
+
+    @MainActor
+    func testTheEnglishDictationModelSavesItsNameAndOffersLiveOnlyWhenTheFileChoseIt() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        model.fields[model.index("englishDictationModel")].text = "Whisper small.en"
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).englishDictationModel, .whisper)
+        XCTAssertTrue(TestFiles.text(rig.paths.settingsFile).contains(#""englishDictationModel": "Whisper""#))
+
+        var live = AppSettings()
+        live.englishDictationModel = .live
+        let chosen = rig.settings(live).fields.first { $0.id == "englishDictationModel" }
+        XCTAssertEqual(chosen?.input, .choice(["Standard", "Accurate", "Live", "Whisper small.en"]))
+        XCTAssertEqual(chosen?.text, "Live")
     }
 
     @MainActor

@@ -606,6 +606,104 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    func testEnglishDictationDownloadsItsModelThenTypesWithItAndQuittingFreesIt() async throws {
+        var settings = HostRig.settings()
+        settings.englishDictationModel = .standard
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        _ = await rig.startListening()
+
+        let ready = await eventually { rig.log.messages.contains("English dictation now uses Parakeet 110M.") }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(rig.models.downloads, ["en-parakeet-110m"])
+        XCTAssertEqual(
+            rig.log.messages.filter { $0.hasPrefix("Downloading the English") },
+            [
+                "Downloading the English dictation model (Parakeet 110M, about 136 MB, one time)… Dictation uses "
+                    + "Whisper small.en meanwhile.",
+                "Downloading the English dictation model… 50%",
+            ])
+        XCTAssertEqual(
+            rig.speech.dictationLoaded, ["en-parakeet-110m from \(rig.paths.models)/en-parakeet-110m with 4 threads"])
+
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.dictation.hears("hello from parakeet")
+        rig.host.endDictationCapture(cancel: false)
+
+        let typed = await eventually { rig.desktop.typed.count == 1 }
+        XCTAssertTrue(typed)
+        XCTAssertEqual(rig.desktop.typed, [DictationFormatter(settings.dictationOptions).format("hello from parakeet")])
+        XCTAssertEqual(rig.speech.english.calls, [])
+        await rig.close()
+        XCTAssertTrue(rig.speech.dictation.closed)
+    }
+
+    func testAnEnglishDictationModelOnThisMacLoadsWithoutADownloadAndHears30SecondsAtATime() async throws {
+        var settings = HostRig.settings()
+        settings.englishDictationModel = .accurate
+        settings.livePreview = false
+        let rig = HostRig(settings: settings, present: [FakeModels.small, FakeModels.vad, "en-parakeet-0.6b"])
+        _ = await rig.startListening()
+        let loaded = await eventually { rig.host.dictationModel.value != nil }
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(rig.models.downloads, [])
+        XCTAssertFalse(rig.log.messages.contains { $0.contains("English dictation") }, "nothing to say")
+
+        // Whisper would hear 20 s in two pieces.
+        rig.host.beginDictationCapture(1)
+        _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        rig.microphone.feed(TestAudio.tone(20))
+        rig.speech.dictation.always = "a long thought"
+        rig.host.endDictationCapture(cancel: false)
+
+        let typed = await eventually { rig.desktop.typed.count == 1 }
+        XCTAssertTrue(typed)
+        XCTAssertEqual(rig.speech.dictation.calls, [20 * 16_000])
+        XCTAssertEqual(rig.speech.english.calls, [])
+        await rig.close()
+    }
+
+    func testWhenEnglishDictationsModelCantBeHadWhisperTypes() async throws {
+        var settings = HostRig.settings()
+        settings.englishDictationModel = .standard
+        settings.livePreview = false
+        let offline = HostRig(settings: settings)
+        offline.models.failsDownloads = true
+        _ = await offline.startListening()
+        let failed = await eventually {
+            offline.log.messages.contains(
+                "Couldn't download the English dictation model, so dictation uses Whisper small.en. Check the "
+                    + "internet connection and restart Voice Assistant.")
+        }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(offline.speech.dictationLoaded, [])
+
+        offline.host.beginDictationCapture(1)
+        _ = await eventually { offline.log.labels.contains(DictationLabels.listening) }
+        offline.microphone.feed(TestAudio.tone(1))
+        offline.speech.english.hears("hello from whisper")
+        offline.host.endDictationCapture(cancel: false)
+        let typed = await eventually { offline.desktop.typed.count == 1 }
+        XCTAssertTrue(typed)
+        XCTAssertEqual(
+            offline.desktop.typed, [DictationFormatter(settings.dictationOptions).format("hello from whisper")])
+        XCTAssertEqual(offline.speech.dictation.calls, [])
+        await offline.close()
+
+        let damaged = HostRig(settings: settings, present: [FakeModels.small, FakeModels.vad, "en-parakeet-110m"])
+        damaged.speech.dictationFails = true
+        _ = await damaged.startListening()
+        let couldntLoad = await eventually {
+            damaged.log.messages.contains(
+                "Couldn't load the English dictation model, so dictation uses Whisper small.en.")
+        }
+        XCTAssertTrue(couldntLoad)
+        XCTAssertNil(damaged.host.dictationModel.value)
+        await damaged.close()
+    }
+
     func testTextThatCouldntBeTypedIsCopiedOnRequest() async throws {
         let rig = HostRig()
         _ = await rig.startListening()

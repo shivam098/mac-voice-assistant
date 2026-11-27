@@ -291,6 +291,26 @@ public final class SettingsModel: ObservableObject {
     /// How text is inserted.
     nonisolated static let insertMethods = ["Paste", "Type"]
 
+    /// Under the English dictation model: what each choice is.
+    nonisolated static let englishDictationHint =
+        "Standard is NVIDIA Parakeet 110M (a \(EnglishDictationModel.standard.downloadSize) download); Accurate is "
+        + "Parakeet 0.6B (\(EnglishDictationModel.accurate.downloadSize); slower, and needs 6 GB+ of memory); Whisper "
+        + "small.en is what voice commands use. A model downloads once, in the background, and dictation uses Whisper "
+        + "small.en until it's ready."
+
+    /// What the English dictation model's menu shows for `model`.
+    nonisolated static func englishDictationChoice(_ model: EnglishDictationModel) -> String {
+        model == .whisper ? "Whisper small.en" : model.settingsName
+    }
+
+    /// The English dictation models offered. Live (Kroko) only when settings.json already has it: it isn't offered
+    /// until it types as you speak.
+    nonisolated static func englishDictationChoices(_ settings: AppSettings) -> [String] {
+        let offered: [EnglishDictationModel] = settings.englishDictationModel == .live
+            ? [.standard, .accurate, .live, .whisper] : [.standard, .accurate, .whisper]
+        return offered.map(englishDictationChoice)
+    }
+
     /// Under the hotkeys: how settings.json writes the Mac's keys, and that Windows' three default chords, which a
     /// settings.json copied from Windows holds, mean the Mac's defaults (`AppSettings.macHotkey`), Alt or not.
     nonisolated static let hotkeyHint =
@@ -321,6 +341,16 @@ public final class SettingsModel: ObservableObject {
                 write: { (settings: inout AppSettings, text: String) in
                     let rightOption = text == dictationKeys[1]
                     settings.dictationKey = rightOption ? FnTapKeys.TapKey.rightOption : FnTapKeys.TapKey.fn
+                }))
+        fields.append(
+            Field(
+                "englishDictationModel", "English dictation model", hint: englishDictationHint,
+                .choice(englishDictationChoices(settings)),
+                text: englishDictationChoice(settings.englishDictationModel),
+                write: { (settings: inout AppSettings, text: String) in
+                    if let model = EnglishDictationModel.allCases.first(where: { englishDictationChoice($0) == text }) {
+                        settings.englishDictationModel = model
+                    }
                 }))
         fields.append(
             number(
@@ -630,9 +660,9 @@ struct SettingsContent: View {
 
             section("Dictation") {
                 rows(
-                    "pushToTalk", "dictationKey", "maxDictationSeconds", "livePreview", "removeFillerWords",
-                    "spokenPunctuation", "smartFormatting", "casualChatStyle", "insertMethod", "dictationEndSilenceMs",
-                    "profession", "dictationVocabulary", "replacements", "snippets")
+                    "pushToTalk", "dictationKey", "englishDictationModel", "maxDictationSeconds", "livePreview",
+                    "removeFillerWords", "spokenPunctuation", "smartFormatting", "casualChatStyle", "insertMethod",
+                    "dictationEndSilenceMs", "profession", "dictationVocabulary", "replacements", "snippets")
             }
 
             section("Voice commands") {

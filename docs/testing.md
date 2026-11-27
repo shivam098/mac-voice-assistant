@@ -53,7 +53,10 @@ how to record results.
    dictate with Right Option instead: quit Voice Assistant, set `"dictationKey": "RightOption"` in its settings.json,
    and open it again.
 8. **The first run downloads the speech models:** Whisper small.en (about 264 MB) and the Silero voice detector (under
-   1 MB), with the progress in the pill. The Hindi + English model (82 MB) downloads the first time you choose it, and
+   1 MB), with the progress in the pill. Then English dictation's model, Parakeet 110M (136 MB), downloads in the
+   background, saying how far it has got every 10%; dictation uses Whisper small.en until "English dictation now uses
+   Parakeet 110M." Settings › English dictation model offers Accurate (Parakeet 0.6B, 661 MB) and Whisper small.en (no
+   download) instead. The Hindi + English model (82 MB) downloads the first time you choose it, and
    the accurate one (874 MB) the first time you choose that. Models ThumbFree for Mac has already downloaded are used
    from its folder instead. The AI brain is a separate, optional 2.4 GB download, from Settings.
 9. **Its files:** `settings.json`, `board.json` (the idea board), `learned.json` (what it has learned),
@@ -213,6 +216,12 @@ settings.json and restart.
 - [ ] **With Right Option as the key** (step 7 above): tap, speak, tap works the same, and Option+letter (é) doesn't
   start dictation.
 - [ ] **Dictate for a minute or two.** It's all typed.
+- [ ] **English dictation's model.** After the first run's "English dictation now uses Parakeet 110M.",
+  `ls ~/Library/Application\ Support/VoiceAssistant/models` also lists `parakeet-tdt-110m`, and each dictation's line
+  in the log ends `model=en-parakeet-110m`. Dictate the email and the list above, and a name from Words I use often.
+  Then Settings › English dictation model › Accurate, Save and restart: it downloads 661 MB, or uses ThumbFree for Mac's
+  copy without downloading. And Whisper small.en: nothing downloads, and the log's lines have no `model=`. Which typed
+  your words best, and how long did each take after the second tap?
 - [ ] **Dictate into TextEdit with the dictation key, then open the window's History.** It's at the top, under
   "TextEdit · Today" and the time. Clicking it shows Copied and ⌘V pastes it; the search box finds it by any of its
   words; right-click › Delete removes it. Quit and reopen: History is as it was. What "Hey Jarvis, start typing" types

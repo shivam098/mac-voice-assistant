@@ -172,17 +172,18 @@ final class SettingsTests: XCTestCase {
       "smartFormatting": true,
       "casualChatStyle": true,
       "keepHistory": true,
-      "guideDone": false
+      "guideDone": false,
+      "englishDictationModel": "Standard"
     }
     """#
 
     /// Windows' file as the Mac writes it back: the same, with the Mac's settings (its display effects, the dictation
-    /// key, smart formatting) added at the end.
+    /// key, smart formatting, English dictation's model) added at the end.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
             + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
-            + "\n  \"guideDone\": false\n}"
+            + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\"\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -391,7 +392,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(
             TestFiles.text(path).hasSuffix(
                 ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
-                    + ",\n  \"keepHistory\": true,\n  \"guideDone\": false\n}"))
+                    + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
+                    + "\n  \"englishDictationModel\": \"Standard\"\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -440,6 +442,29 @@ final class SettingsTests: XCTestCase {
                 XCTAssertThrowsError(try AppSettings.parse(file), file)
             }
         }
+    }
+
+    func testTheEnglishDictationModelIsOneOfFourInAnyCase() throws {
+        let cases: [(String, EnglishDictationModel?)] = [
+            (#"{}"#, .standard),
+            (#"{"englishDictationModel": "Accurate"}"#, .accurate),
+            (#"{"englishDictationModel": " live "}"#, .live),
+            (#"{"englishDictationModel": "WHISPER"}"#, .whisper),
+            (#"{"englishDictationModel": null}"#, .standard),
+            (#"{"englishDictationModel": "Parakeet"}"#, nil),
+            (#"{"englishDictationModel": 2}"#, nil),
+        ]
+        for (file, expected) in cases {
+            if let expected {
+                XCTAssertEqual(try AppSettings.parse(file)?.englishDictationModel, expected, file)
+            } else {
+                XCTAssertThrowsError(try AppSettings.parse(file), file)
+            }
+        }
+
+        var settings = AppSettings()
+        settings.englishDictationModel = .accurate
+        XCTAssertTrue(try settings.fileText().hasSuffix(",\n  \"englishDictationModel\": \"Accurate\"\n}"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

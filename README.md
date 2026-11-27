@@ -19,7 +19,8 @@ Nothing you say is uploaded, and there's no account.
   4 pm" types 4 pm, and the words you list in Settings are spelled your way. In chat apps a message ends without a
   full stop, and in code editors and terminals "camel case user name" types `userName`. Fix a name it got wrong and
   it offers to remember your spelling. History keeps 30 days of what you dictate, only on this Mac and never from
-  private browser windows, to search and copy again. This is ThumbFree's dictation, from
+  private browser windows, to search and copy again. English is heard with NVIDIA's Parakeet (Settings also has its
+  larger, more accurate model, and Whisper). This is ThumbFree's dictation, from
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
@@ -50,8 +51,9 @@ for macOS 13 or later, on Apple silicon and Intel Macs; the AI brain needs Apple
 2. Open the `.dmg` and drag Voice Assistant to Applications. Test builds are signed ad hoc, not by Apple, so the first
    time, open it, then choose System Settings › Privacy & Security › **Open Anyway**.
 3. A first-run guide opens: it asks for the microphone and Accessibility (each with a button that asks macOS), shows
-   the speech models downloading (about 265 MB), and has you try dictation in its own boxes, an email and a list
-   among them, and "Hey Jarvis". Every step can be skipped; Home, Settings and the menu offer the guide again.
+   the speech models downloading (about 265 MB; English dictation's 136 MB follows in the background), and has you try
+   dictation in its own boxes, an email and a list among them, and "Hey Jarvis". Every step can be skipped; Home,
+   Settings and the menu offer the guide again.
 
 [docs/testing.md](docs/testing.md) has each step, the checklist to test it with, and how to report a problem.
 
@@ -78,7 +80,8 @@ that touches the app, and keeps the `.dmg` as the run's artifact (`VoiceAssistan
 drag the app to Applications, open it, and the first time choose System Settings › Privacy & Security › Open Anyway.
 It opens at Home, with its icon in the menu bar and a floating status panel. Home lists what macOS
 hasn't allowed yet, each with a button that asks for it: the microphone, and Accessibility (System Settings › Privacy &
-Security › Accessibility) to open apps and type. The first time, it downloads the speech model (about 264 MB). Then
+Security › Accessibility) to open apps and type. The first time, it downloads the speech model (about 264 MB), then
+English dictation's (136 MB) in the background. Then
 "Hey Jarvis" and tap-to-dictate with Fn work, reminders pop up as cards, and what happens is in the log
 (`~/Library/Logs/VoiceAssistant`). "Show numbers" draws its numbers over the app in front, and the window's Idea board
 page is the board. The settings are in `~/Library/Application Support/VoiceAssistant/settings.json`. The App workflow

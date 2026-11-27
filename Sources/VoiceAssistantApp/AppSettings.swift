@@ -8,9 +8,9 @@ import VoiceAssistantCore
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory` and
-/// `guideDone`, which Windows ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the
-/// same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
+/// `guideDone` and `englishDictationModel`, which Windows ignores. Settings only Windows uses (`microphoneDevice`) are
+/// kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -173,6 +173,11 @@ public struct AppSettings: Equatable, Sendable {
     /// The first-run guide was finished, skipped or closed: it no longer opens at launch (Home, Settings and the menu
     /// offer it again). Mac only: Windows ignores it.
     public var guideDone = false
+
+    /// What English dictation (the dictation key's) is heard with: one of ThumbFree's English models, downloaded once
+    /// in the background (Whisper small.en meanwhile), or Whisper small.en itself, as voice commands always are. Mac
+    /// only: Windows ignores it.
+    public var englishDictationModel = EnglishDictationModel.standard
 
     public init() {}
 
@@ -473,6 +478,7 @@ extension AppSettings {
         flag("casualChatStyle", \.casualChatStyle),
         flag("keepHistory", \.keepHistory),
         flag("guideDone", \.guideDone),
+        englishDictationModelField,
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -564,6 +570,25 @@ extension AppSettings {
     private static let appsField = Field(key: "apps", read: { settings, reader in
         settings.apps = try AppSettings.readApps(&reader)
     }, value: { settings in NetJSON.Value.array(settings.apps.map(AppSettings.appValue)) })
+
+    private static let englishDictationModelField = Field(key: "englishDictationModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let model = EnglishDictationModel.allCases.first(where: {
+                DotNet.equalsOrdinalIgnoreCase($0.settingsName, name)
+            }) else {
+                throw reader.mistake(
+                    "The English dictation model must be \"Standard\", \"Accurate\", \"Live\" or \"Whisper\".")
+            }
+
+            settings.englishDictationModel = model
+        case .null:
+            settings.englishDictationModel = Self.defaults.englishDictationModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.englishDictationModel.settingsName) })
 
     private static let dictationKeyField = Field(key: "dictationKey", read: { settings, reader in
         settings.dictationKey = try AppSettings.readDictationKey(&reader)

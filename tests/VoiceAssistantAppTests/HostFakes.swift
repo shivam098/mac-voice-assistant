@@ -252,16 +252,19 @@ final class FakeRecognizer: WhisperRecognizing, @unchecked Sendable {
     func close() {}
 }
 
-/// whisper.cpp in memory: a model for each kind, by file name.
+/// whisper.cpp in memory: a model for each kind, by file name; and English dictation's model (ThumbFree's).
 final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     let english = FakeModel("english")
     let wake = FakeModel("wake")
     let hinglish = FakeModel("hinglish")
     let accurate = FakeModel("accurate")
+    let dictation = FakeModel("dictation")
     let detector = FakeDetector()
 
     private let lock = NSLock()
     private var loadedFiles: [String] = []
+    private var dictationLoads: [String] = []
+    private var dictationBroken = false
     private var given: [String: WhisperOptions] = [:]
     private var wakeGiven: WhisperOptions?
     private var warmed = 0
@@ -276,6 +279,27 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     var wakeOptions: WhisperOptions? { lock.withLock { wakeGiven } }
 
     var warmUps: Int { lock.withLock { warmed } }
+
+    /// English dictation's models loaded: "<id> from <folder> with <threads> threads".
+    var dictationLoaded: [String] { lock.withLock { dictationLoads } }
+
+    /// English dictation's model can't be loaded, as a damaged file can't.
+    var dictationFails: Bool {
+        get { lock.withLock { dictationBroken } }
+        set { lock.withLock { dictationBroken = newValue } }
+    }
+
+    func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel {
+        try lock.withLock {
+            if dictationBroken {
+                throw SpeechError.invalidData("Couldn't load the Parakeet model.")
+            }
+
+            dictationLoads.append("\(spec.id) from \(directory) with \(threads) threads")
+        }
+
+        return dictation
+    }
 
     func loadModel(at path: String, options: WhisperOptions) throws -> SpeechModel {
         let file = (path as NSString).lastPathComponent
@@ -307,7 +331,8 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     }
 }
 
-/// The model files, in a folder that holds `present`; a download makes a file present.
+/// The model files, in a folder that holds `present` (file names, and ThumbFree models' ids); a download makes a file
+/// or model present, unless downloads fail.
 final class FakeModels: ModelFiles, @unchecked Sendable {
     static let small = "ggml-small.en-q8_0.bin"
     static let vad = "ggml-silero-v6.2.0.bin"
@@ -319,13 +344,21 @@ final class FakeModels: ModelFiles, @unchecked Sendable {
     private let lock = NSLock()
     private var present: Set<String>
     private var fetched: [String] = []
+    private var offline = false
 
     init(folder: String, present: Set<String>) {
         self.folder = folder
         self.present = present
     }
 
+    /// What was downloaded, in order: file names, and ThumbFree models' ids.
     var downloads: [String] { lock.withLock { fetched } }
+
+    /// ThumbFree models' downloads fail, as without the internet.
+    var failsDownloads: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
+    }
 
     func find(_ name: String) -> String? {
         lock.withLock { present.contains(name) } ? (folder as NSString).appendingPathComponent(name) : nil
@@ -340,6 +373,27 @@ final class FakeModels: ModelFiles, @unchecked Sendable {
         }
 
         _ = lock.withLock { present.insert(name) }
+    }
+
+    func isInstalled(_ spec: ModelSpec) -> Bool { lock.withLock { present.contains(spec.id) } }
+
+    func directory(of spec: ModelSpec) -> String { (folder as NSString).appendingPathComponent(spec.id) }
+
+    func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws {
+        let fails = lock.withLock {
+            fetched.append(spec.id)
+            return offline
+        }
+
+        if fails {
+            throw DownloadError("The Internet connection appears to be offline.")
+        }
+
+        for percent in [0, 5, 50, 100] {
+            progress(percent)
+        }
+
+        _ = lock.withLock { present.insert(spec.id) }
     }
 }
 
@@ -570,10 +624,12 @@ final class HostRig {
         log = HostLog(host)
     }
 
-    /// The defaults, with a fixed number of threads.
+    /// The defaults, with a fixed number of threads, and English dictation heard with Whisper small.en (the voice
+    /// commands' model), so no other model loads.
     static func settings() -> AppSettings {
         var settings = AppSettings()
         settings.threads = 4
+        settings.englishDictationModel = .whisper
         return settings
     }
 
