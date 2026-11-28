@@ -47,6 +47,12 @@ extension MacDesktop {
         try await scanned("clickable scan") { [self] token in scanClickable(window, token) }
     }
 
+    /// Enabled leaf menu items in the app's menu bar (`File › Take Photo`, etc.), skipping the Apple and application
+    /// menus so system-wide power/quit items are never exposed.
+    public func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] {
+        try await scanned("menu scan") { [self] token in scanMenuItems(window, token) }
+    }
+
     /// Enabled text boxes that show in the window and take typed text, but not password boxes (C#'s
     /// `ListTextBoxesAsync`).
     public func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] {
@@ -97,6 +103,83 @@ extension MacDesktop {
         }
 
         log("clickable scan: \(result.count) of \(found) in \(milliseconds(since: start)) ms")
+        return result
+    }
+
+    /// Walks the app's menu bar (`kAXMenuBarAttribute`), skipping the Apple and app menus (`index < 2`) and
+    /// Services / Open Recent submenus, returning enabled leaf menu items (up to 150 items within 0.6 s).
+    func scanMenuItems(_ window: WindowInfo, _ token: WorkToken) -> [UiElement] {
+        let start = clock.now()
+        guard let pid = pid_t(exactly: window.processId), pid != ownProcess,
+              let bar = try? ax.element(kAXMenuBarAttribute, of: ax.application(pid)),
+              let barNode = try? ax.node(bar) else {
+            return []
+        }
+
+        let deadline = start + 0.6
+        let skippedSubmenus: Set<String> = ["services", "open recent"]
+        var visited = 0
+        var result: [UiElement] = []
+
+        func walkMenu(_ menu: AnyObject, depth: Int) {
+            guard depth <= 2, visited < 300, result.count < 150, !token.isCancelled, clock.now() <= deadline,
+                  let menuNode = try? ax.node(menu) else {
+                return
+            }
+
+            visited += 1
+            for item in menuNode.children {
+                guard visited < 300, result.count < 150, !token.isCancelled, clock.now() <= deadline,
+                      let node = try? ax.node(item) else {
+                    break
+                }
+
+                visited += 1
+                guard node.role == kAXMenuItemRole, node.enabled != false else { continue }
+                guard let raw = node.title ?? node.label else { continue }
+                let title = DotNet.trim(raw)
+                guard !title.isEmpty else { continue }
+
+                var submenu: AnyObject?
+                for child in node.children {
+                    if (try? ax.role(of: child)) == kAXMenuRole {
+                        submenu = child
+                        break
+                    }
+                }
+
+                if let submenu {
+                    if !skippedSubmenus.contains(DotNet.lowerInvariant(title)) {
+                        walkMenu(submenu, depth: depth + 1)
+                    }
+                } else {
+                    let id = registry.register(item, inPage: false)
+                    result.append(
+                        UiElement(id: id, name: title, role: .menuItem, rect: ScreenRect(x: 0, y: 0, width: 0, height: 0)))
+                }
+            }
+        }
+
+        for (index, barItem) in barNode.children.enumerated() where index >= 2 {
+            guard !token.isCancelled, clock.now() <= deadline,
+                  let topNode = try? ax.node(barItem), topNode.enabled != false else {
+                continue
+            }
+
+            let topTitle = DotNet.trim(topNode.title ?? "")
+            if DotNet.equalsOrdinalIgnoreCase(topTitle, "Apple") {
+                continue
+            }
+
+            for child in topNode.children where (try? ax.role(of: child)) == kAXMenuRole {
+                walkMenu(child, depth: 1)
+            }
+        }
+
+        if !result.isEmpty {
+            log("menu scan: \(result.count) in \(milliseconds(since: start)) ms")
+        }
+
         return result
     }
 
@@ -606,6 +689,10 @@ extension MacDesktop {
 
         if token.isCancelled {
             return Self.timedOut
+        }
+
+        guard !rect.isEmpty else {
+            return Self.changedOnScreen
         }
 
         aimedAt(rect)

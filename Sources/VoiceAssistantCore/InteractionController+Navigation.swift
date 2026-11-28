@@ -62,6 +62,48 @@ extension InteractionController {
             }
         }
 
+        if let page = BrainSafety.namedBrowserPage(spokenName) {
+            return try await openWebPage(page, "Opened \(page.host).", heard)
+        }
+
+        if let chained = splitChainedOpen(spokenName) {
+            let allowBrain = takeBrainRequest() != nil
+            let opened: Bool
+            switch chained.destination {
+            case .app(let appName):
+                opened = try await open(appName, newWindow: newWindow, heard)
+            case .page(let page):
+                opened = try await openWebPage(page, "Opened \(page.host).", heard)
+            }
+
+            guard opened else { return false }
+            let nextParsed = parser.parse(chained.followUp, .command)
+            if !nextParsed.commands.isEmpty {
+                brainRequest = nextParsed.commands.count == 1 && allowBrain ? chained.followUp : nil
+                defer { brainRequest = nil }
+                for nextCommand in nextParsed.commands {
+                    if !(try await execute(nextCommand, heard)) {
+                        return false
+                    }
+                }
+
+                return true
+            }
+
+            if allowBrain {
+                return try await askBrain(chained.followUp, heard) ?? false
+            }
+
+            report(
+                .warning,
+                brainTakes
+                    ? "Not a command I know. Start with “\(options.wakeWordLabel)” to ask the AI brain, or say it "
+                        + "another way."
+                    : "Not a command I know. Say it another way.",
+                heard)
+            return false
+        }
+
         if let request = takeBrainRequest() {
             // "Open the MrBeast video on YouTube" isn't an app, tab or button name: the AI brain works it out.
             return try await askBrain(request, heard) ?? false
@@ -84,8 +126,26 @@ extension InteractionController {
             if let page = BrainSafety.namedBrowserPage(name) {
                 return try await openWebPage(page, "Opened \(page.host) in \(browser.rawValue).", heard, in: browser)
             }
-            if !CommandParser.namesSomethingOnScreen(name), let request = takeBrainRequest(),
-               let done = try await askBrain(request, heard, onlyPages: true, in: browser) { return done }
+            if !CommandParser.namesSomethingOnScreen(name) {
+                var askedBrain = false
+                if takeBrainRequest() != nil {
+                    askedBrain = true
+                    // The destination browser is already chosen: ask for the page in a new tab so the model plans
+                    // open_url or web_search rather than focusing the browser window and typing into its bar.
+                    if let done = try await askBrain(
+                        "open \(name) in a new tab", heard, onlyPages: true, in: browser) {
+                        return done
+                    }
+                }
+
+                if brainTakes {
+                    let search = BrainSafety.searchUrl(nil, name).url
+                    let found = "Searched the web for “\(Self.short(name, 40))” in \(browser.rawValue)."
+                    let hint =
+                        "\(found) Start with “\(options.wakeWordLabel)” and the AI brain opens the site itself."
+                    return try await openWebPage(search, askedBrain ? found : hint, heard, in: browser)
+                }
+            }
             report(.warning, "Say the website's address to open it in \(browser.rawValue).", heard)
             return false
         }
@@ -255,7 +315,33 @@ extension InteractionController {
         try await click(target, heard, minScore: minScore, quietIfMissing: false) ?? false
     }
 
-    /// The element named in the window; browsers are read again briefly while a just-shown page builds.
+    enum ChainedDestination {
+        case app(String)
+        case page(WebLink)
+    }
+
+    /// Splits "Photo Booth and then capture the photo" into the app or known site to open first and the action to run
+    /// once it is in front; nil when the first half isn't an exact app or known site.
+    func splitChainedOpen(_ spokenName: String) -> (destination: ChainedDestination, followUp: String)? {
+        for separator in [" and then ", " then ", " and "] {
+            guard let range = spokenName.range(of: separator, options: .caseInsensitive) else { continue }
+            let rawPlace = CommandParser.cleanAppName(DotNet.trim(String(spokenName[..<range.lowerBound])))
+            let followUp = DotNet.trim(String(spokenName[range.upperBound...]))
+            guard !rawPlace.isEmpty, !followUp.isEmpty else { continue }
+            if apps.resolve(rawPlace, fuzzy: false) != .notFound {
+                return (.app(rawPlace), followUp)
+            }
+
+            if let page = BrainSafety.namedBrowserPage(rawPlace) {
+                return (.page(page), followUp)
+            }
+        }
+
+        return nil
+    }
+
+    /// The element named in the window; browsers are read again briefly while a just-shown page builds, and the app's
+    /// menu bar is checked when no control in the window matches.
     func resolveClickable(_ window: WindowInfo, _ target: ElementTarget, minScore: Int) async throws
         -> Resolution<UiElement> {
         var elements = try await desktop.listClickable(window)
@@ -278,6 +364,13 @@ extension InteractionController {
             }
         }
 
+        if case .noMatch = resolution {
+            let menus = try await desktop.listMenuItems(window)
+            if !menus.isEmpty {
+                resolution = TargetResolver.resolveElement(menus, target, nil, minScore: minScore)
+            }
+        }
+
         return resolution
     }
 
@@ -285,7 +378,10 @@ extension InteractionController {
         let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
         if TargetResolver.isDestructive(element.name) {
             pendingClick = (element, window, options.clock())
-            onHighlight?(element.rect)
+            if !element.rect.isEmpty {
+                onHighlight?(element.rect)
+            }
+
             trace("click needs confirmation")
             report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard)
             return false
@@ -309,8 +405,10 @@ extension InteractionController {
         }
 
         let bounds = result.clickedRect ?? element.rect
-        onHighlight?(bounds)
-        onClicked?(bounds)
+        if !bounds.isEmpty {
+            onHighlight?(bounds)
+            onClicked?(bounds)
+        }
         setPlace(window, appLabel(window, apps.findProfileForProcess(window.processName, window.title)))
         report(.success, "Clicked “\(label)”.", heard, place: place)
         return true

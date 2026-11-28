@@ -2,6 +2,7 @@ import Foundation
 import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 
 /// Voice Assistant's settings, kept in settings.json in the Windows app's format (windows-voice-assistant
 /// `AppSettings`): the same keys, values and defaults, so the file can move between the two, read and written as .NET's
@@ -9,8 +10,8 @@ import VoiceAssistantCore
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
 /// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
-/// `guideDone`, `englishDictationModel` and `liveTyping`, which Windows ignores. Settings only Windows uses
-/// (`microphoneDevice`) are kept, so the file stays the same.
+/// `guideDone`, `englishDictationModel`, `liveTyping` and `brainModel`, which Windows ignores. Settings only Windows
+/// uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -182,6 +183,10 @@ public struct AppSettings: Equatable, Sendable {
     /// Type as I speak: each finished phrase of a dictation is typed at a pause while you go on speaking (ThumbFree's
     /// live typing, `LiveTyping`), rather than all of it at the end. Mac only: Windows ignores it.
     public var liveTyping = true
+
+    /// Which on-device model the AI brain runs (`Standard` = Qwen3 4B, `Large` = Qwen3 8B). Mac only: Windows ignores
+    /// it.
+    public var brainModel = BrainModelTier.standard
 
     public init() {}
 
@@ -484,6 +489,7 @@ extension AppSettings {
         flag("guideDone", \.guideDone),
         englishDictationModelField,
         flag("liveTyping", \.liveTyping),
+        brainModelField,
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -594,6 +600,22 @@ extension AppSettings {
             throw reader.mistake(cannotConvert("System.String"))
         }
     }, value: { settings in NetJSON.Value.string(settings.englishDictationModel.settingsName) })
+
+    private static let brainModelField = Field(key: "brainModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let tier = BrainModelTier.parse(name) else {
+                throw reader.mistake("The AI brain model must be \"Standard\" or \"Large\".")
+            }
+
+            settings.brainModel = tier
+        case .null:
+            settings.brainModel = Self.defaults.brainModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.brainModel.settingsName) })
 
     private static let dictationKeyField = Field(key: "dictationKey", read: { settings, reader in
         settings.dictationKey = try AppSettings.readDictationKey(&reader)

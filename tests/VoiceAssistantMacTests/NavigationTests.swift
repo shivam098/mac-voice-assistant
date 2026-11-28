@@ -944,4 +944,64 @@ final class NavigationTests: XCTestCase {
         result = try await rig.desktop.focusTextBox(found)
         XCTAssertEqual(changed, result)
     }
+
+    func testMenuBarItemsSkipAppleAndAppMenusAndClickThroughPressOnly() async throws {
+        let rig = Rig()
+        let window = try front(rig, [])
+        let app = try XCTUnwrap(rig.ax.apps[42])
+
+        func menuItem(_ title: String, enabled: Bool = true, submenu: FakeElement? = nil) -> FakeElement {
+            let item = FakeElement(pid: 42, role: kAXMenuItemRole, title: title)
+            item[kAXEnabledAttribute] = enabled ? 1 : 0
+            item.actionNames = [kAXPressAction]
+            if let submenu {
+                item.children = [submenu]
+            }
+
+            return item
+        }
+
+        func barItem(_ title: String, _ items: [FakeElement]) -> FakeElement {
+            let menu = FakeElement(pid: 42, role: kAXMenuRole)
+            menu.children = items
+            let top = FakeElement(pid: 42, role: kAXMenuBarItemRole, title: title)
+            top.children = [menu]
+            return top
+        }
+
+        let shutDown = menuItem("Shut Down…")
+        let quit = menuItem("Quit Photo Booth")
+        let takePhoto = menuItem("Take Photo")
+        let disabledFlip = menuItem("Flip Photo", enabled: false)
+        let recentSubmenu = FakeElement(pid: 42, role: kAXMenuRole)
+        recentSubmenu.children = [menuItem("secret.jpg")]
+        let openRecent = menuItem("Open Recent", submenu: recentSubmenu)
+        let exportSubmenu = FakeElement(pid: 42, role: kAXMenuRole)
+        let exportGif = menuItem("Export GIF…")
+        exportSubmenu.children = [exportGif]
+        let share = menuItem("Share", submenu: exportSubmenu)
+
+        let bar = FakeElement(pid: 42, role: kAXMenuBarRole)
+        bar.children = [
+            barItem("Apple", [shutDown]),
+            barItem("Photo Booth", [quit]),
+            barItem("File", [takePhoto, disabledFlip, openRecent, share]),
+        ]
+        app[kAXMenuBarAttribute] = bar
+
+        let items = try await rig.desktop.listMenuItems(window)
+        XCTAssertEqual(["Take Photo", "Export GIF…"], items.map(\.name))
+        XCTAssertTrue(items.allSatisfy { $0.role == .menuItem && $0.rect.isEmpty })
+
+        let clicked = try await rig.desktop.click(items[0])
+        XCTAssertTrue(clicked.success)
+        XCTAssertEqual([kAXPressAction], takePhoto.actions)
+        XCTAssertTrue(rig.pointer.clicks.isEmpty, "never clicks (0, 0) on screen")
+
+        // If an item refuses AXPress, an empty menu rect fails cleanly instead of clicking (0, 0).
+        takePhoto.outcome = .unsupported
+        let refused = try await rig.desktop.click(items[0])
+        XCTAssertFalse(refused.success)
+        XCTAssertTrue(rig.pointer.clicks.isEmpty)
+    }
 }

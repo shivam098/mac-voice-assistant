@@ -21,6 +21,7 @@ public protocol AssistantControls {
 /// with its files' `folder` and `missingBytes`). `MainWindow.brainChanged()` tells the window when its status changes.
 public protocol BrainControls {
     var status: BrainStatus { get }
+    var modelName: String { get }
     /// The download can start: this Mac can run the brain, something is missing, and no download is running.
     var canDownload: Bool { get }
     /// Where its files go.
@@ -32,6 +33,10 @@ public protocol BrainControls {
     func startDownload() -> Task<Void, Never>
     /// Stops the download; the next one carries on where it stopped.
     func cancelDownload()
+}
+
+extension BrainControls {
+    public var modelName: String { BrainFiles.modelName }
 }
 
 /// "Start when I log in" (Windows' `StartupRegistration`): Voice Assistant as a login item, switched on or off at once.

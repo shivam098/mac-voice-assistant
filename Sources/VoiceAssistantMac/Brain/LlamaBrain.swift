@@ -13,6 +13,8 @@ import VoiceAssistantCore
 public final class LlamaBrain: BrainModel, @unchecked Sendable {
     public let files: BrainFiles
 
+    public var modelName: String { files.displayName }
+
     /// Seconds unused before the model is unloaded, to load again on the next request (settings.json's
     /// `brainKeepLoadedMinutes` × 60, an hour by default). 0 keeps it loaded.
     public let keepLoaded: TimeInterval
@@ -371,7 +373,7 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             let elapsed = Int(((now() - started) * 1000).rounded())
             log(
                 .info,
-                "brain: \(BrainFiles.modelName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
+                "brain: \(files.displayName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
                     + "\(Self.architecture))")
         } catch is CancellationError {
             stopServer()

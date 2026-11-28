@@ -42,6 +42,10 @@ public struct ControllerOptions {
     /// `.infinity`, waits a day.
     public var brainPlanLimit: TimeInterval
 
+    /// How long right after a command another request in command mode still reaches the AI brain without repeating
+    /// the wake word, in seconds (`0` disables it).
+    public var brainFollowUpTimeout: TimeInterval
+
     /// Smart formatting for dictation, as ThumbFree does it (on in the app unless Settings turns it off): a corrected
     /// time or day keeps only the correction, and where the box takes line breaks emails and spoken lists are laid out
     /// (`layOutDictation`).
@@ -64,6 +68,7 @@ public struct ControllerOptions {
         learnWindow: TimeInterval = 30,
         wakeWordLabel: String = "Hey Jarvis",
         brainPlanLimit: TimeInterval = 60,
+        brainFollowUpTimeout: TimeInterval = 0,
         smartFormatting: Bool = false,
         vocabulary: [String] = [],
         casualChat: Bool = false,
@@ -76,6 +81,7 @@ public struct ControllerOptions {
         self.learnWindow = learnWindow
         self.wakeWordLabel = wakeWordLabel
         self.brainPlanLimit = brainPlanLimit
+        self.brainFollowUpTimeout = brainFollowUpTimeout
         self.smartFormatting = smartFormatting
         self.vocabulary = vocabulary
         self.casualChat = casualChat
@@ -168,6 +174,10 @@ public final class InteractionController {
 
     /// An explicit wake without a command: the next utterance is addressed to Jarvis.
     var brainAddressed = false
+
+    /// When the last command succeeded in command mode, so a quick follow-up within `brainFollowUpTimeout` still
+    /// reaches the AI brain without repeating the wake word.
+    var lastCommandAt: Date?
 
     /// The public call running now, to catch one that overlaps it (the class's contract).
     let calls = CallGuard()
@@ -285,6 +295,8 @@ public final class InteractionController {
 
         if mode != .paused {
             mode = .paused
+            brainAddressed = false
+            lastCommandAt = nil
             report(.info, "Paused. Microphone is off.")
         }
 
@@ -398,9 +410,12 @@ public final class InteractionController {
             trace("brain: waiting step dropped")
         }
 
-        // The AI brain acts only on speech addressed to Jarvis: said with the wake word, right after "Hey Jarvis" on
-        // its own, or when commands need no wake word. Conversation in the 30 s after a command is never planned.
-        let addressed = parsed.wokeUp || brainAddressed || !options.wakeWordEnabled
+        // The AI brain acts on speech addressed to Jarvis: said with the wake word, right after "Hey Jarvis" on its
+        // own, within the short follow-up window right after a command, or when commands need no wake word. Later
+        // conversation in the 30 s awake window is never planned.
+        let inFollowUp = mode == .command && options.brainFollowUpTimeout > 0
+            && lastCommandAt.map { options.clock().timeIntervalSince($0) <= options.brainFollowUpTimeout } == true
+        let addressed = parsed.wokeUp || brainAddressed || inFollowUp || !options.wakeWordEnabled
         brainAddressed = false
 
         if parsed.isEmpty {
@@ -445,9 +460,13 @@ public final class InteractionController {
                 }
 
                 // Not a fixed command: the AI brain plans it from what's on screen.
-                if try await askBrain(parsed.spoken ?? unrecognized, heard) == nil {
+                let outcome = try await askBrain(parsed.spoken ?? unrecognized, heard)
+                if outcome == nil {
                     // No plan: a rephrasing that works can still be learned.
                     pendingUnrecognized = (unrecognized, options.clock())
+                    lastCommandAt = nil
+                } else if mode == .command {
+                    lastCommandAt = options.clock()
                 }
 
                 if mode == .command {
@@ -457,6 +476,7 @@ public final class InteractionController {
                 return
             }
 
+            lastCommandAt = nil
             pendingUnrecognized = (unrecognized, options.clock())
             trace("unrecognized command")
             let message = brain?.availability == .notInstalled
@@ -514,6 +534,9 @@ public final class InteractionController {
 
         if mode == .command {
             awakeSince = options.clock()
+            lastCommandAt = allSucceeded ? awakeSince : nil
+        } else {
+            lastCommandAt = nil
         }
     }
 
@@ -777,7 +800,7 @@ public final class InteractionController {
             last, nil, laidOut: Insertion.forField(last, Self.field(target)), textBefore: target?.textBefore)
     }
 
-    private func execute(_ command: VoiceCommand, _ heard: String) async throws -> Bool {
+    func execute(_ command: VoiceCommand, _ heard: String) async throws -> Bool {
         if mode == .dictation && [.openApp, .switchToApp, .selectTab, .click, .showNumbers].contains(command.kind) {
             // "Hey Jarvis, go to the first tab" while typing: stop typing first so nothing lands in the new place.
             awake()
@@ -1557,6 +1580,7 @@ public final class InteractionController {
         if options.wakeWordEnabled && mode == .command
             && options.clock().timeIntervalSince(awakeSince) > options.awakeTimeout {
             mode = .standby
+            lastCommandAt = nil
             return true
         }
 

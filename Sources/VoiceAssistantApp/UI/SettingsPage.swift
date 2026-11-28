@@ -309,6 +309,14 @@ public final class SettingsModel: ObservableObject {
         EnglishDictationModel.standard, .accurate, .live, .whisper,
     ].map(englishDictationChoice)
 
+    /// The AI brain model tiers offered in Settings.
+    nonisolated static let brainModelChoices = BrainModelTier.allCases.map(\.settingsName)
+
+    /// Under the AI brain model choice: size and memory of each model.
+    nonisolated static let brainModelHint =
+        "Standard is Qwen3 4B (2.2 GB download, ~3 GB memory); Large is Qwen3 8B (4.7 GB download, ~6 GB memory, "
+        + "stronger on unfamiliar apps and pages). Save and restart after switching, then download if needed."
+
     /// Under the hotkeys: how settings.json writes the Mac's keys, and that Windows' three default chords, which a
     /// settings.json copied from Windows holds, mean the Mac's defaults (`AppSettings.macHotkey`), Alt or not.
     nonisolated static let hotkeyHint =
@@ -423,6 +431,15 @@ public final class SettingsModel: ObservableObject {
             check(
                 "brainEnabled", "Use the AI brain for requests the fixed commands don't know", \.brainEnabled,
                 settings))
+        fields.append(
+            Field(
+                "brainModel", "AI brain model", hint: brainModelHint,
+                .choice(brainModelChoices), text: settings.brainModel.settingsName,
+                write: { (settings: inout AppSettings, text: String) in
+                    if let tier = BrainModelTier.parse(text) {
+                        settings.brainModel = tier
+                    }
+                }))
         fields.append(
             number(
                 "brainKeepLoadedMinutes", "Unload the AI model after this many minutes unused (0 = keep it loaded)",
@@ -567,7 +584,7 @@ public struct BrainCard: Equatable, Sendable {
     /// The card for `brain`, nil while it's switched off.
     static func describe(_ brain: BrainControls?) -> BrainCard {
         guard let brain else { return BrainCard(text: "Off. Switch it on and restart to use it.") }
-        let model = BrainFiles.modelName
+        let model = brain.modelName
         var card = BrainCard(text: "", showsDownload: brain.canDownload, showsFolder: true)
         switch brain.status {
         case .downloading(let received, let total):
@@ -676,7 +693,7 @@ struct SettingsContent: View {
 
             section("AI brain (runs on this Mac)") {
                 Theme.label(Self.brainIntro, size: 12, colour: Theme.muted).padding(.bottom, 10)
-                rows("brainEnabled")
+                rows("brainEnabled", "brainModel")
                 BrainCardView(
                     card: model.brainCard, download: { model.downloadBrain() }, stop: { model.stopBrainDownload() },
                     openFolder: { model.openBrainFolder() })

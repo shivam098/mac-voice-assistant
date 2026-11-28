@@ -212,6 +212,10 @@ public protocol JarvisDesktop: AnyObject {
     /// Named, enabled, visible elements the user could click (buttons, links, tabs, list, tree and menu items).
     func listClickable(_ window: WindowInfo) async throws -> [UiElement]
 
+    /// Enabled leaf menu items in the app's menu bar (`File › Take Photo`, etc.), for clicking by name and for the AI
+    /// brain when no button in the window matches; never numbered by "Show numbers". Default: `[]`.
+    func listMenuItems(_ window: WindowInfo) async throws -> [UiElement]
+
     /// Visible, enabled text boxes in the window that aren't password fields.
     func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement]
 
@@ -303,6 +307,8 @@ extension JarvisDesktop {
     public func windowRect(_ window: WindowInfo) -> ScreenRect? { nil }
 
     public func listClickable(_ window: WindowInfo) async throws -> [UiElement] { [] }
+
+    public func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] { [] }
 
     public func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] { [] }
 

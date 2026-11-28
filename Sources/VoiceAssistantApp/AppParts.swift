@@ -61,7 +61,8 @@ public struct AppParts {
         let files = BrainFiles(
             folder: paths.brainFolder(settings.brainFolder),
             serverPath: AppPaths.chosenFile(settings.brainServerPath),
-            modelPath: AppPaths.chosenFile(settings.brainModelPath))
+            modelPath: AppPaths.chosenFile(settings.brainModelPath),
+            tier: settings.brainModel)
         let brain = LlamaBrain(files: files, keepLoaded: TimeInterval(max(0, settings.brainKeepLoadedMinutes)) * 60)
         brain.onLog = { level, line in
             switch level {

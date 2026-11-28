@@ -105,6 +105,7 @@ private final class BrainDesktop: JarvisDesktop {
     var foreground: WindowInfo?
     var actions: [String] = []
     var clickable: [Int: [UiElement]] = [:]
+    var menuItems: [Int: [UiElement]] = [:]
     var boxes: [Int: [UiElement]] = [:]
     var apps: [String: WindowInfo] = [:]
     var tabs: [BrowserTab] = []
@@ -145,6 +146,11 @@ private final class BrainDesktop: JarvisDesktop {
     func openOrActivate(_ app: AppEntry, newWindow: Bool) async throws -> DesktopResult {
         actions.append("open:\(app.name)")
         foreground = apps[app.name]
+        if let opened = foreground {
+            windows.removeAll { $0.window.handle == opened.handle }
+            windows.insert(DesktopWindow(window: opened, show: .normal, rect: screen, workArea: screen), at: 0)
+        }
+
         return .ok("ok", window: foreground)
     }
 
@@ -178,6 +184,8 @@ private final class BrainDesktop: JarvisDesktop {
     func windowRect(_ window: WindowInfo) -> ScreenRect? { screen }
 
     func listClickable(_ window: WindowInfo) async throws -> [UiElement] { clickable[window.handle] ?? [] }
+
+    func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] { menuItems[window.handle] ?? [] }
 
     func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] { boxes[window.handle] ?? [] }
 
@@ -317,12 +325,15 @@ class BrainControllerTests: XCTestCase {
 
     /// A controller on this desktop and brain, as the C# tests make them.
     func makeController(
-        wakeWord: Bool, apps extra: [AppEntry] = [], catalog: AppCatalog? = nil, planLimit: TimeInterval = 60
+        wakeWord: Bool, apps extra: [AppEntry] = [], catalog: AppCatalog? = nil, planLimit: TimeInterval = 60,
+        followUpTimeout: TimeInterval = 0
     ) -> InteractionController {
         let clock: TestClock = self.clock
         let controller = InteractionController(
             desktop, catalog ?? AppCatalog([chromeApp, notepadApp] + extra), CommandParser(keys: mac ? .mac : .windows),
-            options: ControllerOptions(wakeWordEnabled: wakeWord, brainPlanLimit: planLimit, clock: { clock.now }))
+            options: ControllerOptions(
+                wakeWordEnabled: wakeWord, brainPlanLimit: planLimit, brainFollowUpTimeout: followUpTimeout,
+                clock: { clock.now }))
         controller.brain = brain
         return controller
     }
@@ -1568,5 +1579,86 @@ final class BrainControllerMacTests: BrainControllerTests {
         XCTAssertEqual(.warning, statuses.last?.kind)
         XCTAssertEqual("macOS didn't let me resize TextEdit.", lastMessage)
         XCTAssertTrue(traces.all.contains("brain: window not zoomed"))
+    }
+
+    func testWikipediaAndNamedSitesOpenInRequestedBrowserAndFallbackToSearchWhenBrainMisses() async throws {
+        let brave = windowRef(40, 50, "com.brave.Browser", "New Tab - Brave")
+        frontWindow(brave)
+
+        // Common sites resolve directly in the named browser and in general "open <site>", without calling the brain.
+        try await say("Open Wikipedia in Brave.")
+        try await say("Open Wikipedia.")
+        XCTAssertEqual(
+            ["url:https://www.wikipedia.org/ in Brave", "url:https://www.wikipedia.org/"], desktop.actions)
+        XCTAssertEqual(0, brain.calls.count)
+
+        // For an unlisted site in a named browser, the brain gets "open <site> in a new tab" (not "in Brave").
+        desktop.actions.removeAll()
+        brain.enqueue(planReply("Opening Flipkart.", [("open_url", "flipkart.com", "")]))
+        try await say("Open Flipkart in Brave.")
+        XCTAssertTrue(brain.lastRequest.contains("open flipkart in a new tab"), brain.lastRequest)
+        XCTAssertEqual(["url:https://flipkart.com/ in Brave"], desktop.actions)
+
+        // If the brain still plans window/typing steps instead of open_url, fall back to web search in that browser.
+        desktop.actions.removeAll()
+        brain.enqueue(planReply(
+            "Opening.", [("focus_window", brave.title, ""), ("type_text", "", "zomato"), ("press", "enter", "")]))
+        try await say("Open Zomato in Brave.")
+        XCTAssertEqual(["url:https://www.google.com/search?q=zomato in Brave"], desktop.actions)
+        XCTAssertEqual("Searched the web for “zomato” in Brave.", lastMessage)
+
+        // On-screen descriptions are never turned into a search.
+        desktop.actions.removeAll()
+        try await say("Open the top video on YouTube in Brave.")
+        XCTAssertTrue(desktop.actions.isEmpty)
+    }
+
+    func testPhotoBoothChainedCaptureMenuActionReplanAndTenSecondFollowUpWindow() async throws {
+        let photoBooth = windowRef(60, 70, "com.apple.PhotoBooth", "Photo Booth")
+        let photoBoothApp = AppEntry(
+            name: "Photo Booth", launch: "com.apple.PhotoBooth", processNames: ["com.apple.PhotoBooth"])
+        desktop.apps["Photo Booth"] = photoBooth
+        desktop.appNames["com.apple.PhotoBooth"] = "Photo Booth"
+        desktop.menuItems[photoBooth.handle] = [
+            UiElement(id: 901, name: "Take Photo", role: .menuItem, rect: ScreenRect(x: 0, y: 0, width: 0, height: 0)),
+        ]
+
+        let jarvis = makeController(wakeWord: true, apps: [photoBoothApp], followUpTimeout: 10)
+        jarvis.onStatus = statuses.add
+        jarvis.onTrace = traces.add
+        jarvis.setListening(true)
+
+        // 1. Single breath: "open Photo Booth and then capture the photo" opens Photo Booth first, then plans on its
+        // live window + menu bar ("Take Photo").
+        frontWindow(notepad)
+        brain.enqueue(planReply("Took a photo.", [("click", "Take Photo", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, open Photo Booth and then capture the photo.", 0.9)
+        XCTAssertEqual(["open:Photo Booth", "click:901"], desktop.actions)
+        XCTAssertTrue(brain.lastRequest.contains(#"menuitem "Take Photo""#), brain.lastRequest)
+
+        // 2. Blind pre-open plan ("Shutter") misses once Photo Booth opens, then re-scans once and clicks "Take Photo".
+        desktop.actions.removeAll()
+        frontWindow(notepad)
+        brain.enqueue(planReply("Taking selfie.", [("open_app", "Photo Booth", ""), ("click", "Shutter", "")]))
+        brain.enqueue(planReply("Took a photo.", [("click", "Take Photo", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, take a selfie in Photo Booth.", 0.9)
+        XCTAssertEqual(["open:Photo Booth", "click:901"], desktop.actions)
+
+        // 3. Two breaths: within 10s after "open Photo Booth", "capture the photo" (without "Hey Jarvis") reaches the
+        // brain; 12s later, casual room chatter does not.
+        desktop.actions.removeAll()
+        frontWindow(notepad)
+        try await jarvis.handleTranscript("Hey Jarvis, open Photo Booth.", 0.9)
+        XCTAssertEqual(["open:Photo Booth"], desktop.actions)
+        clock.advance(4)
+        let callsBeforeFollowUp = brain.calls.count
+        brain.enqueue(planReply("Took a photo.", [("click", "Take Photo", "")]))
+        try await jarvis.handleTranscript("Capture the photo.", 0.9)
+        XCTAssertEqual(["open:Photo Booth", "click:901"], desktop.actions)
+        XCTAssertEqual(callsBeforeFollowUp + 1, brain.calls.count)
+
+        clock.advance(12)
+        try await jarvis.handleTranscript("What should we have for dinner tonight?", 0.9)
+        XCTAssertEqual(callsBeforeFollowUp + 1, brain.calls.count, "past 10s follow-up window")
     }
 }

@@ -28,7 +28,7 @@ final class SettingsPageTests: XCTestCase {
                 "spokenPunctuation", "smartFormatting",
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
-                "dictationLanguageHotkey", "brainEnabled", "brainKeepLoadedMinutes",
+                "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")
@@ -79,6 +79,10 @@ final class SettingsPageTests: XCTestCase {
         var live = AppSettings()
         live.englishDictationModel = .live
         XCTAssertEqual(rig.settings(live).fields.first { $0.id == "englishDictationModel" }?.text, "Live")
+
+        model.fields[model.index("brainModel")].text = "Large"
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).brainModel, .large)
     }
 
     @MainActor

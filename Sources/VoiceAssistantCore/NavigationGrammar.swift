@@ -212,7 +212,8 @@ extension CommandParser {
         guard let last = words.last else { return false }
         let numbered = NetText.parseDigits(last) != nil || numberWords.contains(last)
         return (numbered && (words.count == 1 || (words.count == 2 && numberedThings.contains(words[0]))))
-            || (words.count == 2 && placedThings.contains(words[0]) && placedKinds.contains(words[1]))
+            || (words.count >= 2 && placedThings.contains(words[0])
+                && (placedKinds.contains(words[1]) || screenThings.contains(words[1])))
             || ordinalWords.contains(words[0]) || pointingWords.contains(words[0])
             || endsWithWord(name, ["link", "links", "folder", "folders", "file", "files", "item", "items", "button",
                                    "buttons"])

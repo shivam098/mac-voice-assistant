@@ -271,7 +271,8 @@ public final class AssistantHost: @unchecked Sendable {
             options: ControllerOptions(
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
-                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), smartFormatting: settings.smartFormatting,
+                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), brainFollowUpTimeout: 10,
+                smartFormatting: settings.smartFormatting,
                 vocabulary: Self.wordList(settings.dictationVocabulary),
                 casualChat: settings.casualChatStyle),
             formatter: formatter,

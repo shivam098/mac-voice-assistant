@@ -132,7 +132,13 @@ The porting guide's capability map is the plan. These are the points it leaves o
   Accessibility's system-wide hit test says (the window server's list can't tell which windows let clicks through:
   the Dock's spans the screen). Jarvis's own pill, reminder cards and balloons cover what's under them, as on Windows.
   An action the app doesn't answer in time isn't followed by a click: the app may be doing it still (AppKit runs a
-  pop-up button's menu inside the press). The numbers and the click outline are a borderless panel above other
+  pop-up button's menu inside the press). When no control inside the window matches, the app's menu bar
+  (`kAXMenuBarAttribute`, skipping the Apple and app menus) is checked and invoked with `AXPress`, and included in the
+  front window's screen summary for the AI brain ("Take Photo" in Photo Booth). Chained requests ("open Photo Booth
+  and then capture the photo") open the app or site first and plan the rest on the live window, or re-scan once after
+  opening an app; follow-up requests within 10 s of a command also reach the AI brain without repeating "Hey Jarvis".
+  Settings offers Qwen3 4B (Standard) and Qwen3 8B (Large). The numbers and the click outline are a borderless panel
+  above other
   windows that clicks go through, that never takes the focus, and that stays when Jarvis hides (closing its window
   hides the app), as the pill and the reminder cards do.
 - **The AI brain's windows** (`listWindows`, `activateWindow`): the standard windows of the apps in the Dock, and of

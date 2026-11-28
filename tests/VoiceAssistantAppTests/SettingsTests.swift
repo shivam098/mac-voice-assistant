@@ -1,6 +1,7 @@
 import XCTest
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 @testable import VoiceAssistantApp
 
 /// settings.json as Windows reads and writes it. Windows has no tests of AppSettings; these hold the Mac to what the C#
@@ -174,7 +175,8 @@ final class SettingsTests: XCTestCase {
       "keepHistory": true,
       "guideDone": false,
       "englishDictationModel": "Standard",
-      "liveTyping": true
+      "liveTyping": true,
+      "brainModel": "Standard"
     }
     """#
 
@@ -185,7 +187,7 @@ final class SettingsTests: XCTestCase {
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
             + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
             + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
-            + "\n  \"liveTyping\": true\n}"
+            + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\"\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -395,7 +397,8 @@ final class SettingsTests: XCTestCase {
             TestFiles.text(path).hasSuffix(
                 ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
                     + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
-                    + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true\n}"))
+                    + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\"\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -468,7 +471,18 @@ final class SettingsTests: XCTestCase {
         settings.englishDictationModel = .accurate
         XCTAssertTrue(
             try settings.fileText().hasSuffix(
-                ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true\n}"))
+                ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\"\n}"))
+
+        var largeBrain = AppSettings()
+        largeBrain.brainModel = .large
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "Large"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "qwen3-8b"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": null}"#)?.brainModel, .standard)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"brainModel": "Unknown"}"#))
+        XCTAssertTrue(try largeBrain.fileText().hasSuffix(",\n  \"brainModel\": \"Large\"\n}"))
+        XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
+        XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

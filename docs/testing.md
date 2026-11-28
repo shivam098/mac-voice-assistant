@@ -338,9 +338,11 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
 - [ ] **Two TextEdit documents, saved as Holiday plan and Shopping list, with Shopping list minimized: "Hey Jarvis,
   switch to the shopping list window".** The AI brain finds it among the windows on the screen and brings it back to
   the front. The same with TextEdit hidden (⌘H): TextEdit comes back, with Shopping list in front.
-- [ ] **More requests: "Hey Jarvis, mute the video", "open Instagram in a new tab", "what's the weather in
+- [ ] **More requests: "Hey Jarvis, mute the video", "open Instagram in a new tab", "open Wikipedia in Brave",
+  "open Photo Booth and then capture the photo" (and in two breaths: "Hey Jarvis, open Photo Booth", then within 10 s
+  "capture the photo"), "what's the weather in
   Bangalore?", "tell me a joke", "reply thanks to Rahul on WhatsApp"** (it types the reply and asks "Send it?": say
-  "no"). Which come out right?
+  "no"). Which come out right? Settings › AI brain model also offers Large (Qwen3 8B, 4.7 GB).
 - [ ] **Press Esc while it's thinking.** It stops at once. Talking while it thinks is ignored, and the pill says "Still
   working on your last request."
 - [ ] **Rewrite: in TextEdit, select a sentence and say "Hey Jarvis, make this more formal".** The pill says

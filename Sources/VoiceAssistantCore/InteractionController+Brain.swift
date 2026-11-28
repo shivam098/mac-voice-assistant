@@ -22,9 +22,12 @@ extension InteractionController {
         return availability != .off && availability != .notInstalled
     }
 
-    enum StepResult {
+    enum StepResult: Equatable {
         case done
         case stop
+
+        /// Nothing in the newly opened window matched a blind click planned before it opened.
+        case notFoundOnNewScreen
 
         /// Asked a question or waiting for "yes": the plan stops without failing.
         case waiting
@@ -32,10 +35,12 @@ extension InteractionController {
 
     /// One plan as it runs, shared by its steps and by a step waiting for "yes".
     final class BrainRun {
+        let request: String
         var heard: String
-        let say: String
+        var say: String
         var started: Date
         let browser: WebBrowser?
+        let onlyPages: Bool
 
         /// The place shown before the plan ran: the final message shows the place only if a step changed it.
         let placeBefore: String?
@@ -47,12 +52,23 @@ extension InteractionController {
         /// Characters (UTF-16 units) typed by this plan so far: more than the limit in all needs a "yes".
         var typedChars = 0
 
-        init(heard: String, say: String, started: Date, placeBefore: String?, browser: WebBrowser? = nil) {
+        /// Whether an earlier step opened or focused an app or web page, so a blind step that misses can re-scan once.
+        var changedWindow = false
+        var replanned = false
+        var stepsRun = 0
+        var replacementSteps: [BrainStep]?
+
+        init(
+            request: String = "", heard: String, say: String, started: Date, placeBefore: String?,
+            browser: WebBrowser? = nil, onlyPages: Bool = false
+        ) {
+            self.request = request
             self.heard = heard
             self.say = say
             self.started = started
             self.placeBefore = placeBefore
             self.browser = browser
+            self.onlyPages = onlyPages
         }
     }
 
@@ -154,7 +170,9 @@ extension InteractionController {
                 unbind()
             }
 
-            let run = BrainRun(heard: heard, say: say, started: options.clock(), placeBefore: place, browser: browser)
+            let run = BrainRun(
+                request: request, heard: heard, say: say, started: options.clock(), placeBefore: place,
+                browser: browser, onlyPages: onlyPages)
             return try await runPlan(run, steps, 0, confirmedFirst: false)
         } catch is CancellationError where Task.isCancelled {
             trace("brain: stopped")
@@ -218,7 +236,10 @@ extension InteractionController {
             return !run.say.isEmpty
         }
 
-        for i in stride(from: start, to: steps.count, by: 1) {
+        var currentSteps = steps
+        var index = start
+        var useConfirmedFirst = confirmedFirst
+        while index < currentSteps.count {
             try Task.checkCancellation()
             if options.clock().timeIntervalSince(run.started) > Self.brainRunLimit {
                 trace("brain: time limit")
@@ -226,15 +247,42 @@ extension InteractionController {
                 return false
             }
 
-            let result = try await runStep(run, steps, i, confirmed: confirmedFirst && i == start)
-            trace("brain: \(BrainPlan.nameOf(steps[i].tool)) \(result)")
-            if result == .stop {
+            let step = currentSteps[index]
+            let result = try await runStep(
+                run, currentSteps, index, confirmed: useConfirmedFirst && index == start)
+            useConfirmedFirst = false
+            trace("brain: \(BrainPlan.nameOf(step.tool)) \(result == .notFoundOnNewScreen ? .stop : result)")
+            if result == .notFoundOnNewScreen, let replacement = run.replacementSteps {
+                run.replacementSteps = nil
+                currentSteps = replacement
+                index = 0
+                continue
+            }
+
+            if result == .stop || result == .notFoundOnNewScreen {
                 return false
             }
 
             if result == .waiting {
                 return true
             }
+
+            run.stepsRun += 1
+            if [.openApp, .focusWindow, .openUrl, .webSearch].contains(step.tool) {
+                run.changedWindow = true
+            }
+
+            // When the model only emitted open_app because the app wasn't on screen yet, re-scan once so a trailing
+            // "and then …" action can run on the newly opened window.
+            if index == currentSteps.count - 1 && currentSteps.count == 1 && step.tool == .openApp
+                && Self.hasFollowUpClause(run.request),
+               let continuation = try await replanRemaining(run), !continuation.isEmpty {
+                currentSteps = continuation
+                index = 0
+                continue
+            }
+
+            index += 1
         }
 
         // A named destination was reported by the opener, not by the model guessing which browser took the page.
@@ -242,6 +290,54 @@ extension InteractionController {
         let moved = Self.differs(place, run.placeBefore)
         report(.success, run.say.isEmpty ? "Done." : run.say, run.heard, place: moved ? place : nil)
         return true
+    }
+
+    private static func hasFollowUpClause(_ request: String) -> Bool {
+        let lower = DotNet.lowerInvariant(request)
+        return DotNet.contains(lower, " and then ") || DotNet.contains(lower, " then ")
+            || DotNet.contains(lower, " and ")
+    }
+
+    /// Re-scans the newly opened screen at most once per request and asks the brain for the remaining steps, capped at
+    /// `BrainPlan.maxSteps - run.stepsRun`. Returns nil quietly when no brain reply is available.
+    private func replanRemaining(_ run: BrainRun) async throws -> [BrainStep]? {
+        guard let brain, !run.replanned, !run.onlyPages, !run.request.isEmpty else { return nil }
+        let remainingBudget = BrainPlan.maxSteps - run.stepsRun
+        guard remainingBudget > 0 else { return nil }
+        run.replanned = true
+        let screen = try await describeScreen(run.request)
+        let currentApp = desktop.foregroundWindow().map { brainAppName($0) } ?? "the app"
+        let prompt = "[Already opened \(currentApp), now in front; do only the remaining step(s)] \(run.request)"
+        let reply: String
+        do {
+            reply = try await complete(brain, BrainPrompt.messages(screen.text, prompt))
+        } catch is CancellationError where Task.isCancelled {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+
+        guard case .success(let parsed) = BrainPlan.parse(reply) else { return nil }
+        var fresh = BrainPlan.tidy(parsed.steps)
+        if let front = desktop.foregroundWindow() {
+            while let first = fresh.first,
+                  (first.tool == .openApp || first.tool == .focusWindow),
+                  windowScore(Self.first(first.target, first.text), front) >= NameMatcher.partial {
+                fresh.removeFirst()
+            }
+        }
+
+        if fresh.count > remainingBudget {
+            fresh = Array(fresh.prefix(remainingBudget))
+        }
+
+        if !parsed.say.isEmpty && !fresh.isEmpty {
+            run.say = parsed.say
+        }
+
+        let tools = fresh.map { BrainPlan.nameOf($0.tool) }.joined(separator: ", ")
+        trace("brain: replanned [\(tools)]")
+        return fresh
     }
 
     func runStep(_ run: BrainRun, _ steps: [BrainStep], _ index: Int, confirmed: Bool) async throws -> StepResult {
@@ -416,7 +512,10 @@ extension InteractionController {
                     || BrainSafety.runsProgram(element.name, platform)
                     || BrainSafety.isShellItem(window, element.role, platform)
                     || run.messageTypedIn.contains(window.handle)) {
-                onHighlight?(element.rect)
+                if !element.rect.isEmpty {
+                    onHighlight?(element.rect)
+                }
+
                 return askFirst(run, steps, index, window, "Click “\(label)”?")
             }
 
@@ -444,6 +543,12 @@ extension InteractionController {
 
             onHighlight?(box.rect)
             return .done
+        }
+
+        if run.changedWindow && !run.replanned && !run.onlyPages && run.stepsRun < BrainPlan.maxSteps,
+           let replacement = try await replanRemaining(run), !replacement.isEmpty {
+            run.replacementSteps = replacement
+            return .notFoundOnNewScreen
         }
 
         let app = appLabel(window, apps.findProfileForProcess(window.processName, window.title))
@@ -858,11 +963,13 @@ extension InteractionController {
         }
 
         let toScan = ScreenSummary.chooseWindowsToScan(windows, request) { brainAppName($0) }
+        let frontHandle = windows.first?.window.handle
         var items: [Int: [UiElement]] = [:]
         for scanned in toScan {
             let clickable = try await desktop.listClickable(scanned.window)
             let boxes = try await desktop.listTextBoxes(scanned.window)
-            items[scanned.window.handle] = clickable + boxes
+            let menus = scanned.window.handle == frontHandle ? try await desktop.listMenuItems(scanned.window) : []
+            items[scanned.window.handle] = clickable + boxes + menus
         }
 
         let text = ScreenSummary.format(windows, items, request) { brainAppName($0) }
