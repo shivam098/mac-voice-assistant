@@ -55,7 +55,7 @@ extension InteractionController {
         /// Whether the immediately preceding step opened or focused an app or web page, so a blind step right after it
         /// that misses can re-scan once without ever repeating an already-run action.
         var changedWindow = false
-        var lastStepOpenedPage = false
+        var lastOpenedLink: WebLink?
         var replanned = false
         var stepsRun = 0
         var replacementSteps: [BrainStep]?
@@ -270,7 +270,7 @@ extension InteractionController {
             }
 
             run.stepsRun += 1
-            run.lastStepOpenedPage = [.openUrl, .webSearch].contains(step.tool)
+            run.lastOpenedLink = Self.stepPageLink(step)
             run.changedWindow = [.openApp, .focusWindow, .openUrl, .webSearch].contains(step.tool)
 
             // When the model only emitted open_app because the app wasn't on screen yet, re-scan once so a trailing
@@ -320,18 +320,20 @@ extension InteractionController {
 
         guard case .success(let parsed) = BrainPlan.parse(reply) else { return nil }
         var fresh = BrainPlan.tidy(parsed.steps)
-        if run.lastStepOpenedPage {
-            while let first = fresh.first, [BrainTool.openUrl, .webSearch].contains(first.tool) {
+        let front = desktop.foregroundWindow()
+        while let first = fresh.first {
+            if let front, (first.tool == .openApp || first.tool == .focusWindow),
+               windowScore(Self.first(first.target, first.text), front) >= NameMatcher.partial {
                 fresh.removeFirst()
+                continue
             }
-        }
 
-        if let front = desktop.foregroundWindow() {
-            while let first = fresh.first,
-                  (first.tool == .openApp || first.tool == .focusWindow),
-                  windowScore(Self.first(first.target, first.text), front) >= NameMatcher.partial {
+            if let lastLink = run.lastOpenedLink, Self.stepPageLink(first) == lastLink {
                 fresh.removeFirst()
+                continue
             }
+
+            break
         }
 
         if fresh.count > remainingBudget {
@@ -345,6 +347,18 @@ extension InteractionController {
         let tools = fresh.map { BrainPlan.nameOf($0.tool) }.joined(separator: ", ")
         trace("brain: replanned [\(tools)]")
         return fresh
+    }
+
+    private static func stepPageLink(_ step: BrainStep) -> WebLink? {
+        switch step.tool {
+        case .openUrl:
+            return BrainSafety.normalizeUrl(first(step.target, step.text))
+        case .webSearch:
+            let (site, query) = step.text.isEmpty ? ("google", step.target) : (step.target, step.text)
+            return query.isEmpty ? nil : BrainSafety.searchUrl(site, query).url
+        default:
+            return nil
+        }
     }
 
     func runStep(_ run: BrainRun, _ steps: [BrainStep], _ index: Int, confirmed: Bool) async throws -> StepResult {
@@ -507,46 +521,18 @@ extension InteractionController {
         }
 
         let target = ElementTarget(name: name)
-        switch try await resolveClickable(window, target, minScore: NameMatcher.partial) {
+        switch try await resolveClickable(window, target, minScore: NameMatcher.partial, includeMenus: false) {
         case .single(let element):
-            let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
-            if element.role == .menuItem && desktop.isCommandWindow(window) {
-                refuseCommandWindow(window, typing: false, heard)
-                return .stop
-            }
-
-            if element.role == .menuItem && BrainSafety.isClipboardMenuItem(element.name) {
-                trace("brain: refused clipboard menu item")
-                report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
-                return .stop
-            }
-
-            // After typing a message here, any click could send it. The file manager hides known extensions, so any
-            // file there could be a program.
-            let platform = desktop.brainPlatform
-            if !confirmed
-                && (TargetResolver.isDestructive(element.name) || BrainSafety.isSendLike(element.name, platform)
-                    || BrainSafety.runsProgram(element.name, platform)
-                    || BrainSafety.isShellItem(window, element.role, platform)
-                    || (element.role == .menuItem && BrainSafety.isCloseOrRevertMenuItem(element.name))
-                    || run.messageTypedIn.contains(window.handle)) {
-                if !element.rect.isEmpty {
-                    onHighlight?(element.rect)
-                }
-
-                return askFirst(run, steps, index, window, "Click “\(label)”?")
-            }
-
-            return try await clickVerified(element, window, label, heard) ? .done : .stop
+            return try await runBrainClickElement(element, run, steps, index, window, confirmed: confirmed)
         case .ambiguous(let elements):
-            // The user picks with a number; the rest of the plan is dropped.
             offerAmbiguousElements(elements, window, name, heard)
             return .waiting
         case .noMatch:
             break
         }
 
-        // Clicking a text box means putting the cursor in it.
+        // Clicking a text box means putting the cursor in it (checked before the app's menu bar, so "Search" or "Find"
+        // focuses the window's search box rather than invoking a menu command).
         let boxes = try await desktop.listTextBoxes(window)
         if case .single(let box) = TargetResolver.resolveElement(
             boxes, target, desktop.windowRect(window), minScore: NameMatcher.partial) {
@@ -560,6 +546,34 @@ extension InteractionController {
             return .done
         }
 
+        let menus = try await desktop.listMenuItems(window)
+        if !menus.isEmpty {
+            if desktop.isCommandWindow(window) {
+                if case .noMatch = TargetResolver.resolveElement(menus, target, nil, minScore: NameMatcher.partial) {
+                } else {
+                    refuseCommandWindow(window, typing: false, heard)
+                    return .stop
+                }
+            } else {
+                switch TargetResolver.resolveElement(menus, target, nil, minScore: NameMatcher.partial) {
+                case .single(let item):
+                    return try await runBrainClickElement(item, run, steps, index, window, confirmed: confirmed)
+                case .ambiguous(let items):
+                    if let clipboard = items.first(where: { BrainSafety.isClipboardMenuItem($0.name) }) {
+                        let label = Self.short(NameMatcher.cleanElementName(clipboard.name), 40)
+                        trace("brain: refused clipboard menu item")
+                        report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
+                        return .stop
+                    }
+
+                    offerAmbiguousElements(items, window, name, heard)
+                    return .waiting
+                case .noMatch:
+                    break
+                }
+            }
+        }
+
         if run.changedWindow && !run.replanned && !run.onlyPages && run.stepsRun < BrainPlan.maxSteps,
            let replacement = try await replanRemaining(run), !replacement.isEmpty {
             run.replacementSteps = replacement
@@ -569,6 +583,42 @@ extension InteractionController {
         let app = appLabel(window, apps.findProfileForProcess(window.processName, window.title))
         report(.warning, "I couldn't find “\(Self.short(name, 40))” in \(app).", heard)
         return .stop
+    }
+
+    private func runBrainClickElement(
+        _ element: UiElement, _ run: BrainRun, _ steps: [BrainStep], _ index: Int, _ window: WindowInfo,
+        confirmed: Bool
+    ) async throws -> StepResult {
+        let heard = run.heard
+        let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
+        if element.role == .menuItem && desktop.isCommandWindow(window) {
+            refuseCommandWindow(window, typing: false, heard)
+            return .stop
+        }
+
+        if element.role == .menuItem && BrainSafety.isClipboardMenuItem(element.name) {
+            trace("brain: refused clipboard menu item")
+            report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
+            return .stop
+        }
+
+        // After typing a message here, any click could send it. The file manager hides known extensions, so any
+        // file there could be a program.
+        let platform = desktop.brainPlatform
+        if !confirmed
+            && (TargetResolver.isDestructive(element.name) || BrainSafety.isSendLike(element.name, platform)
+                || BrainSafety.runsProgram(element.name, platform)
+                || BrainSafety.isShellItem(window, element.role, platform)
+                || (element.role == .menuItem && BrainSafety.isCloseOrRevertMenuItem(element.name))
+                || run.messageTypedIn.contains(window.handle)) {
+            if !element.rect.isEmpty {
+                onHighlight?(element.rect)
+            }
+
+            return askFirst(run, steps, index, window, "Click “\(label)”?")
+        }
+
+        return try await clickVerified(element, window, label, heard) ? .done : .stop
     }
 
     func brainType(_ run: BrainRun, _ steps: [BrainStep], _ index: Int, confirmed: Bool) async throws -> StepResult {

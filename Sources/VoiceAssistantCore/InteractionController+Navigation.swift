@@ -317,7 +317,8 @@ extension InteractionController {
     }
 
     /// Splits "Photo Booth and then capture the photo" into the exact app to open first and the un-normalized
-    /// follow-up text (preserving URLs, times, and casing from `currentSpoken`); nil for websites or non-apps.
+    /// follow-up text (preserving URLs, times, trailing "window" / "please", and casing from `currentSpoken`); nil for
+    /// websites or non-apps.
     func splitChainedAppOpen(_ spokenName: String) -> (appName: String, followUp: String)? {
         for separator in [" and then ", " then ", " and "] {
             guard let range = spokenName.range(of: separator, options: .caseInsensitive) else { continue }
@@ -328,7 +329,8 @@ extension InteractionController {
                 continue
             }
 
-            let followUp = Self.verbatimSuffix(in: currentSpoken, separator: separator, matching: normalizedRest)
+            let followUp = Self.verbatimSuffix(
+                in: currentSpoken, separator: separator, matchingPlace: rawPlace, matchingRest: normalizedRest)
                 ?? normalizedRest
             return (rawPlace, followUp)
         }
@@ -336,13 +338,20 @@ extension InteractionController {
         return nil
     }
 
-    private static func verbatimSuffix(in spoken: String?, separator: String, matching normalizedSuffix: String)
-        -> String? {
+    private static func verbatimSuffix(
+        in spoken: String?, separator: String, matchingPlace: String, matchingRest: String
+    ) -> String? {
         guard let spoken else { return nil }
         var searchStart = spoken.startIndex
         while let found = spoken.range(of: separator, options: .caseInsensitive, range: searchStart..<spoken.endIndex) {
             let candidate = DotNet.trim(String(spoken[found.upperBound...]))
-            if DotNet.ordinalEquals(TranscriptText.normalize(candidate), normalizedSuffix) {
+            let normalizedCandidate = TranscriptText.normalize(candidate)
+            let strippedCandidate = CommandParser.cleanAppName(CommandParser.simplify(normalizedCandidate))
+            let prefixNorm = CommandParser.simplify(TranscriptText.normalize(String(spoken[..<found.lowerBound])))
+            let prefixMatchesPlace = prefixNorm.hasSuffix(" " + matchingPlace) || prefixNorm == matchingPlace
+            if !candidate.isEmpty && (DotNet.ordinalEquals(normalizedCandidate, matchingRest)
+                || DotNet.ordinalEquals(strippedCandidate, matchingRest)
+                || prefixMatchesPlace) {
                 return candidate
             }
 
@@ -352,10 +361,12 @@ extension InteractionController {
         return nil
     }
 
-    /// The element named in the window; browsers are read again briefly while a just-shown page builds, and the app's
-    /// menu bar is checked when no control in the window matches and no screen region was asked for.
-    func resolveClickable(_ window: WindowInfo, _ target: ElementTarget, minScore: Int) async throws
-        -> Resolution<UiElement> {
+    /// The element named in the window; browsers are read again briefly while a just-shown page builds, and (when
+    /// `includeMenus` is true) the app's menu bar is checked when no control in the window matches and a non-empty name
+    /// without a screen region was asked for.
+    func resolveClickable(
+        _ window: WindowInfo, _ target: ElementTarget, minScore: Int, includeMenus: Bool = true
+    ) async throws -> Resolution<UiElement> {
         var elements = try await desktop.listClickable(window)
         var resolution = TargetResolver.resolveElement(elements, target, desktop.windowRect(window), minScore: minScore)
 
@@ -376,7 +387,7 @@ extension InteractionController {
             }
         }
 
-        if case .noMatch = resolution, target.region == nil {
+        if includeMenus, case .noMatch = resolution, target.region == nil, !target.name.isEmpty {
             let menus = try await desktop.listMenuItems(window)
             if !menus.isEmpty {
                 resolution = TargetResolver.resolveElement(menus, target, nil, minScore: minScore)

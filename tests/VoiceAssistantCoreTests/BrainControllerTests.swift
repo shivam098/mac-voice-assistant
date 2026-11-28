@@ -1682,11 +1682,27 @@ final class BrainControllerMacTests: BrainControllerTests {
             ["url:https://www.google.com/", "url:https://github.com/", "url:https://mail.google.com/"],
             desktop.actions)
 
-        // 2. Chained app open preserves punctuation/URLs ("github.com"), while chained website search goes to the brain.
+        // 2. Chained app open preserves punctuation/URLs ("github.com", even with trailing "please"), while chained
+        // website search goes to the brain.
         desktop.actions.removeAll()
         frontWindow(notepad)
-        try await jarvis.handleTranscript("Hey Jarvis, open Chrome and go to github.com.", 0.9)
+        try await jarvis.handleTranscript("Hey Jarvis, open Chrome and go to github.com, please.", 0.9)
         XCTAssertEqual(["open:Google Chrome", "url:https://github.com/"], desktop.actions)
+
+        // 2b. Replan after open_url("youtube.com") deduplicates focus_window + same open_url, but keeps a new web_search.
+        desktop.actions.removeAll()
+        frontWindow(notepad)
+        brain.enqueue(planReply("Opening.", [("open_url", "youtube.com", ""), ("click", "MissingVideo", "")]))
+        brain.enqueue(planReply(
+            "Searching.",
+            [
+                ("focus_window", chrome.title, ""), ("open_url", "youtube.com", ""),
+                ("web_search", "youtube", "MrBeast"),
+            ]))
+        try await jarvis.handleTranscript("Hey Jarvis, open YouTube and play MrBeast.", 0.9)
+        XCTAssertEqual(
+            ["url:https://youtube.com/", "url:https://www.youtube.com/results?search_query=MrBeast"],
+            desktop.actions)
 
         desktop.actions.removeAll()
         brain.enqueue(planReply("Searching YouTube.", [("web_search", "youtube", "pasta")]))
@@ -1732,9 +1748,23 @@ final class BrainControllerMacTests: BrainControllerTests {
         try await jarvis.handleTranscript("Another unaddressed remark.", 0.9)
         XCTAssertEqual(callsAfterNo, brain.calls.count)
 
-        // Ambiguous menu items show numbered names in the status text.
-        try await jarvis.handleTranscript("Hey Jarvis, click Zoom.", 0.9)
+        // Ambiguous menu items from askBrain show numbered names and must NOT arm the 10s follow-up window.
+        brain.enqueue(planReply("Zooming.", [("click", "Zoom", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, adjust the zoom.", 0.9)
         XCTAssertTrue(lastMessage.contains("1 “Zoom In” · 2 “Zoom Out”"), lastMessage)
+        clock.advance(2)
+        let callsAfterAmbiguous = brain.calls.count
+        try await jarvis.handleTranscript("Unaddressed remark while choosing.", 0.9)
+        XCTAssertEqual(callsAfterAmbiguous, brain.calls.count)
+
+        // In-window text boxes beat menu bar items when brainClick targets "Search".
+        desktop.actions.removeAll()
+        desktop.boxes[notepad.handle] = [UiElement(id: 920, name: "Search", role: .textBox, rect: r(10, 10, 200))]
+        desktop.menuItems[notepad.handle]?.append(
+            UiElement(id: 915, name: "Search History", role: .menuItem, rect: emptyRect))
+        brain.enqueue(planReply("Focusing search.", [("click", "Search", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, find inside this note.", 0.9)
+        XCTAssertEqual(["focus:920"], desktop.actions)
 
         // 4. Replan does NOT trigger after a mutating step (type_text) already ran on the opened window.
         desktop.actions.removeAll()

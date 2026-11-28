@@ -180,6 +180,8 @@ public final class InteractionController {
     /// reaches the AI brain without repeating the wake word.
     var lastCommandAt: Date?
 
+    var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
+
     /// The public call running now, to catch one that overlaps it (the class's contract).
     let calls = CallGuard()
 
@@ -467,7 +469,7 @@ public final class InteractionController {
                     // No plan: a rephrasing that works can still be learned.
                     pendingUnrecognized = (unrecognized, options.clock())
                     lastCommandAt = nil
-                } else if outcome == true && brainPending == nil && mode == .command {
+                } else if outcome == true && !isAwaitingAnswer && mode == .command {
                     lastCommandAt = options.clock()
                 } else {
                     lastCommandAt = nil
@@ -540,10 +542,9 @@ public final class InteractionController {
         learnRephrasing(parsed, allSucceeded, heard)
 
         let cancelled = parsed.commands.contains { $0.kind == .cancel }
-        let awaitingAnswer = brainPending != nil || pendingClick != nil || !choices.isEmpty
         if mode == .command {
             awakeSince = options.clock()
-            lastCommandAt = allSucceeded && !cancelled && !awaitingAnswer ? awakeSince : nil
+            lastCommandAt = allSucceeded && !cancelled && !isAwaitingAnswer ? awakeSince : nil
         } else {
             lastCommandAt = nil
         }
