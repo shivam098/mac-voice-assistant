@@ -171,6 +171,7 @@ public final class InteractionController {
     var brainPending: BrainPending?
     var brainRequest: String?
     var currentSpoken: String?
+    var currentHasChainedStartTyping = false
     let brainActivity = BrainActivity()
 
     /// An explicit wake without a command: the next utterance is addressed to Jarvis.
@@ -514,7 +515,8 @@ public final class InteractionController {
         // A single command that finds nothing ("open the MrBeast video on YouTube" read as an app name) goes to the
         // brain.
         brainRequest = parsed.commands.count == 1 && addressed ? parsed.spoken : nil
-        currentSpoken = parsed.spoken
+        currentSpoken = parsed.fromLearnedPhrase ? nil : parsed.spoken
+        currentHasChainedStartTyping = parsed.commands.count == 2 && parsed.commands[1].kind == .startTyping
         do {
             for command in parsed.commands {
                 try Task.checkCancellation()
@@ -534,11 +536,13 @@ public final class InteractionController {
         } catch {
             brainRequest = nil
             currentSpoken = nil
+            currentHasChainedStartTyping = false
             throw error
         }
 
         brainRequest = nil
         currentSpoken = nil
+        currentHasChainedStartTyping = false
         learnRephrasing(parsed, allSucceeded, heard)
 
         let cancelled = parsed.commands.contains { $0.kind == .cancel }

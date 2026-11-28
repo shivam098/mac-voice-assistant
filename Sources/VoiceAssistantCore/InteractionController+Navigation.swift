@@ -78,11 +78,15 @@ extension InteractionController {
             let nextParsed = parser.parse(chained.followUp, .command)
             if !nextParsed.commands.isEmpty {
                 let previousSpoken = currentSpoken
-                currentSpoken = nextParsed.spoken ?? chained.followUp
+                let previousChainedTyping = currentHasChainedStartTyping
+                currentSpoken = nextParsed.fromLearnedPhrase ? nil : (nextParsed.spoken ?? chained.followUp)
+                currentHasChainedStartTyping =
+                    nextParsed.commands.count == 2 && nextParsed.commands[1].kind == .startTyping
                 brainRequest = nextParsed.commands.count == 1 && allowBrain ? chained.followUp : nil
                 defer {
                     brainRequest = nil
                     currentSpoken = previousSpoken
+                    currentHasChainedStartTyping = previousChainedTyping
                 }
 
                 for nextCommand in nextParsed.commands {
@@ -330,8 +334,8 @@ extension InteractionController {
             }
 
             let followUp = Self.verbatimSuffix(
-                in: currentSpoken, separator: separator, matchingPlace: rawPlace, matchingRest: normalizedRest)
-                ?? normalizedRest
+                in: currentSpoken, separator: separator, matchingRest: normalizedRest,
+                chainedStartTyping: currentHasChainedStartTyping) ?? normalizedRest
             return (rawPlace, followUp)
         }
 
@@ -339,20 +343,17 @@ extension InteractionController {
     }
 
     private static func verbatimSuffix(
-        in spoken: String?, separator: String, matchingPlace: String, matchingRest: String
+        in spoken: String?, separator: String, matchingRest: String, chainedStartTyping: Bool
     ) -> String? {
         guard let spoken else { return nil }
         var searchStart = spoken.startIndex
         while let found = spoken.range(of: separator, options: .caseInsensitive, range: searchStart..<spoken.endIndex) {
             let candidate = DotNet.trim(String(spoken[found.upperBound...]))
-            let normalizedCandidate = TranscriptText.normalize(candidate)
-            let strippedCandidate = CommandParser.cleanAppName(CommandParser.simplify(normalizedCandidate))
-            let prefixNorm = CommandParser.simplify(TranscriptText.normalize(String(spoken[..<found.lowerBound])))
-            let prefixMatchesPlace = prefixNorm.hasSuffix(" " + matchingPlace) || prefixNorm == matchingPlace
-            if !candidate.isEmpty && (DotNet.ordinalEquals(normalizedCandidate, matchingRest)
-                || DotNet.ordinalEquals(strippedCandidate, matchingRest)
-                || prefixMatchesPlace) {
-                return candidate
+            let tailNorm = CommandParser.normalizeAppTail(candidate, expectsChainedStartTyping: chainedStartTyping)
+            if !candidate.isEmpty
+                && (DotNet.ordinalEquals(TranscriptText.normalize(candidate), matchingRest)
+                    || DotNet.ordinalEquals(tailNorm, matchingRest)) {
+                return chainedStartTyping ? CommandParser.dropTrailingStartTyping(candidate) : candidate
             }
 
             searchStart = found.upperBound

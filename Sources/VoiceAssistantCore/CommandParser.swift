@@ -677,6 +677,74 @@ public final class CommandParser {
         return simplify(DotNet.trim(app))
     }
 
+    /// Applies only the *trailing* normalization that `parse` + `matchApp` apply to the tail of an app argument,
+    /// returning `(tailNormalized, strippedChainedStartTyping)` without stripping leading articles or prefixes.
+    static func normalizeAppTail(_ text: String, expectsChainedStartTyping: Bool) -> String {
+        func dropPoliteTail(_ s: String) -> String {
+            var current = s
+            var changed: Bool
+            repeat {
+                changed = false
+                for suffix in politeSuffixes where DotNet.endsWith(current, " " + suffix) {
+                    current = DotNet.trimEnd(NetText.dropSuffix(current, " " + suffix))
+                    changed = true
+                }
+            } while changed && !current.isEmpty
+            return current
+        }
+
+        var tail = dropPoliteTail(TranscriptText.normalize(text))
+        if expectsChainedStartTyping {
+            for suffix in chainedStartTyping where DotNet.endsWith(tail, suffix) {
+                tail = DotNet.trim(NetText.dropSuffix(tail, suffix))
+                break
+            }
+        }
+
+        for noise in appNameNoise where DotNet.endsWith(tail, " " + noise) && tail.utf16.count > noise.utf16.count + 1 {
+            tail = NetText.dropSuffix(tail, " " + noise)
+        }
+
+        return dropPoliteTail(DotNet.trim(tail))
+    }
+
+    /// Drops a trailing polite suffix and `chainedStartTyping` phrase from raw text (by normalized word count, like
+    /// `dropLeadingWords`) when `matchApp` already split `.startTyping` into a second command.
+    static func dropTrailingStartTyping(_ raw: String) -> String {
+        var norm = TranscriptText.normalize(raw)
+        let originalWords = wordCount(norm)
+        var changed: Bool
+        repeat {
+            changed = false
+            for suffix in politeSuffixes where DotNet.endsWith(norm, " " + suffix) {
+                norm = DotNet.trimEnd(NetText.dropSuffix(norm, " " + suffix))
+                changed = true
+            }
+        } while changed && !norm.isEmpty
+
+        var matchedTyping = false
+        for suffix in chainedStartTyping where DotNet.endsWith(norm, suffix) {
+            norm = DotNet.trim(NetText.dropSuffix(norm, suffix))
+            matchedTyping = true
+            break
+        }
+
+        guard matchedTyping else { return raw }
+        let dropNormalizedWords = originalWords - wordCount(norm)
+        guard dropNormalizedWords > 0 else { return raw }
+        let tokens = NetText.words(raw)
+        var dropped = 0
+        var keep = tokens.count
+        while keep > 0 && dropped < dropNormalizedWords {
+            keep -= 1
+            dropped += wordCount(TranscriptText.normalize(tokens[keep]))
+        }
+
+        return DotNet.trimEnd(
+            tokens[..<keep].joined(separator: " "),
+            [",", ";", ":", ".", "!", "?", "-", "\u{2013}", "\u{2014}", "\u{2026}", " "])
+    }
+
     /// "go to the search box", "click on the search bar", "search box", "focus search" …
     private static func matchFocusTarget(_ n: String, _ targets: [String]) -> Bool {
         for target in targets {

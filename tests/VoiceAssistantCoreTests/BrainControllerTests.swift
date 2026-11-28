@@ -1689,6 +1689,14 @@ final class BrainControllerMacTests: BrainControllerTests {
         try await jarvis.handleTranscript("Hey Jarvis, open Chrome and go to github.com, please.", 0.9)
         XCTAssertEqual(["open:Google Chrome", "url:https://github.com/"], desktop.actions)
 
+        desktop.actions.removeAll()
+        frontWindow(notepad)
+        try await jarvis.handleTranscript(
+            "Hey Jarvis, open Chrome and go to github.com — and ... start typing — please.", 0.9)
+        XCTAssertEqual(["open:Google Chrome", "url:https://github.com/", "focus:110"], desktop.actions)
+        XCTAssertEqual(.dictation, jarvis.mode)
+        try await jarvis.handleTranscript("Hey Jarvis, stop typing.", 0.9)
+
         // 2b. Replan after open_url("youtube.com") deduplicates focus_window + same open_url, but keeps a new web_search.
         desktop.actions.removeAll()
         frontWindow(notepad)
