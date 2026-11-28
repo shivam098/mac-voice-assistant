@@ -52,8 +52,10 @@ extension InteractionController {
         /// Characters (UTF-16 units) typed by this plan so far: more than the limit in all needs a "yes".
         var typedChars = 0
 
-        /// Whether an earlier step opened or focused an app or web page, so a blind step that misses can re-scan once.
+        /// Whether the immediately preceding step opened or focused an app or web page, so a blind step right after it
+        /// that misses can re-scan once without ever repeating an already-run action.
         var changedWindow = false
+        var lastStepOpenedPage = false
         var replanned = false
         var stepsRun = 0
         var replacementSteps: [BrainStep]?
@@ -268,9 +270,8 @@ extension InteractionController {
             }
 
             run.stepsRun += 1
-            if [.openApp, .focusWindow, .openUrl, .webSearch].contains(step.tool) {
-                run.changedWindow = true
-            }
+            run.lastStepOpenedPage = [.openUrl, .webSearch].contains(step.tool)
+            run.changedWindow = [.openApp, .focusWindow, .openUrl, .webSearch].contains(step.tool)
 
             // When the model only emitted open_app because the app wasn't on screen yet, re-scan once so a trailing
             // "and then …" action can run on the newly opened window.
@@ -319,6 +320,12 @@ extension InteractionController {
 
         guard case .success(let parsed) = BrainPlan.parse(reply) else { return nil }
         var fresh = BrainPlan.tidy(parsed.steps)
+        if run.lastStepOpenedPage {
+            while let first = fresh.first, [BrainTool.openUrl, .webSearch].contains(first.tool) {
+                fresh.removeFirst()
+            }
+        }
+
         if let front = desktop.foregroundWindow() {
             while let first = fresh.first,
                   (first.tool == .openApp || first.tool == .focusWindow),
@@ -503,6 +510,16 @@ extension InteractionController {
         switch try await resolveClickable(window, target, minScore: NameMatcher.partial) {
         case .single(let element):
             let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
+            if element.role == .menuItem && desktop.isCommandWindow(window) {
+                refuseCommandWindow(window, typing: false, heard)
+                return .stop
+            }
+
+            if element.role == .menuItem && BrainSafety.isClipboardMenuItem(element.name) {
+                trace("brain: refused clipboard menu item")
+                report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
+                return .stop
+            }
 
             // After typing a message here, any click could send it. The file manager hides known extensions, so any
             // file there could be a program.
@@ -511,6 +528,7 @@ extension InteractionController {
                 && (TargetResolver.isDestructive(element.name) || BrainSafety.isSendLike(element.name, platform)
                     || BrainSafety.runsProgram(element.name, platform)
                     || BrainSafety.isShellItem(window, element.role, platform)
+                    || (element.role == .menuItem && BrainSafety.isCloseOrRevertMenuItem(element.name))
                     || run.messageTypedIn.contains(window.handle)) {
                 if !element.rect.isEmpty {
                     onHighlight?(element.rect)
@@ -522,10 +540,7 @@ extension InteractionController {
             return try await clickVerified(element, window, label, heard) ? .done : .stop
         case .ambiguous(let elements):
             // The user picks with a number; the rest of the plan is dropped.
-            let numbered = elements.enumerated().map {
-                Choice(number: $0.offset + 1, kind: .element, window: window, element: $0.element)
-            }
-            offer(numbered, "Which “\(Self.short(name, 30))”? Say the number.", heard)
+            offerAmbiguousElements(elements, window, name, heard)
             return .waiting
         case .noMatch:
             break
@@ -968,7 +983,9 @@ extension InteractionController {
         for scanned in toScan {
             let clickable = try await desktop.listClickable(scanned.window)
             let boxes = try await desktop.listTextBoxes(scanned.window)
-            let menus = scanned.window.handle == frontHandle ? try await desktop.listMenuItems(scanned.window) : []
+            let menus = scanned.window.handle == frontHandle && !desktop.isCommandWindow(scanned.window)
+                ? try await desktop.listMenuItems(scanned.window)
+                : []
             items[scanned.window.handle] = clickable + boxes + menus
         }
 

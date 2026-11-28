@@ -170,6 +170,7 @@ public final class InteractionController {
     // The AI brain.
     var brainPending: BrainPending?
     var brainRequest: String?
+    var currentSpoken: String?
     let brainActivity = BrainActivity()
 
     /// An explicit wake without a command: the next utterance is addressed to Jarvis.
@@ -407,6 +408,7 @@ public final class InteractionController {
 
         if brainPending != nil && !answers {
             brainPending = nil
+            lastCommandAt = nil
             trace("brain: waiting step dropped")
         }
 
@@ -465,8 +467,10 @@ public final class InteractionController {
                     // No plan: a rephrasing that works can still be learned.
                     pendingUnrecognized = (unrecognized, options.clock())
                     lastCommandAt = nil
-                } else if mode == .command {
+                } else if outcome == true && brainPending == nil && mode == .command {
                     lastCommandAt = options.clock()
+                } else {
+                    lastCommandAt = nil
                 }
 
                 if mode == .command {
@@ -508,6 +512,7 @@ public final class InteractionController {
         // A single command that finds nothing ("open the MrBeast video on YouTube" read as an app name) goes to the
         // brain.
         brainRequest = parsed.commands.count == 1 && addressed ? parsed.spoken : nil
+        currentSpoken = parsed.spoken
         do {
             for command in parsed.commands {
                 try Task.checkCancellation()
@@ -526,15 +531,19 @@ public final class InteractionController {
             }
         } catch {
             brainRequest = nil
+            currentSpoken = nil
             throw error
         }
 
         brainRequest = nil
+        currentSpoken = nil
         learnRephrasing(parsed, allSucceeded, heard)
 
+        let cancelled = parsed.commands.contains { $0.kind == .cancel }
+        let awaitingAnswer = brainPending != nil || pendingClick != nil || !choices.isEmpty
         if mode == .command {
             awakeSince = options.clock()
-            lastCommandAt = allSucceeded ? awakeSince : nil
+            lastCommandAt = allSucceeded && !cancelled && !awaitingAnswer ? awakeSince : nil
         } else {
             lastCommandAt = nil
         }

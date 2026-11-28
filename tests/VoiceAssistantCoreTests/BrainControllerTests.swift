@@ -1661,4 +1661,89 @@ final class BrainControllerMacTests: BrainControllerTests {
         try await jarvis.handleTranscript("What should we have for dinner tonight?", 0.9)
         XCTAssertEqual(callsBeforeFollowUp + 1, brain.calls.count, "past 10s follow-up window")
     }
+
+    func testReviewEdgeCasesMenuSafetyFuzzySiteCollisionChainedUrlsAndFollowUpReset() async throws {
+        let copilotApp = AppEntry(
+            name: "GitHub Copilot", aliases: ["github copilot"], launch: "com.github.githubapp",
+            processNames: ["com.github.githubapp"])
+        let mailApp = AppEntry(name: "Mail", launch: "com.apple.mail", processNames: ["com.apple.mail"])
+        let jarvis = makeController(wakeWord: true, apps: [copilotApp, mailApp], followUpTimeout: 10)
+        jarvis.onStatus = statuses.add
+        jarvis.onTrace = traces.add
+        jarvis.setListening(true)
+        desktop.apps["Google Chrome"] = chrome
+
+        // 1. "Open Google", "Open GitHub", "Open Gmail" open the websites rather than fuzzy-matching Chrome/Copilot/Mail.
+        frontWindow(chrome)
+        try await jarvis.handleTranscript("Hey Jarvis, open Google.", 0.9)
+        try await jarvis.handleTranscript("Hey Jarvis, open GitHub.", 0.9)
+        try await jarvis.handleTranscript("Hey Jarvis, open Gmail.", 0.9)
+        XCTAssertEqual(
+            ["url:https://www.google.com/", "url:https://github.com/", "url:https://mail.google.com/"],
+            desktop.actions)
+
+        // 2. Chained app open preserves punctuation/URLs ("github.com"), while chained website search goes to the brain.
+        desktop.actions.removeAll()
+        frontWindow(notepad)
+        try await jarvis.handleTranscript("Hey Jarvis, open Chrome and go to github.com.", 0.9)
+        XCTAssertEqual(["open:Google Chrome", "url:https://github.com/"], desktop.actions)
+
+        desktop.actions.removeAll()
+        brain.enqueue(planReply("Searching YouTube.", [("web_search", "youtube", "pasta")]))
+        try await jarvis.handleTranscript("Hey Jarvis, open YouTube and search for pasta.", 0.9)
+        XCTAssertEqual(["url:https://www.youtube.com/results?search_query=pasta"], desktop.actions)
+
+        // 3. Menu bar safety: Finder/Terminal refuse menu clicks; Paste is refused; Close asks; ambiguous menus list names.
+        desktop.actions.removeAll()
+        let emptyRect = ScreenRect(x: 0, y: 0, width: 0, height: 0)
+        let finder = windowRef(71, 81, "com.apple.finder", "Downloads")
+        frontWindow(finder)
+        desktop.menuItems[finder.handle] = [UiElement(id: 910, name: "Open", role: .menuItem, rect: emptyRect)]
+        brain.enqueue(planReply("Opening.", [("click", "Open", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, execute the selected item.", 0.9)
+        XCTAssertTrue(desktop.actions.isEmpty)
+        XCTAssertFalse(brain.lastRequest.contains(#"menuitem "Open""#))
+
+        frontWindow(notepad)
+        desktop.menuItems[notepad.handle] = [
+            UiElement(id: 911, name: "Paste and Match Style", role: .menuItem, rect: emptyRect),
+            UiElement(id: 912, name: "Close Window", role: .menuItem, rect: emptyRect),
+            UiElement(id: 913, name: "Zoom In", role: .menuItem, rect: emptyRect),
+            UiElement(id: 914, name: "Zoom Out", role: .menuItem, rect: emptyRect),
+        ]
+        brain.enqueue(planReply("Pasting.", [("click", "Paste and Match Style", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, paste styled.", 0.9)
+        XCTAssertTrue(desktop.actions.isEmpty)
+        XCTAssertTrue(lastMessage.contains("rather than use the clipboard"), lastMessage)
+
+        // Failed/refused brain step must NOT arm the 10s unaddressed follow-up window.
+        clock.advance(2)
+        let callsAfterRefusal = brain.calls.count
+        try await jarvis.handleTranscript("Random unaddressed remark.", 0.9)
+        XCTAssertEqual(callsAfterRefusal, brain.calls.count)
+
+        // Close menu item asks for confirmation, and saying "No" must NOT arm the 10s follow-up window.
+        brain.enqueue(planReply("Closing.", [("click", "Close Window", "")]))
+        try await jarvis.handleTranscript("Hey Jarvis, close this document.", 0.9)
+        XCTAssertTrue(lastMessage.hasPrefix("Click “Close Window”?"), lastMessage)
+        try await jarvis.handleTranscript("No.", 0.9)
+        clock.advance(2)
+        let callsAfterNo = brain.calls.count
+        try await jarvis.handleTranscript("Another unaddressed remark.", 0.9)
+        XCTAssertEqual(callsAfterNo, brain.calls.count)
+
+        // Ambiguous menu items show numbered names in the status text.
+        try await jarvis.handleTranscript("Hey Jarvis, click Zoom.", 0.9)
+        XCTAssertTrue(lastMessage.contains("1 “Zoom In” · 2 “Zoom Out”"), lastMessage)
+
+        // 4. Replan does NOT trigger after a mutating step (type_text) already ran on the opened window.
+        desktop.actions.removeAll()
+        desktop.menuItems[notepad.handle] = []
+        frontWindow(chrome)
+        brain.enqueue(planReply(
+            "Writing.", [("open_app", "Notepad", ""), ("type_text", "", "buy milk"), ("click", "NonExistentPin", "")]))
+        brain.enqueue(planReply("Duplicate!", [("type_text", "", "buy milk")]))
+        try await jarvis.handleTranscript("Hey Jarvis, write buy milk in Notepad and pin it.", 0.9)
+        XCTAssertEqual(["open:Notepad", "type:buy milk"], desktop.actions, "never types buy milk twice")
+    }
 }
