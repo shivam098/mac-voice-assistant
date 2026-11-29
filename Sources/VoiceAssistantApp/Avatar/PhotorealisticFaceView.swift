@@ -97,8 +97,9 @@ public struct PortraitFaceRig: Equatable, Sendable {
     }
 }
 
-/// Photorealistic Human Face Renderer: animates either the built-in studio portrait, any custom user portrait calibrated
-/// with Apple `Vision` landmarks, or a live neural frame stream (`LiteAvatar` / `LivePortrait` WebSocket).
+/// Photorealistic Human Face Renderer: Emma by default (the bundled portrait animated with its LivePortrait viseme atlas,
+/// `EmmaFaceRenderer`), any custom user portrait calibrated with Apple `Vision` landmarks, or a live neural frame stream
+/// (`LiteAvatar` / `LivePortrait` WebSocket). The drawn studio portrait is the last resort when Emma can't load.
 public struct PhotorealisticFaceView: View {
     public var expression: AvatarExpressionFrame
     public var turnState: AvatarTurnState
@@ -135,6 +136,8 @@ public struct PhotorealisticFaceView: View {
                         .aspectRatio(contentMode: .fill)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
+                } else if cachedCustomImage == nil, let emma = EmmaFaceRenderer.shared {
+                    emmaStage(emma, in: geo.size)
                 } else {
                     animatedPortraitStage(in: geo.size)
                 }
@@ -142,6 +145,27 @@ public struct PhotorealisticFaceView: View {
         }
         .onAppear { reloadCustomPortraitIfNeeded() }
         .onChange(of: customPortraitPath) { _ in reloadCustomPortraitIfNeeded() }
+    }
+
+    private func emmaStage(_ renderer: EmmaFaceRenderer, in size: CGSize) -> some View {
+        let glow = min(size.width, size.height)
+        return EmmaFaceView(
+            renderer: renderer,
+            state: EmmaVisemeMapper.state(for: expression, turnState: turnState),
+            compact: compact)
+            .frame(width: size.width, height: size.height)
+            .background(
+                // Behind Emma, without taking part in the layout.
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [haloColor.opacity(0.22), Color.clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: glow * 0.55))
+                    .frame(width: glow * 1.1, height: glow * 1.1)
+                    .scaleEffect(1.0 + CGFloat(expression.voiceEnergy + expression.micEnergy) * 0.06)
+                    .offset(y: -glow * 0.06))
     }
 
     @ViewBuilder

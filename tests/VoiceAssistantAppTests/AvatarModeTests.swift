@@ -274,6 +274,73 @@ final class AvatarModeTests: XCTestCase {
         XCTAssertTrue(parsed2.turnComplete)
     }
 
+    func testEmmaMapsMouthShapesOntoHerVisemeTiles() {
+        let silent = EmmaVisemeMapper.state(for: AvatarExpressionFrame(), turnState: .idle)
+        XCTAssertEqual(silent.neutralWeight, 1, "silence shows the untouched portrait")
+        XCTAssertEqual(silent.dominantTile, .neutral)
+        XCTAssertEqual(silent.blink, 0)
+
+        var open = AvatarExpressionFrame()
+        open.jawOpen = 0.75
+        let vowel = EmmaVisemeMapper.state(for: open, turnState: .speaking)
+        XCTAssertTrue([.aaMid, .aaFull].contains(vowel.dominantTile), "an open jaw shows an open vowel")
+        XCTAssertTrue(vowel.tiles.contains(.aaFull), "a wide-open jaw reaches the full AA tile")
+        XCTAssertLessThan(vowel.neutralWeight, 0.1)
+        XCTAssertGreaterThan(vowel.jawOpen, 0.5)
+
+        var halfOpen = open
+        halfOpen.jawOpen = 0.3
+        let halfWeights = EmmaVisemeMapper.speechTileWeights(for: halfOpen)
+        XCTAssertGreaterThan(halfWeights[EmmaTile.aaMid.rawValue], 0.3)
+        XCTAssertEqual(halfWeights[EmmaTile.aaFull.rawValue], 0, "a half-open jaw stays on AA mid")
+
+        var rounded = AvatarExpressionFrame()
+        rounded.jawOpen = 0.35
+        rounded.mouthFunnel = 0.8
+        let roundedWeights = EmmaVisemeMapper.speechTileWeights(for: rounded)
+        XCTAssertGreaterThan(roundedWeights[EmmaTile.o.rawValue], 0.1, "funnelled lips round into O")
+
+        var sibilant = AvatarExpressionFrame()
+        sibilant.jawOpen = 0.05
+        sibilant.mouthWide = 0.8
+        XCTAssertEqual(EmmaVisemeMapper.state(for: sibilant, turnState: .speaking).dominantTile, .ss)
+
+        var pressed = AvatarExpressionFrame()
+        pressed.jawOpen = 0.3
+        pressed.lipPress = 0.7
+        let closed = EmmaVisemeMapper.state(for: pressed, turnState: .speaking)
+        XCTAssertEqual(closed.dominantTile, .pp, "pressed lips close the mouth")
+        XCTAssertEqual(EmmaVisemeMapper.speechTileWeights(for: pressed)[EmmaTile.aaMid.rawValue], 0, accuracy: 0.05)
+
+        var everything = open
+        everything.mouthFunnel = 0.5
+        everything.mouthPucker = 0.4
+        everything.mouthWide = 0.5
+        everything.lipPress = 0.1
+        let busy = EmmaVisemeMapper.state(for: everything, turnState: .speaking)
+        XCTAssertLessThanOrEqual(busy.weights.reduce(0, +), 1.0001, "the blend never exceeds the portrait")
+        XCTAssertEqual(Set(busy.tiles.filter { $0 != .neutral }).count, busy.weights.filter { $0 > 0 }.count)
+
+        var blinking = AvatarExpressionFrame()
+        blinking.eyeBlinkLeft = 1
+        blinking.eyeBlinkRight = 1
+        let shut = EmmaVisemeMapper.state(for: blinking, turnState: .idle)
+        XCTAssertEqual(shut.blink, 1, accuracy: 0.001, "a blink closes Emma's eyes (tile 14)")
+        XCTAssertEqual(shut.neutralWeight, 1, "blinking leaves the mouth alone")
+
+        XCTAssertLessThan(EmmaVisemeMapper.state(for: AvatarExpressionFrame(), turnState: .thinking).browLift, 0)
+    }
+
+    func testEmmaAssetsAreFoundAndDecodeAtTheirAtlasSizes() throws {
+        let portrait = try XCTUnwrap(EmmaFaceAssets.image(named: EmmaFaceAssets.portraitName))
+        XCTAssertEqual(portrait.width * 3, portrait.height * 2, "portrait is 2:3")
+        for name in [EmmaFaceAssets.visemeAtlasName, EmmaFaceAssets.flowAtlasName] {
+            let atlas = try XCTUnwrap(EmmaFaceAssets.image(named: name), name)
+            XCTAssertEqual(atlas.width, atlas.height, name)
+            XCTAssertEqual(atlas.width % 4, 0, "\(name) is a 4x4 grid")
+        }
+    }
+
     @MainActor
     func testHuman3DMeshBuildsEightValidMorphTargets() {
         let head = HumanSculptedMesh.buildHeadWithMorphTargets()

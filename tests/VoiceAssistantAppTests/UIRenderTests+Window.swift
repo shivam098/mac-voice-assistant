@@ -190,6 +190,8 @@ extension UIRenderTests {
             speakingFrame.gestureBeat = 0.56
             speakingFrame.gestureOpenPalm = 0.62
             speakingFrame.voiceEnergy = 0.38
+            XCTAssertEqual(avatar.settings.engineStyle, .photorealisticFace, "Emma is the default face")
+            avatar.setEngineStyle(.human3D)
             avatar.applyExpressionForPreview(speakingFrame, turnState: .speaking)
             Renderer.render(Self.window(window), "window-7-live-avatar-3d-human")
 
@@ -201,7 +203,36 @@ extension UIRenderTests {
             Renderer.render(
                 AvatarCompanionView(model: avatar, onExpand: {}, onClose: {}).padding(12).background(Color(Theme.background)),
                 "avatar-companion-panel")
+
+            // Emma's mouth and eyes in a few states, on the floating companion's stage.
+            for (name, frame) in Self.emmaStates {
+                avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                Renderer.render(
+                    AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                    "avatar-emma-\(name)")
+            }
         }
+    }
+
+    /// Expression frames for Emma's renders: an open vowel, rounded lips, a sibilant, closed lips and a blink.
+    private static var emmaStates: [(String, AvatarExpressionFrame)] {
+        var open = AvatarExpressionFrame()
+        open.jawOpen = 0.7
+        open.voiceEnergy = 0.6
+        var round = AvatarExpressionFrame()
+        round.jawOpen = 0.35
+        round.mouthFunnel = 0.8
+        round.mouthPucker = 0.6
+        var spread = AvatarExpressionFrame()
+        spread.jawOpen = 0.08
+        spread.mouthWide = 0.8
+        var closed = AvatarExpressionFrame()
+        closed.jawOpen = 0.1
+        closed.lipPress = 0.7
+        var blink = AvatarExpressionFrame()
+        blink.eyeBlinkLeft = 1
+        blink.eyeBlinkRight = 1
+        return [("aa", open), ("o", round), ("ss", spread), ("pp", closed), ("blink", blink)]
     }
 
     /// A session's messages: minute, kind and text.
