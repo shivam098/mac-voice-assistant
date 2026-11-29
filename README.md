@@ -8,8 +8,9 @@ reminders on a voice **idea board**, and ask an AI brain that runs on your Mac f
 [Windows Voice Assistant](https://github.com/shivam098/windows-voice-assistant); the design and the plan are in
 [docs/design.md](docs/design.md).
 
-Everything runs **on your Mac**: speech is recognised locally and the AI model runs on the Mac's graphics chip.
-Nothing you say is uploaded, and there's no account.
+Everything runs **on your Mac** by default: speech is recognised locally and the AI model runs on the Mac's graphics
+chip, with nothing uploaded and no account needed (optional cloud speech-to-speech providers in **Live avatar** connect
+only when you add your own API key and start an avatar session).
 
 ## What it does
 
@@ -34,6 +35,10 @@ Nothing you say is uploaded, and there's no account.
   follow-up window after each command and asking before it sends, deletes or closes anything. Select text and say
   "make this more formal", "fix the grammar" or "translate it into Hindi" (after "Hey Jarvis", or with the dictation
   key) and it's rewritten in place.
+- **Live avatar.** Talk face-to-face with a switchable **3D Human** (60 fps `SceneKit` facial morphs and hand gestures)
+  or **Photorealistic Face** (Apple `Vision` landmark lip-sync + optional live neural portrait WebSocket), backed by
+  **Local VibeVoice-Realtime-0.5B** on Apple silicon or **OpenAI Realtime** / **Gemini Live** speech-to-speech, with
+  Mac desktop actions, Idea board tools, Copilot CLI delegation, and a floating companion panel.
 
 It follows the same specs as Windows
 ([docs/specs](https://github.com/shivam098/windows-voice-assistant/tree/main/docs/specs)), with Mac shortcuts (⌘ where

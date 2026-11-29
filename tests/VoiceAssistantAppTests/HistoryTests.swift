@@ -128,7 +128,8 @@ final class HistoryTests: XCTestCase {
 
     /// The sidebar shows History only when the window has a History page.
     func testTheSidebarListsHistoryOnlyWhenThereIsOne() {
-        XCTAssertEqual(Sidebar.items(history: true).map(\.page), [.home, .ideas, .history, .settings, .help])
+        XCTAssertEqual(
+            Sidebar.items(history: true).map(\.page), [.home, .avatar, .ideas, .history, .settings, .help])
         XCTAssertFalse(Sidebar.items(history: false).contains { $0.page == .history })
     }
 

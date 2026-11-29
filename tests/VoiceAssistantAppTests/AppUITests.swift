@@ -19,11 +19,11 @@ final class AppUITests: XCTestCase {
         let listening = await rig.startListening()
         XCTAssertTrue(listening)
 
-        for item in [menu.openApp, menu.ideaBoard, menu.whatYouCanSay, menu.settings] {
+        for item in [menu.openApp, menu.liveAvatar, menu.ideaBoard, menu.whatYouCanSay, menu.settings] {
             menu.click(item)
         }
 
-        XCTAssertEqual(rig.window.opened, [.home, .ideas, .help, .settings])
+        XCTAssertEqual(rig.window.opened, [.home, .avatar, .ideas, .help, .settings])
 
         menu.click(menu.toggle)
         let paused = await rig.until { rig.window.statuses.contains("Paused. Microphone is off.") }

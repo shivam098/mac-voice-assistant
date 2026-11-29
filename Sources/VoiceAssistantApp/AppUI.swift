@@ -47,12 +47,22 @@ protocol AppWindow: AnyObject {
 
     /// What Home's and Settings' "Show the guide again" do.
     func setShowGuide(_ show: @escaping @MainActor () -> Void)
+
+    /// Stops any active live avatar session or sidecar on exit.
+    func closeAvatar()
+
+    /// Awaits asynchronous teardown of active live avatar sessions and sidecars before app exit.
+    func shutdownAvatar() async
 }
 
 extension AppWindow {
     func addedToWordList(_ word: String) {}
 
     func setShowGuide(_ show: @escaping @MainActor () -> Void) {}
+
+    func closeAvatar() {}
+
+    func shutdownAvatar() async {}
 }
 
 extension MainWindow: AppWindow {
@@ -281,6 +291,7 @@ final class AppUI {
         closed = true
         // What's being typed on the board is kept before anything goes (the board saves at once).
         window.finishEditing()
+        window.closeAvatar()
         reminders.stop()
         guide?.close()
         for subscription in subscriptions {
@@ -290,6 +301,11 @@ final class AppUI {
         subscriptions = []
         pill.close()
         menuBar.remove()
+    }
+
+    /// Awaits asynchronous shutdown of any live avatar session and supervised sidecar before process exit.
+    func shutdownAvatar() async {
+        await window.shutdownAvatar()
     }
 
     /// What the menu's ticks say now: the host's dictation language, the pill, the login item and the untyped text.
@@ -483,6 +499,7 @@ extension AppUI.Parts {
 
     static func standard(
         settings: AppSettings, paths: AppPaths, board: BoardStore, host: AssistantHost,
+        desktop: DesktopParts? = nil,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void
     ) -> AppUI.Parts {
         let startAtLogin = StartAtLogin(isEnabled: { LoginItem.isEnabled }, set: { LoginItem.set($0) })
@@ -499,7 +516,8 @@ extension AppUI.Parts {
 
                 return MainWindow(
                     settings: settings, paths: paths, board: board, assistant: host, brain: brain, keys: keys,
-                    startAtLogin: startAtLogin, restart: restart, notice: notice, history: history)
+                    startAtLogin: startAtLogin, restart: restart, notice: notice, history: history,
+                    desktop: desktop)
             },
             card: { item, answer in ReminderCardPanel(item, answer: answer) },
             sound: { NSSound.beep() },

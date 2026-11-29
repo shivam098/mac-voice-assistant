@@ -150,6 +150,8 @@ public final class AssistantHost: @unchecked Sendable {
     let pausePending = Locked(true)
     let currentMode = Locked(InteractionMode.paused)
     let capturing = Locked(false)
+    let avatarSuspended = Locked(false)
+    let resumeListeningAfterAvatar = Locked(false)
 
     /// From the start of a dictation until its text is typed or it's cancelled: the pill belongs to the dictation, so
     /// voice listening mustn't replace its Listening and Transcribing labels.
@@ -458,6 +460,12 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The hotkey's and the menu's pause and resume. Pausing takes effect at once, before any queued speech is handled.
     public func toggleListening() {
+        if avatarSuspended.value {
+            // While Live Avatar owns the microphone, flip what happens when the avatar session ends.
+            resumeListeningAfterAvatar.update { $0.toggle() }
+            return
+        }
+
         if currentMode.value != .paused && !pausePending.value {
             cancelPendingWork()
             enqueue { [self] in
@@ -469,7 +477,33 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         enqueue { [self] in
-            if controller.mode == .paused {
+            if controller.mode == .paused && !avatarSuspended.value {
+                await startListening()
+            }
+        }
+    }
+
+    /// Serialized on the host queue so Live Avatar never races model warm-up or `stopMicrophone()`.
+    public func suspendForAvatar() async {
+        let wasActiveOrPendingWarmup =
+            (currentMode.value != .paused && !pausePending.value)
+            || (englishModel.value == nil && settings.listenOnStartup)
+        if !avatarSuspended.exchange(true) {
+            resumeListeningAfterAvatar.value = wasActiveOrPendingWarmup
+        }
+        cancelPendingWork()
+        try? await runOnQueue { [self] in
+            await stopMicrophone()
+            setListening(false)
+        }
+    }
+
+    /// Serialized on the host queue to restore wake-word listening cleanly after Live Avatar disconnects.
+    public func resumeAfterAvatar() async {
+        try? await runOnQueue { [self] in
+            guard avatarSuspended.exchange(false) else { return }
+            let shouldResume = resumeListeningAfterAvatar.exchange(false)
+            if shouldResume && controller.mode == .paused {
                 await startListening()
             }
         }
@@ -681,9 +715,9 @@ public final class AssistantHost: @unchecked Sendable {
             brain.warmUp()
         }
 
-        if settings.listenOnStartup {
+        if settings.listenOnStartup && !avatarSuspended.value {
             await startListening()
-        } else {
+        } else if !avatarSuspended.value {
             report(.info, "Ready. Press \(AppSettings.hotkeyLabel(settings.macHotkey)) to start listening.")
         }
     }

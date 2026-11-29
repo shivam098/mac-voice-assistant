@@ -19,27 +19,37 @@ public final class WindowModel: ObservableObject {
     public let board: BoardModel
     /// History's page; nil: the window has none.
     public let history: HistoryModel?
+    /// Live human avatar mode (3D Human w/ Gestures + Photorealistic Face + Option C Hybrid Voice).
+    public let avatar: AvatarModel
 
     public init(
-        home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel, history: HistoryModel? = nil
+        home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel, history: HistoryModel? = nil,
+        avatar: AvatarModel? = nil
     ) {
         self.home = home
         self.settings = settings
         self.help = help
         self.board = board
         self.history = history
+        self.avatar = avatar ?? AvatarModel(
+            paths: AppPaths(data: NSTemporaryDirectory(), logs: NSTemporaryDirectory()),
+            assistant: IdleAssistantControls(),
+            secrets: MemoryAvatarSecretStore(),
+            autoAnimate: false)
     }
 
     /// Opens `page`, as its button in the sidebar does (Windows' `ShowPage`): the board opens whole.
     public func show(_ page: AppPage) {
         boardList = nil
         self.page = page
+        avatar.setMainPageVisible(page == .avatar)
     }
 
     /// Opens the board, lighting up `list` for a moment (Windows' `ShowBoard`).
     public func showBoard(_ list: BoardList?) {
         boardList = list
         page = .ideas
+        avatar.setMainPageVisible(false)
         if let list {
             board.highlight(list)
         }
@@ -75,6 +85,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
     private let window: NSWindow
     private let content: NSHostingView<MainWindowView>
+    private let companionPanel: AvatarCompanionPanel
     private let notice: @MainActor (_ message: String, _ warning: Bool) -> Void
     private var toldAboutMenuBar = false
 
@@ -97,10 +108,26 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         brain: BrainControls?, keys: KeyNames, startAtLogin: StartAtLogin,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
-        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil
+        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil,
+        desktop: DesktopParts? = nil
     ) {
         let window = Self.makeWindow()
         let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
+        let avatar = AvatarModel(
+            paths: paths,
+            assistant: assistant,
+            desktop: desktop?.desktop,
+            apps: settings.apps,
+            board: board)
+        if settings.discoverStartMenuApps, let discover = desktop?.discoverApps {
+            let configuredApps = settings.apps
+            Task.detached(priority: .utility) { [weak avatar] in
+                let discovered = discover()
+                await MainActor.run { [weak avatar] in
+                    avatar?.updateDiscoveredApps(configuredApps + discovered)
+                }
+            }
+        }
         let model = WindowModel(
             home: HomeModel(
                 assistant: assistant, board: board, keys: keys, permissions: permissions,
@@ -109,15 +136,25 @@ public final class MainWindow: NSObject, NSWindowDelegate {
                 settings: settings, paths: paths, assistant: assistant, brain: brain, keys: keys,
                 startAtLogin: startAtLogin, restart: { [weak window] in restart(window?.isVisible ?? false) },
                 opener: opener),
-            help: HelpModel(keys: keys), board: ideas, history: history)
+            help: HelpModel(keys: keys), board: ideas, history: history, avatar: avatar)
         let content = NSHostingView(rootView: MainWindowView(model: model))
         content.sizingOptions = [.minSize]
+        let companion = AvatarCompanionPanel(model: avatar)
         self.model = model
         self.window = window
         self.content = content
+        self.companionPanel = companion
         self.notice = notice
         super.init()
+        companion.onExpandWindow = { [weak self] in self?.open(.avatar) }
         model.home.openBoard = { [weak self] list in self?.showBoard(list) }
+        avatar.onOpenBoard = { [weak self] list in self?.showBoard(list) }
+        avatar.onToggleFloatingCompanion = { [weak companion] visible in
+            companion?.setVisible(visible)
+        }
+        if avatar.settings.floatingCompanionVisible {
+            companion.setVisible(true)
+        }
         window.contentView = content
         window.delegate = self
         window.center()
@@ -171,6 +208,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        model.avatar.setMainPageVisible(model.page == .avatar)
         if !wasVisible {
             fadeIn()
         }
@@ -232,10 +270,25 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         model.board.finishEdit(save: true)
     }
 
+    /// Stops live avatar audio/sidecars and closes the floating companion panel on app exit.
+    public func closeAvatar() {
+        companionPanel.close()
+        let avatar = model.avatar
+        Task { @MainActor in
+            await avatar.shutdown()
+        }
+    }
+
+    public func shutdownAvatar() async {
+        companionPanel.close()
+        await model.avatar.shutdown()
+    }
+
     /// Hides the window and gives the keyboard back to the app before (the floating panels stay: they can't hide);
     /// the first time, says the app is still running. A note being edited is saved first.
     func hide() {
         finishEditing()
+        model.avatar.setMainPageVisible(false)
         window.orderOut(nil)
         if NSApp.isActive {
             NSApp.hide(nil)
@@ -320,6 +373,8 @@ struct MainWindowView: View {
         switch model.page {
         case .home:
             HomePage(model: model.home).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+        case .avatar:
+            AvatarPage(model: model.avatar).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .ideas:
             IdeasPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .settings:
@@ -346,6 +401,7 @@ struct Sidebar: View {
 
     static let items = [
         Item(page: .home, symbol: "house", label: "Home"),
+        Item(page: .avatar, symbol: "person.wave.2", label: "Live avatar"),
         Item(page: .ideas, symbol: "lightbulb", label: "Idea board"),
         Item(page: .history, symbol: "clock.arrow.circlepath", label: "History"),
         Item(page: .settings, symbol: "gearshape", label: "Settings"),

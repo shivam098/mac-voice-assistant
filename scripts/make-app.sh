@@ -126,7 +126,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice Assistant listens for “Hey Jarvis” and to your dictation, and turns speech into text on this Mac.</string>
+	<string>Voice Assistant listens for “Hey Jarvis”, live avatar conversations, and your dictation on this Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Voice Assistant uses on-device speech recognition as a fallback while local speech models load.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Voice Assistant asks Safari which tabs are open, so it can switch to the one you name.</string>
 </dict>
@@ -146,6 +148,8 @@ iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconse
 # The licenses of what's linked in: the repository's list, and each speech engine's notice, which SwiftPM unpacks from
 # the engine's zip (thumbfree-mac's binary targets) next to its xcframework (.build/artifacts/<package>/<engine>/).
 cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
+cp scripts/vibevoice_sidecar.py "$app/Contents/Resources/"
+chmod +x "$app/Contents/Resources/vibevoice_sidecar.py"
 for engine in CSherpaOnnx CWhisper; do
   notice="$(find "$root/.build/artifacts" -path "*/$engine/$engine-NOTICE.txt" 2>/dev/null || true)"
   if [[ -z "$notice" || "$notice" == *$'\n'* ]]; then
@@ -201,7 +205,7 @@ hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$dmg" >/dev/null
 codesign --verify --deep --strict "$volume/$name.app"
 test -L "$volume/Applications"
 check_links "$volume/$name.app/Contents/MacOS/$executable"
-for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns; do
+for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns vibevoice_sidecar.py; do
   if [[ ! -s "$volume/$name.app/Contents/Resources/$file" ]]; then
     echo "error: the app in the image has no Contents/Resources/$file" >&2
     exit 1

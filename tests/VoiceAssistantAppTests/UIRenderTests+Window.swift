@@ -164,6 +164,46 @@ extension UIRenderTests {
         (60, "Visual Studio Code", "Rename it to userName, then commit."),
     ]
 
+    @MainActor
+    func testTheLiveAvatarPage() {
+        Self.withoutMotion {
+            let rig = PageRig()
+            defer { rig.folder.remove() }
+            let avatar = AvatarModel(
+                paths: rig.paths,
+                assistant: rig.assistant,
+                secrets: MemoryAvatarSecretStore(),
+                autoAnimate: false)
+            let window = WindowModel(
+                home: rig.home(board: nil),
+                settings: rig.settings(),
+                help: HelpModel(keys: KeyNames()),
+                board: rig.emptyIdeas(),
+                avatar: avatar)
+            window.show(.avatar)
+            var speakingFrame = AvatarExpressionFrame()
+            speakingFrame.jawOpen = 0.24
+            speakingFrame.mouthSmile = 0.35
+            speakingFrame.browInnerUp = 0.14
+            speakingFrame.headPitch = -0.02
+            speakingFrame.headYaw = 0.04
+            speakingFrame.gestureBeat = 0.56
+            speakingFrame.gestureOpenPalm = 0.62
+            speakingFrame.voiceEnergy = 0.38
+            avatar.applyExpressionForPreview(speakingFrame, turnState: .speaking)
+            Renderer.render(Self.window(window), "window-7-live-avatar-3d-human")
+
+            avatar.applyExpressionForPreview(AvatarExpressionFrame(), turnState: .offline)
+            avatar.setEngineStyle(.photorealisticFace)
+            avatar.setVoiceProvider(.openAIRealtime)
+            Renderer.render(Self.window(window), "window-8-live-avatar-photoreal-face")
+
+            Renderer.render(
+                AvatarCompanionView(model: avatar, onExpand: {}, onClose: {}).padding(12).background(Color(Theme.background)),
+                "avatar-companion-panel")
+        }
+    }
+
     /// A session's messages: minute, kind and text.
     private static let session: [(Int, StatusKind, String)] = [
         (1, .info, "Ready. Press ⌃⇧Space to start listening."),

@@ -82,3 +82,14 @@ whisper.cpp can run them; the models themselves were not retrained. The steps ar
 [tools/ModelConvert/README.md](https://github.com/shivam098/windows-voice-assistant/blob/main/tools/ModelConvert/README.md)
 in the Windows Voice Assistant repository. The models are distributed "AS IS", without warranties or conditions of any
 kind.
+
+## Optional local Live Avatar speech synthesis (not bundled)
+
+| Component | Used for | License |
+|---|---|---|
+| [microsoft/VibeVoice-Realtime-0.5B](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B) and [microsoft/VibeVoice](https://github.com/microsoft/VibeVoice) | Optional local streaming text-to-speech sidecar (`vibevoice_sidecar.py`) for Live avatar mode when present in a local Python environment | MIT |
+
+Neither the VibeVoice package nor its weights are bundled in the app; when a compatible Python environment is installed
+locally on the Mac, the supervised `vibevoice_sidecar.py` script runs it unchanged on `127.0.0.1`, and otherwise Live
+avatar falls back to macOS neural speech synthesis (`AVSpeechSynthesizer`).
+

@@ -255,7 +255,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
             self?.restart(windowVisible: windowVisible)
         }
 
-        let parts = AppUI.Parts.standard(settings: settings, paths: paths, board: board, host: host, restart: restart)
+        let parts = AppUI.Parts.standard(
+            settings: settings, paths: paths, board: board, host: host, desktop: desktop, restart: restart)
         let ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
         Log.info("ui: menu bar item, pill and window ready")
         return ui
@@ -277,7 +278,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
         quitting = true
         Log.info("exiting")
         stopInput()
+        let currentUI = ui
         Task { @MainActor in
+            await currentUI?.shutdownAvatar()
             await host.shutdown()
             NSApp.reply(toApplicationShouldTerminate: true)
         }

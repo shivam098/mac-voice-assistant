@@ -68,6 +68,8 @@ final class MainWindowTests: XCTestCase {
         defer { rig.folder.remove() }
         let model = try Self.window(rig).model
         XCTAssertEqual(model.page, .home)
+        model.show(.avatar)
+        XCTAssertEqual(model.page, .avatar)
         model.show(.settings)
         XCTAssertEqual(model.page, .settings)
         model.showBoard(.reminders)
