@@ -16,6 +16,8 @@ public protocol AssistantControls {
     func suspendForAvatar() async
     /// Restores background wake-word listening if `suspendForAvatar()` paused it.
     func resumeAfterAvatar() async
+    /// Whether the dictation key is recording right now, readable from any thread.
+    func dictationGate() -> @Sendable () -> Bool
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     /// Forgets the rephrasings and favourite apps it learned.
     func forgetLearned()
@@ -24,6 +26,7 @@ public protocol AssistantControls {
 public extension AssistantControls {
     func suspendForAvatar() async {}
     func resumeAfterAvatar() async {}
+    func dictationGate() -> @Sendable () -> Bool { { false } }
 }
 
 /// The AI brain as Settings shows and drives it: members of the same names as the assistant's brain (`LlamaBrain`,

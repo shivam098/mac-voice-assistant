@@ -108,6 +108,8 @@ final class FakeMicrophone: Microphone, @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
     private var problem: Error?
+    private var holding = false
+    private var begun = 0
     private var samplesHandler: (@Sendable ([Float]) -> Void)?
     private var failureHandler: (@Sendable (Error) -> Void)?
 
@@ -126,7 +128,21 @@ final class FakeMicrophone: Microphone, @unchecked Sendable {
         }
     }
 
+    /// `start` waits until this is false again, as the permission check and the audio engine take a moment.
+    var holdsStart: Bool {
+        get { lock.withLock { holding } }
+        set { lock.withLock { holding = newValue } }
+    }
+
+    /// How many times `start` was called.
+    var startsBegun: Int { lock.withLock { begun } }
+
     func start() async throws {
+        lock.withLock { begun += 1 }
+        while holdsStart {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
         try lock.withLock {
             if let problem {
                 throw problem
@@ -468,6 +484,7 @@ final class FakeModels: ModelFiles, @unchecked Sendable {
     private var present: Set<String>
     private var fetched: [String] = []
     private var offline = false
+    private var holding = false
 
     init(folder: String, present: Set<String>) {
         self.folder = folder
@@ -487,10 +504,20 @@ final class FakeModels: ModelFiles, @unchecked Sendable {
         lock.withLock { present.contains(name) } ? (folder as NSString).appendingPathComponent(name) : nil
     }
 
+    /// Whisper downloads wait until this is false again, as a slow first-run download does.
+    var holdsDownloads: Bool {
+        get { lock.withLock { holding } }
+        set { lock.withLock { holding = newValue } }
+    }
+
     func isDownloadable(_ name: String) -> Bool { ModelDownloader.canDownload(name) }
 
     func download(_ name: String, progress: @escaping @Sendable (Int) -> Void) async throws {
         lock.withLock { fetched.append(name) }
+        while holdsDownloads {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
         for percent in [0, 50, 100] {
             progress(percent)
         }

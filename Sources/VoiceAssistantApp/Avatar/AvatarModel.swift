@@ -77,6 +77,7 @@ public final class AvatarModel: ObservableObject {
     private var neuralFrameSession: URLSession?
     private var neuralFrameTask: Task<Void, Never>?
     private var pausedHostForAvatar = false
+    private var installTask: Task<Void, Never>?
     private let backendFactory: (@MainActor (AvatarSettings, AvatarSecretStore, AppPaths, AvatarToolBridge, VibeVoiceSidecarSupervisor) -> AvatarVoiceBackend)?
 
     public init(
@@ -102,6 +103,7 @@ public final class AvatarModel: ObservableObject {
         self.geminiKeyDraft = secrets.read(.geminiAPIKey) ?? ""
         self.sidecar = VibeVoiceSidecarSupervisor(paths: paths)
         self.toolBridge = AvatarToolBridge(desktop: desktop, apps: apps, board: board)
+        audio.inputSuspended = assistant.dictationGate()
 
         wireCallbacks()
         stepAnimation(at: 0)
@@ -377,7 +379,7 @@ public final class AvatarModel: ObservableObject {
         guard !isInstallingVibeVoice else { return }
         isInstallingVibeVoice = true
         vibeVoiceReadySummary = "Preparing VibeVoice-Realtime-0.5B…"
-        Task.detached(priority: .utility) { [sidecar] in
+        installTask = Task.detached(priority: .utility) { [sidecar] in
             if sidecar.discoverPythonWithVibeVoice() != nil {
                 let st = await sidecar.ensureStarted()
                 await MainActor.run { [weak self] in
@@ -405,6 +407,10 @@ public final class AvatarModel: ObservableObject {
     public func shutdown() async {
         frameTimer?.invalidate()
         frameTimer = nil
+        installTask?.cancel()
+        installTask = nil
+        // Quitting: wake-word listening isn't started again just before the host shuts down.
+        pausedHostForAvatar = false
         await stopSession()
         sidecar.stop()
     }
@@ -693,10 +699,12 @@ public final class AvatarModel: ObservableObject {
             micEnergy: audio.currentMicEnergy)
     }
 
+    /// The neural portrait stream runs only during a live session (`startSession` opens it once connected).
     private func reconnectNeuralFrameStreamIfNeeded() {
         stopNeuralFrameStream()
         let raw = settings.photorealSidecarURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard settings.engineStyle == .photorealisticFace,
+        guard activeBackend != nil,
+              settings.engineStyle == .photorealisticFace,
               !raw.isEmpty,
               let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(),

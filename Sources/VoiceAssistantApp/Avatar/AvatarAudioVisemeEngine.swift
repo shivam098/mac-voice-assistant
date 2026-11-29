@@ -433,6 +433,8 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
     private var playerNode: AVAudioPlayerNode?
     private var configObserver: NSObjectProtocol?
     private var fullDuplexActive = false
+    /// Bumped by every stop and (re)start: an engine built for an older generation is torn down, not kept.
+    private var engineGeneration: UInt64 = 0
     private var lastPlaybackEndTime: Double = 0
     private let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
     private let timeline = PlaybackVisemeTimeline()
@@ -446,6 +448,12 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
     public var onMicFloatSamples: (@Sendable ([Float], Double) -> Void)?
     public var onUserBargeIn: (@Sendable () -> Void)?
     public var onPlaybackFinished: (@Sendable () -> Void)?
+    private var inputGate: (@Sendable () -> Bool)?
+    /// True while another part of the app owns what the microphone hears (the dictation key): its audio is skipped.
+    public var inputSuspended: (@Sendable () -> Bool)? {
+        get { lock.withLock { inputGate } }
+        set { lock.withLock { inputGate = newValue } }
+    }
 
     public init() {}
 
@@ -479,7 +487,7 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
     /// Starts full-duplex audio I/O, requesting macOS Microphone permission if needed.
     public func start(micSampleRate: Double) async throws {
         try await Self.ensureMicrophonePermission()
-        try stopAndStartEngine(micSampleRate: micSampleRate)
+        try stopAndStartEngine(micSampleRate: micSampleRate, onlyIfGeneration: nil)
     }
 
     /// Best-effort output-only engine startup for offline viseme/voice preview (no microphone tap or permission prompt).
@@ -510,9 +518,21 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
     }
 
     public func stop() {
-        timeline.clear()
-        let parts: (AVAudioEngine?, AVAudioPlayerNode?, NSObjectProtocol?, Bool) = lock.withLock {
-            let current = (engine, playerNode, configObserver, fullDuplexActive)
+        _ = takeDown(onlyIfGeneration: nil)
+    }
+
+    /// Stops the current engine and starts a new generation, in one step under the lock; with `expected`, only while
+    /// that engine is still the current full-duplex one. The new generation, or nil when it wasn't.
+    private func takeDown(onlyIfGeneration expected: UInt64?) -> UInt64? {
+        typealias Parts = (generation: UInt64, engine: AVAudioEngine?, player: AVAudioPlayerNode?,
+                           observer: NSObjectProtocol?, tapped: Bool)
+        let taken: Parts? = lock.withLock {
+            if let expected, engineGeneration != expected || !fullDuplexActive {
+                return nil
+            }
+
+            engineGeneration &+= 1
+            let current = (engineGeneration, engine, playerNode, configObserver, fullDuplexActive)
             engine = nil
             playerNode = nil
             configObserver = nil
@@ -522,14 +542,18 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
             consecutiveBargeFrames = 0
             return current
         }
-        if let observer = parts.2 {
+
+        guard let taken else { return nil }
+        timeline.clear()
+        if let observer = taken.observer {
             NotificationCenter.default.removeObserver(observer)
         }
-        if parts.3 {
-            parts.0?.inputNode.removeTap(onBus: 0)
+        if taken.tapped {
+            taken.engine?.inputNode.removeTap(onBus: 0)
         }
-        parts.1?.stop()
-        parts.0?.stop()
+        taken.player?.stop()
+        taken.engine?.stop()
+        return taken.generation
     }
 
     /// Immediately stops speaker output (barge-in interruption) and resets the viseme timeline.
@@ -591,8 +615,11 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
         timeline.slice(at: Self.now())
     }
 
-    private func stopAndStartEngine(micSampleRate: Double) throws {
-        stop()
+    /// Replaces the engine with a new full-duplex one. With `onlyIfGeneration` (a device change), only while that
+    /// engine is still the current one. The new engine is kept only if nothing stopped or restarted the pipeline while
+    /// it was being built; otherwise it's torn down, so a rebuild racing `stop()` can't leave the microphone on.
+    private func stopAndStartEngine(micSampleRate: Double, onlyIfGeneration: UInt64?) throws {
+        guard let generation = takeDown(onlyIfGeneration: onlyIfGeneration) else { return }
         let audioEngine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         audioEngine.attach(player)
@@ -635,24 +662,35 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
             object: audioEngine,
             queue: nil
         ) { [weak self] _ in
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            Self.rebuildQueue.async { [weak self] in
                 guard let self else { return }
-                let state: (Bool, Double) = self.lock.withLock { (self.fullDuplexActive, self.micCaptureSampleRate) }
-                guard state.0 else { return }
-                try? self.stopAndStartEngine(micSampleRate: state.1)
+                let rate = self.lock.withLock { self.micCaptureSampleRate }
+                try? self.stopAndStartEngine(micSampleRate: rate, onlyIfGeneration: generation)
             }
         }
 
-        lock.withLock {
+        let kept = lock.withLock { () -> Bool in
+            guard engineGeneration == generation else { return false }
             self.engine = audioEngine
             self.playerNode = player
             self.configObserver = observer
             self.fullDuplexActive = true
+            return true
+        }
+        if !kept {
+            NotificationCenter.default.removeObserver(observer)
+            input.removeTap(onBus: 0)
+            player.stop()
+            audioEngine.stop()
         }
     }
 
+    /// Device-change rebuilds, one at a time.
+    private static let rebuildQueue = DispatchQueue(label: "AvatarAudioPipeline.rebuild", qos: .userInitiated)
+
     private func handleMicBuffer(_ buffer: AVAudioPCMBuffer, hardwareRate: Double) {
-        let isMutedNow = lock.withLock { muted }
+        let (mutedNow, gate) = lock.withLock { (muted, inputGate) }
+        let isMutedNow = mutedNow || (gate?() ?? false)
         if isMutedNow {
             lock.withLock {
                 latestMicEnergy = 0

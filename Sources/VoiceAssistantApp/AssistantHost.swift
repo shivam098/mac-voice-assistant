@@ -150,8 +150,9 @@ public final class AssistantHost: @unchecked Sendable {
     let pausePending = Locked(true)
     let currentMode = Locked(InteractionMode.paused)
     let capturing = Locked(false)
-    let avatarSuspended = Locked(false)
-    let resumeListeningAfterAvatar = Locked(false)
+    /// Live Avatar's hold on the microphone, behind one lock so a suspend, a resume and `load`'s decision to listen
+    /// can't interleave.
+    let avatarHold = Locked(AvatarHold())
 
     /// From the start of a dictation until its text is typed or it's cancelled: the pill belongs to the dictation, so
     /// voice listening mustn't replace its Listening and Transcribing labels.
@@ -381,6 +382,7 @@ public final class AssistantHost: @unchecked Sendable {
     /// Starts the work queue, loads the speech models (downloading them the first time), then listens if settings say
     /// so. whisper.cpp gets ready in the background meanwhile.
     public func start() {
+        avatarHold.update { $0.loading = true }
         parts.speech.warmUp()
         startQueue()
         enqueue { [self] in try await load() }
@@ -460,9 +462,15 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The hotkey's and the menu's pause and resume. Pausing takes effect at once, before any queued speech is handled.
     public func toggleListening() {
-        if avatarSuspended.value {
+        let held = avatarHold.update { hold -> Bool in
             // While Live Avatar owns the microphone, flip what happens when the avatar session ends.
-            resumeListeningAfterAvatar.update { $0.toggle() }
+            if hold.suspended {
+                hold.resumeListening.toggle()
+            }
+
+            return hold.suspended
+        }
+        if held {
             return
         }
 
@@ -477,36 +485,71 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         enqueue { [self] in
-            if controller.mode == .paused && !avatarSuspended.value {
+            if controller.mode == .paused && !avatarHold.value.suspended {
                 await startListening()
             }
         }
     }
 
-    /// Serialized on the host queue so Live Avatar never races model warm-up or `stopMicrophone()`.
+    /// Live Avatar takes the microphone. The hold changes at once, in call order, so a resume and the next suspend
+    /// can't swap. Listening counts as on when it is, or when a start is committed but hasn't finished (a resume's, or
+    /// `load`'s at launch). Only stopping the microphone waits for the queue, and not while `load` runs (it starts
+    /// listening only when not held, and nothing else runs the microphone before then), so a session can start
+    /// during the first-run download.
     public func suspendForAvatar() async {
-        let wasActiveOrPendingWarmup =
-            (currentMode.value != .paused && !pausePending.value)
-            || (englishModel.value == nil && settings.listenOnStartup)
-        if !avatarSuspended.exchange(true) {
-            resumeListeningAfterAvatar.value = wasActiveOrPendingWarmup
+        let on = currentMode.value != .paused && !pausePending.value
+        let listenOnStartup = settings.listenOnStartup
+        let loading = avatarHold.update { hold -> Bool in
+            let committed = hold.startToken != 0 || (hold.loading && listenOnStartup)
+            // A start still running is overruled: the stop queued below turns its microphone off.
+            hold.startToken = 0
+            if !hold.suspended {
+                hold.suspended = true
+                hold.resumeListening = on || committed
+            }
+
+            return hold.loading
         }
+
         cancelPendingWork()
+        if loading {
+            return
+        }
+
         try? await runOnQueue { [self] in
+            guard avatarHold.value.suspended else { return }
             await stopMicrophone()
             setListening(false)
         }
     }
 
-    /// Serialized on the host queue to restore wake-word listening cleanly after Live Avatar disconnects.
+    /// Live Avatar gave the microphone back: wake-word listening starts again if it was on (or the hotkey turned it
+    /// on meanwhile). Doesn't wait for the queue, so quitting can't hang behind a model load.
     public func resumeAfterAvatar() async {
-        try? await runOnQueue { [self] in
-            guard avatarSuspended.exchange(false) else { return }
-            let shouldResume = resumeListeningAfterAvatar.exchange(false)
-            if shouldResume && controller.mode == .paused {
+        let token = avatarHold.update { hold -> UInt64? in
+            guard hold.suspended else { return nil }
+            hold.suspended = false
+            guard hold.resumeListening else { return nil }
+            hold.resumeListening = false
+            return hold.commitStart()
+        }
+
+        guard let token else { return }
+        _ = enqueue { [self] in
+            guard avatarHold.update({ !$0.suspended && $0.startToken == token }) else { return }
+            if controller.mode == .paused {
                 await startListening()
             }
+
+            avatarHold.update { $0.finishStart(token) }
         }
+    }
+
+    /// True while the dictation key is recording: Live Avatar ignores its own microphone then, so dictated words
+    /// aren't also taken as a conversation turn.
+    public func dictationGate() -> @Sendable () -> Bool {
+        let capturing = capturing
+        return { capturing.value }
     }
 
     /// The notch button is pause-only, including during a tap recording that started with voice listening off.
@@ -661,6 +704,7 @@ public final class AssistantHost: @unchecked Sendable {
     // MARK: Loading the models
 
     private func load() async throws {
+        defer { avatarHold.update { $0.loading = false } }
         for file in [settings.modelFile, settings.vadModelFile] {
             let ready = try await ensureModel(file)
             if !ready && file == settings.modelFile {
@@ -715,9 +759,16 @@ public final class AssistantHost: @unchecked Sendable {
             brain.warmUp()
         }
 
-        if settings.listenOnStartup && !avatarSuspended.value {
+        let listenOnStartup = settings.listenOnStartup
+        let (held, token) = avatarHold.update { hold -> (Bool, UInt64?) in
+            hold.loading = false
+            return (hold.suspended, hold.suspended || !listenOnStartup ? nil : hold.commitStart())
+        }
+
+        if let token {
             await startListening()
-        } else if !avatarSuspended.value {
+            avatarHold.update { $0.finishStart(token) }
+        } else if !held {
             report(.info, "Ready. Press \(AppSettings.hotkeyLabel(settings.macHotkey)) to start listening.")
         }
     }
@@ -1113,5 +1164,32 @@ public final class AssistantHost: @unchecked Sendable {
     /// An error's message, as C#'s `Exception.Message`.
     static func message(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+/// Live Avatar's hold on the microphone (`AssistantHost.avatarHold`).
+struct AvatarHold {
+    /// A Live Avatar session has the microphone: wake-word listening stays off.
+    var suspended = false
+    /// Wake-word listening starts again when the hold ends.
+    var resumeListening = false
+    /// The start of wake-word listening that's committed (queued or running) and not finished; 0: none.
+    var startToken: UInt64 = 0
+    /// `load` hasn't decided yet whether to start listening at launch.
+    var loading = false
+    private var lastToken: UInt64 = 0
+
+    /// A new committed start, as `startToken`.
+    mutating func commitStart() -> UInt64 {
+        lastToken &+= 1
+        startToken = lastToken
+        return lastToken
+    }
+
+    /// The start `token` finished (or a later one replaced it).
+    mutating func finishStart(_ token: UInt64) {
+        if startToken == token {
+            startToken = 0
+        }
     }
 }

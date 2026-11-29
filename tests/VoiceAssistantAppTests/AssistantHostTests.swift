@@ -1021,6 +1021,98 @@ final class AssistantHostTests: XCTestCase {
         rig.folder.remove()
     }
 
+    // MARK: Live Avatar and the microphone
+
+    /// A Live Avatar session started during the first-run download doesn't wait for it; loading then doesn't turn
+    /// the microphone on under the session, and ending the session does.
+    func testAnAvatarSessionDuringStartupDoesntWaitForTheModelsAndKeepsTheMicrophone() async throws {
+        let rig = HostRig(present: [FakeModels.vad])
+        rig.models.holdsDownloads = true
+        rig.host.start()
+        let downloading = await eventually { rig.models.downloads.contains(FakeModels.small) }
+        XCTAssertTrue(downloading)
+
+        let suspended = Task { await rig.host.suspendForAvatar() }
+        let prompt = await Blocking.finished(suspended, within: 2)
+        XCTAssertTrue(prompt)
+
+        rig.models.holdsDownloads = false
+        let loaded = await eventually { !rig.speech.loaded.isEmpty }
+        try await rig.settle()
+        XCTAssertTrue(loaded)
+        XCTAssertFalse(rig.microphone.isRunning)
+
+        await rig.host.resumeAfterAvatar()
+        let listening = await eventually { rig.microphone.isRunning && rig.host.mode != .paused }
+        XCTAssertTrue(listening)
+        await rig.close()
+    }
+
+    /// A session ended and the next one started at once: the second keeps the microphone (the hotkey doesn't start
+    /// wake-word listening under it), and when it ends listening comes back as it was.
+    func testABackToBackAvatarSessionKeepsTheMicrophoneAndListeningComesBackAfter() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        await rig.host.suspendForAvatar()
+        XCTAssertFalse(rig.microphone.isRunning)
+
+        await rig.host.resumeAfterAvatar()
+        await rig.host.suspendForAvatar()
+        try await rig.settle()
+        XCTAssertFalse(rig.microphone.isRunning)
+
+        rig.host.toggleListening()
+        try await rig.settle()
+        XCTAssertFalse(rig.microphone.isRunning)
+        rig.host.toggleListening()
+
+        await rig.host.resumeAfterAvatar()
+        let listening = await eventually { rig.microphone.isRunning && rig.host.mode != .paused }
+        XCTAssertTrue(listening)
+        await rig.close()
+    }
+
+    /// A session that starts while wake-word listening is still coming back from the last one (its start running)
+    /// keeps the microphone, and listening comes back after it.
+    func testASessionStartedWhileListeningIsComingBackRestoresItAfter() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        await rig.host.suspendForAvatar()
+        let before = rig.microphone.startsBegun
+        rig.microphone.holdsStart = true
+        await rig.host.resumeAfterAvatar()
+        let starting = await eventually { rig.microphone.startsBegun > before }
+        XCTAssertTrue(starting)
+
+        let suspended = Task { await rig.host.suspendForAvatar() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        rig.microphone.holdsStart = false
+        await suspended.value
+        try await rig.settle()
+        XCTAssertFalse(rig.microphone.isRunning)
+
+        await rig.host.resumeAfterAvatar()
+        let listening = await eventually { rig.microphone.isRunning && rig.host.mode != .paused }
+        XCTAssertTrue(listening)
+        await rig.close()
+    }
+
+    /// Live Avatar skips its microphone's audio while the dictation key records.
+    func testTheDictationGateIsOnWhileTheDictationKeyRecords() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        let gate = rig.host.dictationGate()
+        XCTAssertFalse(gate())
+
+        rig.host.beginDictationCapture(1)
+        let recording = await eventually { gate() }
+        XCTAssertTrue(recording)
+        rig.host.endDictationCapture(cancel: true)
+        let ended = await eventually { !gate() }
+        XCTAssertTrue(ended)
+        await rig.close()
+    }
+
     /// A dictation with the dictation key: `words` are what the speech model hears.
     private func dictate(_ rig: HostRig, _ id: Int, _ words: String) async {
         rig.host.beginDictationCapture(id)

@@ -637,6 +637,8 @@ public final class GeminiLiveBackend: AvatarVoiceBackend, @unchecked Sendable {
     private var connected = false
     private var setupReady = false
     private var pendingTextTurns: [String] = []
+    /// Tool calls run here, off the receive loop, so a long Copilot CLI task doesn't hold up interruptions.
+    private var toolTasks: [Task<Void, Never>] = []
 
     public init(settings: AvatarSettings, apiKey: String, toolBridge: AvatarToolBridge) {
         self.settings = settings
@@ -687,17 +689,20 @@ public final class GeminiLiveBackend: AvatarVoiceBackend, @unchecked Sendable {
     }
 
     public func disconnect() async {
-        let (ws, urlSession, rx): (URLSessionWebSocketTask?, URLSession?, Task<Void, Never>?) = lock.withLock {
-            connected = false
-            setupReady = false
-            pendingTextTurns.removeAll()
-            let parts = (socket, session, receiveTask)
-            socket = nil
-            session = nil
-            receiveTask = nil
-            return parts
-        }
+        let (ws, urlSession, rx, tools): (URLSessionWebSocketTask?, URLSession?, Task<Void, Never>?, [Task<Void, Never>]) =
+            lock.withLock {
+                connected = false
+                setupReady = false
+                pendingTextTurns.removeAll()
+                let parts = (socket, session, receiveTask, toolTasks)
+                socket = nil
+                session = nil
+                receiveTask = nil
+                toolTasks = []
+                return parts
+            }
         rx?.cancel()
+        tools.forEach { $0.cancel() }
         ws?.cancel(with: .normalClosure, reason: nil)
         urlSession?.invalidateAndCancel()
     }
@@ -789,18 +794,17 @@ public final class GeminiLiveBackend: AvatarVoiceBackend, @unchecked Sendable {
                 if !parsed.functionCalls.isEmpty {
                     onEvent?(.userTranscriptCompleted)
                     onEvent?(.stateChanged(.acting))
-                    var responses: [(id: String, name: String, result: String)] = []
-                    for call in parsed.functionCalls {
-                        let currentSettings = lock.withLock { settings }
-                        let res = await toolBridge.execute(
-                            name: call.name,
-                            argumentsJSON: call.argsJSON,
-                            enableMac: currentSettings.enableMacTools,
-                            enableCLI: currentSettings.enableCLIAgentTools)
-                        responses.append((id: call.id, name: call.name, result: res))
+                    let calls = parsed.functionCalls
+                    let task = Task<Void, Never>.detached(priority: .userInitiated) { [weak self] in
+                        await self?.runTools(calls, ws)
                     }
-                    if let reply = try? GeminiLiveProtocol.buildToolResponseJSON(responses: responses) {
-                        try? await ws.send(.string(reply))
+                    let keep = lock.withLock { () -> Bool in
+                        guard connected else { return false }
+                        toolTasks.append(task)
+                        return true
+                    }
+                    if !keep {
+                        task.cancel()
                     }
                 }
                 if parsed.turnComplete {
@@ -819,6 +823,27 @@ public final class GeminiLiveBackend: AvatarVoiceBackend, @unchecked Sendable {
                 return
             }
         }
+    }
+
+    /// Runs one `toolCall` message's calls with the current tool permissions and answers them together, unless the
+    /// session ended (or was cancelled) meanwhile.
+    private func runTools(_ calls: [GeminiLiveProtocol.FunctionCallItem], _ ws: URLSessionWebSocketTask) async {
+        var responses: [(id: String, name: String, result: String)] = []
+        for call in calls {
+            guard !Task.isCancelled else { return }
+            let currentSettings = lock.withLock { settings }
+            let res = await toolBridge.execute(
+                name: call.name,
+                argumentsJSON: call.argsJSON,
+                enableMac: currentSettings.enableMacTools,
+                enableCLI: currentSettings.enableCLIAgentTools)
+            responses.append((id: call.id, name: call.name, result: res))
+        }
+
+        guard !Task.isCancelled, lock.withLock({ connected && socket === ws }),
+              let reply = try? GeminiLiveProtocol.buildToolResponseJSON(responses: responses)
+        else { return }
+        try? await ws.send(.string(reply))
     }
 }
 
