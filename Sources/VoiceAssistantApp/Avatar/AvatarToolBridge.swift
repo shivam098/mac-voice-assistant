@@ -1,0 +1,618 @@
+import AppKit
+import Foundation
+import VoiceAssistantBoard
+import VoiceAssistantCore
+import VoiceAssistantMac
+
+/// Structured record of an agent/Mac/CLI tool execution shown in the Live Avatar activity feed.
+public struct AvatarToolEvent: Equatable, Identifiable, Sendable {
+    public enum Status: String, Equatable, Sendable {
+        case running
+        case succeeded
+        case failed
+    }
+
+    public let id: UUID
+    public var name: String
+    public var summary: String
+    public var status: Status
+    public var detail: String
+    public var timestamp: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        summary: String,
+        status: Status,
+        detail: String = "",
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.summary = summary
+        self.status = status
+        self.detail = detail
+        self.timestamp = timestamp
+    }
+}
+
+/// Executes Mac desktop actions, Idea Board operations, and Copilot CLI tasks for all three voice providers.
+public final class AvatarToolBridge: @unchecked Sendable {
+    private let desktop: JarvisDesktop?
+    private let catalog: AppCatalog
+    private let board: Board?
+    private let cliRunner: @Sendable (String) async throws -> String
+    private let clock: @Sendable () -> Date
+
+    public var onToolEvent: (@Sendable (AvatarToolEvent) -> Void)?
+    public var onShowBoard: (@Sendable (BoardList?) -> Void)?
+
+    public init(
+        desktop: JarvisDesktop?,
+        apps: [AppEntry] = [],
+        board: Board?,
+        clock: @escaping @Sendable () -> Date = { Date() },
+        cliRunner: (@Sendable (String) async throws -> String)? = nil
+    ) {
+        self.desktop = desktop
+        self.catalog = AppCatalog(apps, memory: nil)
+        self.board = board
+        self.clock = clock
+        self.cliRunner = cliRunner ?? Self.defaultCopilotCLIRunner
+    }
+
+    public func updateDiscoveredApps(_ apps: [AppEntry]) {
+        catalog.setDiscoveredApps(apps)
+    }
+
+    // MARK: Tool Schemas for OpenAI Realtime & Gemini Live
+
+    public static func openAIToolDefinitions(enableMac: Bool, enableCLI: Bool) -> [[String: Any]] {
+        var tools: [[String: Any]] = []
+        if enableMac {
+            tools.append([
+                "type": "function",
+                "name": "open_mac_app",
+                "description": "Open or bring a macOS application to the front by name (for example Safari, Chrome, Notes, Terminal, Xcode, Slack).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "app_name": ["type": "string", "description": "Name of the macOS application to open or activate."],
+                    ],
+                    "required": ["app_name"],
+                ],
+            ])
+            tools.append([
+                "type": "function",
+                "name": "open_url_or_search",
+                "description": "Open an https URL in the browser or run a web search query.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query_or_url": ["type": "string", "description": "Either a full https:// URL or a search query."],
+                    ],
+                    "required": ["query_or_url"],
+                ],
+            ])
+            tools.append([
+                "type": "function",
+                "name": "type_into_active_app",
+                "description": "Type or paste text into the currently focused macOS text box (refuses password fields and terminal command windows).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string", "description": "The text to insert at the cursor."],
+                    ],
+                    "required": ["text"],
+                ],
+            ])
+            tools.append([
+                "type": "function",
+                "name": "manage_idea_board",
+                "description": "Add, list, or complete items on Jarvis's Idea Board (lists: ideas, brainstorm, todo, reminders).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "action": [
+                            "type": "string",
+                            "enum": ["add", "list", "complete", "open"],
+                            "description": "Operation to perform on the Idea Board.",
+                        ],
+                        "list": [
+                            "type": "string",
+                            "enum": ["ideas", "brainstorm", "todo", "reminders"],
+                            "description": "Target board column.",
+                        ],
+                        "text": [
+                            "type": "string",
+                            "description": "Note/task/reminder text (may include natural reminder times like 'tomorrow at 5 pm' or 'in 30 minutes').",
+                        ],
+                    ],
+                    "required": ["action"],
+                ],
+            ])
+        }
+        if enableCLI {
+            tools.append([
+                "type": "function",
+                "name": "ask_copilot_cli",
+                "description": "Delegate a technical, coding, repository, or local Mac CLI inquiry to GitHub Copilot CLI and return its concise result.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": ["type": "string", "description": "Concise task or question for Copilot CLI."],
+                    ],
+                    "required": ["prompt"],
+                ],
+            ])
+        }
+        return tools
+    }
+
+    public static func geminiFunctionDeclarations(enableMac: Bool, enableCLI: Bool) -> [[String: Any]] {
+        let openAITools = openAIToolDefinitions(enableMac: enableMac, enableCLI: enableCLI)
+        return openAITools.compactMap { item in
+            guard let name = item["name"] as? String,
+                  let description = item["description"] as? String,
+                  let parameters = item["parameters"] as? [String: Any]
+            else {
+                return nil
+            }
+            return [
+                "name": name,
+                "description": description,
+                "parameters": parameters,
+            ]
+        }
+    }
+
+    // MARK: Execution
+
+    public func execute(
+        name: String,
+        argumentsJSON: String,
+        enableMac: Bool = true,
+        enableCLI: Bool = true
+    ) async -> String {
+        let args = Self.parseArguments(argumentsJSON)
+        return await execute(name: name, arguments: args, enableMac: enableMac, enableCLI: enableCLI)
+    }
+
+    public func execute(
+        name: String,
+        arguments: [String: Any],
+        enableMac: Bool = true,
+        enableCLI: Bool = true
+    ) async -> String {
+        let eventID = UUID()
+        let summary = Self.describeCall(name: name, arguments: arguments)
+        emit(AvatarToolEvent(id: eventID, name: name, summary: summary, status: .running, timestamp: clock()))
+
+        do {
+            let output: String
+            switch name {
+            case "open_mac_app":
+                guard enableMac else { throw ToolError("Mac desktop tools are turned off.") }
+                let appName = (arguments["app_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                output = try await openMacApp(appName)
+            case "open_url_or_search":
+                guard enableMac else { throw ToolError("Mac desktop tools are turned off.") }
+                let target = (arguments["query_or_url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                output = try await openURLOrSearch(target)
+            case "type_into_active_app":
+                guard enableMac else { throw ToolError("Mac desktop tools are turned off.") }
+                let text = arguments["text"] as? String ?? ""
+                output = try typeIntoActiveApp(text)
+            case "manage_idea_board":
+                guard enableMac else { throw ToolError("Mac desktop tools are turned off.") }
+                output = try manageIdeaBoard(arguments)
+            case "ask_copilot_cli":
+                guard enableCLI else { throw ToolError("Copilot CLI tool is turned off.") }
+                let prompt = (arguments["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !prompt.isEmpty else { throw ToolError("Prompt is empty.") }
+                output = try await cliRunner(prompt)
+            default:
+                throw ToolError("Unknown tool '\(name)'.")
+            }
+
+            emit(
+                AvatarToolEvent(
+                    id: eventID, name: name, summary: summary, status: .succeeded, detail: output, timestamp: clock()))
+            return output
+        } catch {
+            let message = (error as? ToolError)?.message ?? error.localizedDescription
+            emit(
+                AvatarToolEvent(
+                    id: eventID, name: name, summary: summary, status: .failed, detail: message, timestamp: clock()))
+            return "Tool error: \(message)"
+        }
+    }
+
+    /// Fast-path local intent router for Local VibeVoice mode so common spoken Mac/Board commands execute immediately
+    /// and return a natural human spoken confirmation. Returns nil when conversational LLM handling should run instead.
+    public func tryHandleDirectLocalIntent(_ utterance: String, enableMac: Bool) async -> String? {
+        guard enableMac else { return nil }
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        if let appTarget = Self.extractPrefix(
+            from: trimmed,
+            prefixes: ["open ", "launch ", "switch to ", "bring up "]),
+           !lower.contains("http"),
+           !lower.contains("board"),
+           !lower.contains("reminder"),
+           appTarget.split(separator: " ").count <= 4
+        {
+            let result = await execute(
+                name: "open_mac_app",
+                arguments: ["app_name": appTarget],
+                enableMac: enableMac,
+                enableCLI: false)
+            if !result.hasPrefix("Tool error:") {
+                return result
+            }
+        }
+
+        if let reminderText = Self.extractPrefix(
+            from: trimmed,
+            prefixes: ["remind me to ", "add a reminder to ", "set a reminder to ", "remind me "])
+        {
+            return await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "add", "list": "reminders", "text": reminderText],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        if let ideaText = Self.extractPrefix(
+            from: trimmed,
+            prefixes: ["add to my ideas ", "add an idea ", "save idea ", "note down "])
+        {
+            return await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "add", "list": "ideas", "text": ideaText],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        if let todoText = Self.extractPrefix(
+            from: trimmed,
+            prefixes: ["add to my todo ", "add to my to-do ", "add todo ", "add task "])
+        {
+            return await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "add", "list": "todo", "text": todoText],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        if lower.contains("show my reminders") || lower.contains("what are my reminders") {
+            return await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "list", "list": "reminders"],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        if lower.contains("show my idea board") || lower.contains("open idea board") || lower.contains("show my ideas") {
+            return await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "open", "list": "ideas"],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        if let searchQuery = Self.extractPrefix(
+            from: trimmed,
+            prefixes: ["search the web for ", "search google for ", "look up on the web "])
+        {
+            return await execute(
+                name: "open_url_or_search",
+                arguments: ["query_or_url": searchQuery],
+                enableMac: enableMac,
+                enableCLI: false)
+        }
+
+        return nil
+    }
+
+    // MARK: Individual Tool Implementations
+
+    private func openMacApp(_ rawName: String) async throws -> String {
+        guard !rawName.isEmpty else { throw ToolError("No application name was provided.") }
+        if rawName.contains("/") || rawName.contains("\\") || rawName.contains("..") || rawName.contains("\0") {
+            throw ToolError("Invalid application name '\(rawName)'.")
+        }
+        if case .found(let entry) = catalog.resolve(rawName), let desktop {
+            let res = try await desktop.openOrActivate(entry, newWindow: false)
+            if res.success {
+                return res.message.isEmpty ? "Opened \(entry.name)." : res.message
+            }
+        }
+
+        // Fallback to NSWorkspace lookup strictly contained within /Applications or /System/Applications
+        let opened: Bool = await MainActor.run {
+            if rawName.contains("."),
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: rawName)
+            {
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                return true
+            }
+            let allowedRoots = ["/Applications/", "/System/Applications/"]
+            let candidates = [
+                "/Applications/\(rawName).app",
+                "/System/Applications/\(rawName).app",
+                "/System/Applications/Utilities/\(rawName).app",
+            ]
+            for path in candidates {
+                let candidateURL = URL(fileURLWithPath: path).standardizedFileURL
+                let canonical = candidateURL.path
+                guard allowedRoots.contains(where: { canonical.hasPrefix($0) }),
+                      FileManager.default.fileExists(atPath: canonical)
+                else {
+                    continue
+                }
+                NSWorkspace.shared.openApplication(
+                    at: candidateURL, configuration: NSWorkspace.OpenConfiguration())
+                return true
+            }
+            return false
+        }
+        if opened {
+            return "Opened \(rawName)."
+        }
+        throw ToolError("Couldn't find an application named '\(rawName)' on this Mac.")
+    }
+
+    private func openURLOrSearch(_ target: String) async throws -> String {
+        guard !target.isEmpty else { throw ToolError("Empty URL or search query.") }
+        let urlString: String
+        if target.lowercased().hasPrefix("http://") || target.lowercased().hasPrefix("https://") {
+            urlString = target
+        } else if !target.contains(" ") && target.contains(".") {
+            urlString = "https://\(target)"
+        } else {
+            let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
+            urlString = "https://www.google.com/search?q=\(encoded)"
+        }
+
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            throw ToolError("Invalid web address '\(target)'.")
+        }
+
+        let opened = await MainActor.run { NSWorkspace.shared.open(url) }
+        guard opened else {
+            throw ToolError("macOS couldn't open \(url.host ?? urlString).")
+        }
+        if urlString.contains("google.com/search?") {
+            return "Searched the web for “\(target)”."
+        }
+        return "Opened \(url.host ?? urlString) in your browser."
+    }
+
+    private func typeIntoActiveApp(_ text: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ToolError("Nothing to type.") }
+        guard let desktop else { throw ToolError("Desktop typing is unavailable.") }
+
+        if let fg = desktop.foregroundWindow(), desktop.isCommandWindow(fg) {
+            throw ToolError("Refused to type directly into a terminal or command window for safety.")
+        }
+        switch desktop.checkFocusedField() {
+        case .password:
+            throw ToolError("Refused to type into a password field.")
+        case .elevated, .unknown:
+            throw ToolError("Focused window couldn't be verified as a safe text box.")
+        case .notText:
+            throw ToolError("No editable text field currently has focus.")
+        case .safe:
+            try desktop.typeText(text)
+            return "Typed \(trimmed.count) characters into the active field."
+        }
+    }
+
+    private func manageIdeaBoard(_ arguments: [String: Any]) throws -> String {
+        guard let board else { throw ToolError("Idea Board is unavailable.") }
+        let action = (arguments["action"] as? String ?? "list").lowercased()
+        let listRaw = (arguments["list"] as? String ?? "ideas").lowercased()
+        let list = Self.parseBoardList(listRaw)
+        let rawText = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch action {
+        case "open":
+            onShowBoard?(list)
+            return "Opened your \(Theme.listName(list)) board."
+        case "add":
+            guard !rawText.isEmpty else { throw ToolError("Missing note or reminder text.") }
+            if list == .reminders {
+                let parsed = ReminderTime.parse(rawText, now: clock())
+                let taskText = parsed.task.isEmpty ? rawText : parsed.task
+                let added = try board.add(.reminders, taskText, due: parsed.due)
+                if let due = added.due {
+                    let when = InteractionController.describeDue(due, clock(), .autoupdatingCurrent)
+                    return "Added reminder “\(added.text)” for \(when)."
+                }
+                return "Added reminder “\(added.text)”."
+            } else {
+                let added = try board.add(list, rawText, due: nil)
+                return "Added to \(Theme.listName(list)): “\(added.text)”."
+            }
+        case "complete":
+            guard !rawText.isEmpty else { throw ToolError("Specify which item to mark complete.") }
+            if let done = try board.completeMatching(rawText, list: list) {
+                return "Marked “\(done.text)” done."
+            }
+            return "Couldn't find an open item matching “\(rawText)”."
+        default:
+            let openItems = board.items.filter { $0.list == list && !$0.done }
+            if openItems.isEmpty {
+                return "You have no open items in \(Theme.listName(list))."
+            }
+            let summary = openItems.prefix(5).map(\.text).joined(separator: "; ")
+            return "Open \(Theme.listName(list)) (\(openItems.count)): \(summary)."
+        }
+    }
+
+    // MARK: Helpers
+
+    private func emit(_ event: AvatarToolEvent) {
+        onToolEvent?(event)
+    }
+
+    private static func parseBoardList(_ raw: String) -> BoardList {
+        switch raw {
+        case "brainstorm": return .brainstorm
+        case "todo", "to-do", "tasks": return .todo
+        case "reminders", "reminder": return .reminders
+        default: return .ideas
+        }
+    }
+
+    private static func parseArguments(_ json: String) -> [String: Any] {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return [:]
+        }
+        return object
+    }
+
+    private static func describeCall(name: String, arguments: [String: Any]) -> String {
+        switch name {
+        case "open_mac_app":
+            return "Open app: \(arguments["app_name"] as? String ?? "")"
+        case "open_url_or_search":
+            return "Web: \(arguments["query_or_url"] as? String ?? "")"
+        case "type_into_active_app":
+            let count = (arguments["text"] as? String ?? "").count
+            return "Type text (\(count) chars)"
+        case "manage_idea_board":
+            let action = arguments["action"] as? String ?? "list"
+            let list = arguments["list"] as? String ?? "ideas"
+            return "Board (\(action) · \(list))"
+        case "ask_copilot_cli":
+            let prompt = arguments["prompt"] as? String ?? ""
+            let preview = prompt.count > 44 ? String(prompt.prefix(44)) + "…" : prompt
+            return "Copilot CLI: \(preview)"
+        default:
+            return name
+        }
+    }
+
+    private static func extractPrefix(from text: String, prefixes: [String]) -> String? {
+        let lower = text.lowercased()
+        for prefix in prefixes where lower.hasPrefix(prefix) {
+            let value = String(text.dropFirst(prefix.count))
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            if !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private struct ToolError: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    @Sendable
+    private static func defaultCopilotCLIRunner(_ prompt: String) async throws -> String {
+        let candidates = [
+            "/opt/homebrew/bin/copilot",
+            "/usr/local/bin/copilot",
+            (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/copilot"),
+        ]
+        guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw ToolError("GitHub Copilot CLI binary was not found at /opt/homebrew/bin/copilot.")
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-p", prompt, "-s"]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let stdoutBuffer = Locked(Data())
+        let stderrBuffer = Locked(Data())
+        outPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty {
+                stdoutBuffer.update { data in
+                    if data.count < 131_072 { data.append(chunk) }
+                }
+            }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty {
+                stderrBuffer.update { data in
+                    if data.count < 65_536 { data.append(chunk) }
+                }
+            }
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let resumed = Locked(false)
+                let finish: @Sendable (Result<String, Error>) -> Void = { result in
+                    guard !resumed.exchange(true) else { return }
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(with: result)
+                }
+
+                let timeoutItem = DispatchWorkItem {
+                    if process.isRunning {
+                        process.terminate()
+                    }
+                    finish(.failure(ToolError("Copilot CLI timed out after 35 seconds.")))
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 35, execute: timeoutItem)
+
+                process.terminationHandler = { proc in
+                    timeoutItem.cancel()
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    let stdoutData = stdoutBuffer.update { data -> Data in
+                        if !tailOut.isEmpty && data.count < 131_072 { data.append(tailOut) }
+                        return data
+                    }
+                    let stderrData = stderrBuffer.update { data -> Data in
+                        if !tailErr.isEmpty && data.count < 65_536 { data.append(tailErr) }
+                        return data
+                    }
+                    let stdout = String(data: stdoutData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let stderr = String(data: stderrData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if proc.terminationStatus == 0, !stdout.isEmpty {
+                        let clipped = stdout.count > 900 ? String(stdout.prefix(900)) + "…" : stdout
+                        finish(.success(clipped))
+                    } else {
+                        let reason = stderr.isEmpty ? "Copilot CLI exited with code \(proc.terminationStatus)." : stderr
+                        finish(.failure(ToolError(reason)))
+                    }
+                }
+
+                do {
+                    try process.run()
+                } catch {
+                    timeoutItem.cancel()
+                    finish(.failure(error))
+                }
+            }
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+    }
+}

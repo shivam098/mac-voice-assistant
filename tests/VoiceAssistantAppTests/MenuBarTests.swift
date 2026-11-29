@@ -15,9 +15,9 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(
             Self.shown(menu),
             [
-                "Open Voice Assistant", "Idea board", "—", "Starting…", "Start listening", "Paste last dictation",
-                "Dictation language (⌃⇧H)", "—", "What you can say", "Settings…", "Always show status pill",
-                "Start when I log in", "—", "Quit Voice Assistant",
+                "Open Voice Assistant", "Live avatar", "Idea board", "—", "Starting…", "Start listening",
+                "Paste last dictation", "Dictation language (⌃⇧H)", "—", "What you can say", "Settings…",
+                "Always show status pill", "Start when I log in", "—", "Quit Voice Assistant",
             ])
         let font = try XCTUnwrap(items[0].attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
         XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.bold), "Open Voice Assistant is bold")
@@ -33,7 +33,7 @@ final class MenuBarTests: XCTestCase {
         recorder.state.hasUntypedText = true
         menu.menuNeedsUpdate(menu.menu)
         XCTAssertEqual(
-            Array(Self.shown(menu)[6...7]), ["Dictation language (⌃⇧H)", "Copy text that wasn't typed"])
+            Array(Self.shown(menu)[7...8]), ["Dictation language (⌃⇧H)", "Copy text that wasn't typed"])
         recorder.state.hasUntypedText = false
         menu.prepare()
         XCTAssertTrue(menu.copyUntyped.isHidden)
@@ -73,12 +73,12 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(menu.noteLine.isHidden)
 
         menu.showNote(AppController.thumbFreeNote)
-        XCTAssertEqual(Array(Self.shown(menu)[3...5]), ["Starting…", AppController.thumbFreeNote, "Start listening"])
+        XCTAssertEqual(Array(Self.shown(menu)[4...6]), ["Starting…", AppController.thumbFreeNote, "Start listening"])
         XCTAssertFalse(menu.noteLine.isEnabled)
 
         menu.showNote(nil)
         XCTAssertTrue(menu.noteLine.isHidden)
-        XCTAssertEqual(Array(Self.shown(menu)[3...4]), ["Starting…", "Start listening"])
+        XCTAssertEqual(Array(Self.shown(menu)[4...5]), ["Starting…", "Start listening"])
     }
 
     @MainActor
@@ -93,7 +93,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertFalse(menu.copyUntyped.isHidden)
 
         for item in [
-            menu.openApp, menu.ideaBoard, menu.toggle, menu.pasteLast, menu.english, menu.hinglish,
+            menu.openApp, menu.liveAvatar, menu.ideaBoard, menu.toggle, menu.pasteLast, menu.english, menu.hinglish,
             menu.hinglishAccurate, menu.copyUntyped, menu.whatYouCanSay, menu.settings, menu.showPill,
             menu.startAtLogin, menu.quit,
         ] {
@@ -103,7 +103,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(
             recorder.calls,
             [
-                "open home", "open ideas", "toggle listening", "paste last", "language false false",
+                "open home", "open avatar", "open ideas", "toggle listening", "paste last", "language false false",
                 "language true false", "language true true", "copy untyped", "open help", "open settings",
                 "pill always shown false", "starts at login true", "quit",
             ])

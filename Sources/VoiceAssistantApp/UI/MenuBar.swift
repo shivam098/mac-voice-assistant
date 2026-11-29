@@ -154,6 +154,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     public let menu = NSMenu()
 
     let openApp = NSMenuItem()
+    let liveAvatar = NSMenuItem()
     let ideaBoard = NSMenuItem()
     let statusLine = NSMenuItem()
     let noteLine = NSMenuItem()
@@ -183,6 +184,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         openApp.attributedTitle = NSAttributedString(
             string: openApp.title,
             attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)])
+        set(liveAvatar, "Live avatar") { [weak self] in self?.actions.open(.avatar) }
         set(ideaBoard, "Idea board") { [weak self] in self?.actions.open(.ideas) }
         set(statusLine, "Starting…")
         set(noteLine, "")
@@ -230,8 +232,9 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         for item in [
-            openApp, ideaBoard, NSMenuItem.separator(), statusLine, noteLine, toggle, pasteLast, language, copyUntyped,
-            NSMenuItem.separator(), whatYouCanSay, settings, showPill, startAtLogin, NSMenuItem.separator(), quit,
+            openApp, liveAvatar, ideaBoard, NSMenuItem.separator(), statusLine, noteLine, toggle, pasteLast, language,
+            copyUntyped, NSMenuItem.separator(), whatYouCanSay, settings, showPill, startAtLogin,
+            NSMenuItem.separator(), quit,
         ] {
             menu.addItem(item)
         }

@@ -12,9 +12,18 @@ public protocol AssistantControls {
     var hinglishAccurate: Bool { get }
     /// Pauses listening, or starts it.
     func toggleListening()
+    /// Suspends background wake-word listening while a full-duplex Live Avatar session owns the microphone.
+    func suspendForAvatar() async
+    /// Restores background wake-word listening if `suspendForAvatar()` paused it.
+    func resumeAfterAvatar() async
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     /// Forgets the rephrasings and favourite apps it learned.
     func forgetLearned()
+}
+
+public extension AssistantControls {
+    func suspendForAvatar() async {}
+    func resumeAfterAvatar() async {}
 }
 
 /// The AI brain as Settings shows and drives it: members of the same names as the assistant's brain (`LlamaBrain`,

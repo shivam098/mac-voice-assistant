@@ -60,6 +60,12 @@ public struct AppPaths: Equatable, Sendable {
     /// Present while Hindi + English dictation uses the larger, more accurate (slower) model.
     public var hinglishAccurateFlag: String { file("dictation-hinglish-accurate") }
 
+    /// Human avatar mode settings (avatar.json), kept separate from settings.json so Windows settings stay unchanged.
+    public var avatarSettingsFile: String { file("avatar.json") }
+
+    /// Managed folder for local avatar sidecar assets and virtual environments.
+    public var avatarFolder: String { file("avatar") }
+
     /// The AI brain's folder: `brain`, unless `setting` (the `brainFolder` setting) names another, which is trimmed
     /// and expanded as `expand` says.
     public func brainFolder(_ setting: String?) -> String {
