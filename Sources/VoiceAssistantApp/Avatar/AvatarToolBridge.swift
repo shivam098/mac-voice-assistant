@@ -520,7 +520,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
     }
 
     @Sendable
-    private static func defaultCopilotCLIRunner(_ prompt: String) async throws -> String {
+    static func defaultCopilotCLIRunner(_ prompt: String) async throws -> String {
         let candidates = [
             "/opt/homebrew/bin/copilot",
             "/usr/local/bin/copilot",

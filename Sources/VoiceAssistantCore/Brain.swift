@@ -48,12 +48,20 @@ public protocol BrainModel: AnyObject, Sendable {
     /// (`RewritePrompt`). Loads the model first when it is sleeping. Throws `CancellationError` when its task is
     /// cancelled. Default: throws `BrainRewriteUnsupported`.
     func rewrite(_ text: String, as instruction: String) async throws -> String
+
+    /// A free-text reply to the conversation (no plan grammar), at most `maxTokens` long: Live Avatar's everyday chat.
+    /// Loads the model first when it is sleeping. Default: throws `BrainRewriteUnsupported`.
+    func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String
 }
 
 extension BrainModel {
     public func prepare() {}
 
     public func rewrite(_ text: String, as instruction: String) async throws -> String {
+        throw BrainRewriteUnsupported()
+    }
+
+    public func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
         throw BrainRewriteUnsupported()
     }
 }

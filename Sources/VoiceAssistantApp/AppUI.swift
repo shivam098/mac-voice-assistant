@@ -517,7 +517,7 @@ extension AppUI.Parts {
                 return MainWindow(
                     settings: settings, paths: paths, board: board, assistant: host, brain: brain, keys: keys,
                     startAtLogin: startAtLogin, restart: restart, notice: notice, history: history,
-                    desktop: desktop)
+                    desktop: desktop, chatBrain: host.brain)
             },
             card: { item, answer in ReminderCardPanel(item, answer: answer) },
             sound: { NSSound.beep() },

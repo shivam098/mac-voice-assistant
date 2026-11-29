@@ -1354,6 +1354,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private let paths: AppPaths
     private let toolBridge: AvatarToolBridge
     private let sidecar: VibeVoiceSidecarSupervisor
+    private let replies: AvatarReplyService?
     private let segmenter: UtteranceSegmenter
     private let segmenterLock = NSLock()
     private let stateLock = NSLock()
@@ -1372,12 +1373,14 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         settings: AvatarSettings,
         paths: AppPaths,
         toolBridge: AvatarToolBridge,
-        sidecar: VibeVoiceSidecarSupervisor
+        sidecar: VibeVoiceSidecarSupervisor,
+        replies: AvatarReplyService? = nil
     ) {
         self.settings = settings
         self.paths = paths
         self.toolBridge = toolBridge
         self.sidecar = sidecar
+        self.replies = replies
         self.segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: 650))
         wireSegmenter()
     }
@@ -1395,6 +1398,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
             self?.loadLocalSpeechModelsIfPresent()
         }
         stateLock.withLock { modelLoadTask = loadTask }
+        replies?.prewarm(enableCLI: stateLock.withLock { settings.enableCLIAgentTools })
 
         // Start VibeVoice-Realtime-0.5B in the background so UI becomes interactive right away
         onEvent?(.statusBadge("Local · Warming VibeVoice-0.5B…"))
@@ -1540,10 +1544,13 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
             return
         }
 
+        let heardAt = ProcessInfo.processInfo.systemUptime
         guard let result = try? model.transcribe(samples16k) else {
             onEvent?(.stateChanged(.idle))
             return
         }
+
+        Log.info("avatar heard: audio=\(samples16k.count / 16)ms asr=\(Self.ms(since: heardAt))ms")
         let cleaned = result.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         guard !cleaned.isEmpty,
               !AssistantHost.isHallucination(cleaned)
@@ -1573,14 +1580,27 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         onEvent?(.stateChanged(.thinking))
 
         let currentSettings = stateLock.withLock { settings }
+        let replyStarted = ProcessInfo.processInfo.systemUptime
         let reply: String
+        let source: String
         if let directToolReply = await toolBridge.tryHandleDirectLocalIntent(
             userText, enableMac: currentSettings.enableMacTools)
         {
             reply = directToolReply
+            source = "action"
+        } else if let replies {
+            let past = stateLock.withLock { history }
+            let answer = await replies.reply(to: userText, history: past, settings: currentSettings)
+            reply = answer.text
+            source = answer.source.rawValue
         } else {
             reply = await generateConversationalReply(for: userText)
+            source = "copilot-once"
         }
+
+        Log.info("avatar reply: source=\(source) ms=\(Self.ms(since: replyStarted))")
+        let speechStarted = ProcessInfo.processInfo.systemUptime
+        let firstAudio = Locked(false)
 
         guard !Task.isCancelled, stateLock.withLock({ isConnected }) else { return }
 
@@ -1606,6 +1626,9 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
                     voice: voicePreset
                 ) { [weak self] pcmChunk in
                     guard let self, !Task.isCancelled, self.stateLock.withLock({ self.isConnected }) else { return }
+                    if !firstAudio.exchange(true) {
+                        Log.info("avatar speech: engine=vibevoice first-audio=\(Self.ms(since: speechStarted))ms")
+                    }
                     self.onEvent?(.audioPCM16(pcmChunk, sampleRate: 24_000))
                 }
             } catch {
@@ -1615,12 +1638,17 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         }
 
         if !spokeViaVibeVoice && !Task.isCancelled && stateLock.withLock({ isConnected }) {
+            Log.info("avatar speech: engine=system")
             await speakWithMacNeuralFallback(reply)
         }
 
         if !Task.isCancelled && stateLock.withLock({ isConnected }) {
             onEvent?(.stateChanged(.idle))
         }
+    }
+
+    static func ms(since start: TimeInterval) -> Int {
+        Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
     }
 
     private func generateConversationalReply(for userText: String) async -> String {

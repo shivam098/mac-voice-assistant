@@ -78,6 +78,8 @@ public final class AvatarModel: ObservableObject {
     private var neuralFrameTask: Task<Void, Never>?
     private var pausedHostForAvatar = false
     private var installTask: Task<Void, Never>?
+    /// Live Avatar's replies (local brain for chat, Copilot CLI for tasks); nil: one-off `copilot -p` as before.
+    private let replies: AvatarReplyService?
     private let backendFactory: (@MainActor (AvatarSettings, AvatarSecretStore, AppPaths, AvatarToolBridge, VibeVoiceSidecarSupervisor) -> AvatarVoiceBackend)?
 
     public init(
@@ -88,6 +90,7 @@ public final class AvatarModel: ObservableObject {
         board: Board? = nil,
         secrets: AvatarSecretStore = SystemAvatarSecretStore(),
         audio: AvatarAudioPipeline = AvatarAudioPipeline(),
+        replies: AvatarReplyService? = nil,
         autoAnimate: Bool = true,
         backendFactory: (@MainActor (AvatarSettings, AvatarSecretStore, AppPaths, AvatarToolBridge, VibeVoiceSidecarSupervisor) -> AvatarVoiceBackend)? = nil
     ) {
@@ -102,7 +105,10 @@ public final class AvatarModel: ObservableObject {
         self.openAIKeyDraft = secrets.read(.openAIAPIKey) ?? ""
         self.geminiKeyDraft = secrets.read(.geminiAPIKey) ?? ""
         self.sidecar = VibeVoiceSidecarSupervisor(paths: paths)
-        self.toolBridge = AvatarToolBridge(desktop: desktop, apps: apps, board: board)
+        self.replies = replies
+        self.toolBridge = AvatarToolBridge(
+            desktop: desktop, apps: apps, board: board,
+            cliRunner: replies.map { replies in { prompt in try await replies.askCopilot(prompt).0 } })
         audio.inputSuspended = assistant.dictationGate()
 
         wireCallbacks()
@@ -413,6 +419,7 @@ public final class AvatarModel: ObservableObject {
         pausedHostForAvatar = false
         await stopSession()
         sidecar.stop()
+        replies?.close()
     }
 
     // MARK: Internal Wiring
@@ -437,7 +444,8 @@ public final class AvatarModel: ObservableObject {
                 settings: settings,
                 paths: paths,
                 toolBridge: toolBridge,
-                sidecar: sidecar)
+                sidecar: sidecar,
+                replies: replies)
             let audioRef = audio
             local.isSpeakerActive = { [weak audioRef] in
                 audioRef?.isSpeakerOrTailActive ?? false

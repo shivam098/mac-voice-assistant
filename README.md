@@ -38,7 +38,9 @@ only when you add your own API key and start an avatar session).
 - **Live avatar.** Talk face-to-face with a switchable **3D Human** (60 fps `SceneKit` facial morphs and hand gestures)
   or **Photorealistic Face** (Apple `Vision` landmark lip-sync + optional live neural portrait WebSocket), backed by
   **Local VibeVoice-Realtime-0.5B** on Apple silicon or **OpenAI Realtime** / **Gemini Live** speech-to-speech, with
-  Mac desktop actions, Idea board tools, Copilot CLI delegation, and a floating companion panel.
+  Mac desktop actions, Idea board tools, Copilot CLI delegation, and a floating companion panel. Locally, everyday chat
+  is answered by the on-device AI brain and coding, terminal and file tasks by one Copilot CLI session kept open (Agent
+  Client Protocol), each standing in for the other when it isn't available.
 
 It follows the same specs as Windows
 ([docs/specs](https://github.com/shivam098/windows-voice-assistant/tree/main/docs/specs)), with Mac shortcuts (⌘ where

@@ -228,6 +228,25 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         return reply.content
     }
 
+    /// A free-text reply (`BrainModel`): the same model, server and queue as a plan, without the plan grammar.
+    public func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        return try await sendReply(messages, grammar: nil, maxTokens: maxTokens).content
+    }
+
     /// "Hey Jarvis" on its own (`BrainModel`): a sleeping model starts loading, and fills its prompt cache, while the
     /// request is said instead of after it.
     public func prepare() {

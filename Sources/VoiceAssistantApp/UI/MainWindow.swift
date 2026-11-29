@@ -109,7 +109,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
         permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil,
-        desktop: DesktopParts? = nil
+        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil
     ) {
         let window = Self.makeWindow()
         let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
@@ -118,7 +118,9 @@ public final class MainWindow: NSObject, NSWindowDelegate {
             assistant: assistant,
             desktop: desktop?.desktop,
             apps: settings.apps,
-            board: board)
+            board: board,
+            replies: AvatarReplyService.standard(
+                brain: settings.brainEnabled ? chatBrain : nil, once: AvatarToolBridge.defaultCopilotCLIRunner))
         if settings.discoverStartMenuApps, let discover = desktop?.discoverApps {
             let configuredApps = settings.apps
             Task.detached(priority: .utility) { [weak avatar] in
