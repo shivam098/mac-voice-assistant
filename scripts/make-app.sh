@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds Voice Assistant.app, a universal (Apple silicon and Intel) release build signed ad hoc, and
 # VoiceAssistant-<version>.dmg with the app and a link to Applications, both in dist/. The app's Contents/Resources has
-# the licenses of what's linked in: THIRD-PARTY-NOTICES.md and the speech engines' notices. Needs a Mac with Xcode.
+# the licenses of what's linked in: THIRD-PARTY-NOTICES.md and the speech engines' notices, plus the Live avatar's
+# sidecar script and Emma's images. Needs a Mac with Xcode.
 #
 #   [CODESIGN_IDENTITY=<name>] scripts/make-app.sh [version]
 #
@@ -150,6 +151,9 @@ iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconse
 cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
 cp scripts/vibevoice_sidecar.py "$app/Contents/Resources/"
 chmod +x "$app/Contents/Resources/vibevoice_sidecar.py"
+# Emma, the Live avatar's photorealistic face: her portrait, LivePortrait viseme atlas and optical-flow atlas.
+cp assets/avatar/avatar-emma.png assets/avatar/avatar-emma-visemes.webp assets/avatar/avatar-emma-flow.png \
+  "$app/Contents/Resources/"
 for engine in CSherpaOnnx CWhisper; do
   notice="$(find "$root/.build/artifacts" -path "*/$engine/$engine-NOTICE.txt" 2>/dev/null || true)"
   if [[ -z "$notice" || "$notice" == *$'\n'* ]]; then
@@ -205,7 +209,8 @@ hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$dmg" >/dev/null
 codesign --verify --deep --strict "$volume/$name.app"
 test -L "$volume/Applications"
 check_links "$volume/$name.app/Contents/MacOS/$executable"
-for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns vibevoice_sidecar.py; do
+for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns vibevoice_sidecar.py \
+  avatar-emma.png avatar-emma-visemes.webp avatar-emma-flow.png; do
   if [[ ! -s "$volume/$name.app/Contents/Resources/$file" ]]; then
     echo "error: the app in the image has no Contents/Resources/$file" >&2
     exit 1

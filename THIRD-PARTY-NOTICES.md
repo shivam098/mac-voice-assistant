@@ -93,3 +93,15 @@ Neither the VibeVoice package nor its weights are bundled in the app; when a com
 locally on the Mac, the supervised `vibevoice_sidecar.py` script runs it unchanged on `127.0.0.1`, and otherwise Live
 avatar falls back to macOS neural speech synthesis (`AVSpeechSynthesizer`).
 
+## Live avatar face (bundled)
+
+| Component | Used for | License |
+|---|---|---|
+| Emma's portrait (`avatar-emma.png`), an AI-generated image of a person who doesn't exist, from the owner's copilot-cli-avatar project | The built-in Photorealistic Face | Used with the owner's permission |
+| Emma's viseme atlas (`avatar-emma-visemes.webp`) and optical-flow atlas (`avatar-emma-flow.png`), rendered from the portrait with [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait) | Her 16 mouth, blink and smile states, and how they blend | MIT (LivePortrait) |
+
+The app carries the three images in `Voice Assistant.app/Contents/Resources` and blends them on the GPU; no neural model
+runs in the app. LivePortrait is Copyright (c) 2024 Kuaishou Visual Generation and Interaction Center, MIT License; it
+was used offline to render the atlas and isn't part of the app. LivePortrait's license adds that InsightFace's
+face-detection models, which it uses by default, are for non-commercial research only: check how the atlas was rendered
+before any commercial release.

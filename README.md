@@ -36,7 +36,9 @@ only when you add your own API key and start an avatar session).
   "make this more formal", "fix the grammar" or "translate it into Hindi" (after "Hey Jarvis", or with the dictation
   key) and it's rewritten in place.
 - **Live avatar.** Talk face-to-face with a switchable **3D Human** (60 fps `SceneKit` facial morphs and hand gestures)
-  or **Photorealistic Face** (Apple `Vision` landmark lip-sync + optional live neural portrait WebSocket), backed by
+  or **Photorealistic Face** (the default: Emma, a photoreal portrait lip-synced on the GPU from a LivePortrait viseme
+  atlas with flow-warped blending, blinks and head motion; or your own photo with Apple `Vision` landmark lip-sync; or
+  an optional live neural portrait WebSocket), backed by
   **Local VibeVoice-Realtime-0.5B** on Apple silicon or **OpenAI Realtime** / **Gemini Live** speech-to-speech, with
   Mac desktop actions, Idea board tools, Copilot CLI delegation, and a floating companion panel. Locally, everyday chat
   is answered by the on-device AI brain and coding, terminal and file tasks by one Copilot CLI session kept open (Agent

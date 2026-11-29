@@ -20,7 +20,7 @@ public enum AvatarEngineStyle: String, CaseIterable, Codable, Sendable {
         case .human3D:
             return "60 fps 3D character with facial blendshapes, eye gaze, nods & two-hand speech gestures"
         case .photorealisticFace:
-            return "Lifelike portrait face with Vision landmark lip-sync, blinks, head motion & neural stream bridge"
+            return "Emma: a photoreal portrait lip-synced from a LivePortrait viseme atlas, with blinks & head motion (or your own photo)"
         }
     }
 }
@@ -113,7 +113,7 @@ public struct AvatarSettings: Codable, Equatable, Sendable {
     ]
 
     public init(
-        engineStyle: AvatarEngineStyle = .human3D,
+        engineStyle: AvatarEngineStyle = .photorealisticFace,
         voiceProvider: AvatarVoiceProviderKind = .localVibeVoice,
         openAIModel: String = "gpt-realtime",
         openAIVoice: String = "marin",
