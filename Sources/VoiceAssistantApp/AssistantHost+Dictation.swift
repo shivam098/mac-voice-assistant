@@ -99,6 +99,7 @@ extension AssistantHost {
         liveSerial += 1
         let serial = liveSerial
         livePhrases.value = ([], 0)
+        previewWords.value = 0
         if settings.liveTyping && capturePractice.value == nil, let model = captureModel,
            model !== accurateModel.value {
             liveDictation = try? controller.startLiveDictation()
@@ -178,11 +179,17 @@ extension AssistantHost {
         // Nothing was typed while it was spoken: the whole recording is heard again, as for any dictation.
         session?.close()
         guard let pieces = try await transcribePieces(audio, model) else {
+            Log.info("dictation result: no speech found audio=\(audio.count * 1000 / Self.sampleRate)ms "
+                + "preview-words=\(previewWords.value)")
             report(.info, "I didn't hear any speech.")
             return
         }
 
         let text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
+        let words = Self.wordCount(TranscriptText.clean(text))
+        let shown = previewWords.value
+        Log.info("dictation result: words=\(words) preview-words=\(shown)"
+            + (words == 0 ? " (nothing to type)" : words < shown ? " (fewer than the preview)" : ""))
         if let box = capturePractice.value {
             try practiceDictation(text, box)
             return
@@ -263,13 +270,21 @@ extension AssistantHost {
         let spec = model === dictationModel.value ? settings.englishDictationModel.spec : nil
         let maxMs = spec.map { $0.maxPieceSamples * 1000 / Self.sampleRate } ?? 14000
         let chunks: [[Float]]
+        let regions: [SpeechRegion]
         if let detector = detector.value {
-            let speech = try await Blocking.run { try detector.detect(audio) }
-            chunks = SpeechSegments.chunk(audio, speech, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 200)
+            regions = try await Blocking.run { try detector.detect(audio) }
+            chunks = SpeechSegments.chunk(audio, regions, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 200)
         } else {
-            let all = [SpeechRegion(start: 0, end: Double(audio.count) / Double(Self.sampleRate))]
-            chunks = SpeechSegments.chunk(audio, all, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 0)
+            regions = [SpeechRegion(start: 0, end: Double(audio.count) / Double(Self.sampleRate))]
+            chunks = SpeechSegments.chunk(audio, regions, sampleRate: Self.sampleRate, maxMs: maxMs, padMs: 0)
         }
+
+        // Where speech was found and how much of the recording was kept (no words or audio): a first region that
+        // starts late, or little kept, shows the start was cut before the model heard it.
+        let keptMs = chunks.reduce(0) { $0 + $1.count } * 1000 / Self.sampleRate
+        let firstMs = regions.first.map { Int($0.start * 1000) }.map(String.init) ?? "none"
+        Log.info("dictation speech: audio=\(audio.count * 1000 / Self.sampleRate)ms regions=\(regions.count) "
+            + "first-at=\(firstMs)ms kept=\(keptMs)ms pieces=\(chunks.count)")
 
         if chunks.isEmpty {
             return nil
@@ -505,6 +520,7 @@ extension AssistantHost {
                     ? "" : DotNet.replace(DotNet.replace(formatter.format(text), "\r", ""), "\n", " ↵ ")
                 if !Task.isCancelled && formatted != shown {
                     shown = formatted
+                    previewWords.value = Self.wordCount(formatted)
                     raise(dictationPreview, formatted)
                     capturePractice.value?.showLive(formatted.isEmpty ? nil : formatted)
                 }
@@ -635,6 +651,11 @@ extension AssistantHost {
     var vocabularyPrompt: String? {
         let words = settings.dictationVocabulary.map { DotNet.trim($0) }.filter { !$0.isEmpty }.prefix(40)
         return words.isEmpty ? nil : words.joined(separator: ", ")
+    }
+
+    /// Words in `text`, for the log's counts.
+    static func wordCount(_ text: String) -> Int {
+        text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).filter { $0 != "↵" }.count
     }
 
     /// On near-silence Whisper can repeat its prompt; such text is dropped instead of typed.

@@ -223,6 +223,8 @@ public final class AssistantHost: @unchecked Sendable {
     /// What the live preview has kept of the recording typed as it's spoken: its finished phrases, and how much of
     /// the audio they cover.
     let livePhrases = Locked<(phrases: [String], samples: Int)>(([], 0))
+    /// Words the live preview last showed for this dictation, for the log's comparison with what's typed (counts only).
+    let previewWords = Locked(0)
 
     /// - Parameters:
     ///   - board: The idea board voice commands add to; nil turns them off.
