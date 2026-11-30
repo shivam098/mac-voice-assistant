@@ -166,6 +166,7 @@ extension UIRenderTests {
 
     @MainActor
     func testTheLiveAvatarPage() {
+        EmmaFaceLoader.shared.loadNow()
         Self.withoutMotion {
             let rig = PageRig()
             defer { rig.folder.remove() }

@@ -7,10 +7,11 @@ import SwiftUI
 /// LivePortrait atlas tiles (a Metal port of copilot-cli-avatar's `REAL_FACE` shaders). It draws live in an `MTKView`
 /// only when the expression changes, and into an offscreen texture for snapshots (an offscreen window can't capture a
 /// `CAMetalLayer`).
-@MainActor
-final class EmmaFaceRenderer {
-    /// nil when there's no Metal device, the shader doesn't compile or the images are missing.
-    static let shared: EmmaFaceRenderer? = EmmaFaceRenderer()
+/// Immutable once made (its Metal objects are only read), so it's made in the background and drawn on the main thread.
+final class EmmaFaceRenderer: @unchecked Sendable {
+    /// A renderer, or nil when there's no Metal device, the shader doesn't compile or the images are missing. It
+    /// decodes three large images and compiles the shader, so `EmmaFaceLoader` calls it off the main thread.
+    static func make() -> EmmaFaceRenderer? { EmmaFaceRenderer() }
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -87,6 +88,7 @@ final class EmmaFaceRenderer {
     }
 
     /// Draws one frame into `view`'s next drawable.
+    @MainActor
     func draw(in view: MTKView, state: EmmaFaceState, compact: Bool) {
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
@@ -173,7 +175,9 @@ final class EmmaFaceRenderer {
             Float(centre.x), Float(centre.y), Float(2 * scale / size.width), Float(2 * scale / size.height))
     }
 
-    private static func texture(device: MTLDevice, queue: MTLCommandQueue, image: CGImage, mipmapped: Bool) -> MTLTexture? {
+    private static func texture(
+        device: MTLDevice, queue: MTLCommandQueue, image: CGImage, mipmapped: Bool
+    ) -> MTLTexture? {
         guard let bytes = EmmaFaceAssets.rawRGBA(image) else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm, width: image.width, height: image.height, mipmapped: mipmapped)
@@ -332,6 +336,38 @@ final class EmmaFaceStageView: NSView, MTKViewDelegate {
 
 /// The Metal port of copilot-cli-avatar's `REAL_FACE_VERTEX_SHADER` / `REAL_FACE_FRAGMENT_SHADER`. UVs follow its GL
 /// convention (v up) for the portrait; the atlases are addressed top-down.
+/// Emma's renderer, made in the background the first time she's shown so the window never waits for it (the drawn
+/// portrait shows meanwhile). Snapshots, which can't wait, load it at once with `loadNow`.
+@MainActor
+final class EmmaFaceLoader: ObservableObject {
+    static let shared = EmmaFaceLoader()
+
+    @Published private(set) var renderer: EmmaFaceRenderer?
+    private var started = false
+    private var finished = false
+
+    func loadIfNeeded() {
+        guard !started else { return }
+        started = true
+        Task.detached(priority: .userInitiated) { [self] in
+            let made = EmmaFaceRenderer.make()
+            await finish(made)
+        }
+    }
+
+    func loadNow() {
+        guard !finished else { return }
+        started = true
+        finish(EmmaFaceRenderer.make())
+    }
+
+    private func finish(_ made: EmmaFaceRenderer?) {
+        guard !finished else { return }
+        finished = true
+        renderer = made
+    }
+}
+
 enum EmmaShaderSource {
     static let metal = """
     #include <metal_stdlib>

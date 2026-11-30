@@ -110,6 +110,7 @@ public struct PhotorealisticFaceView: View {
     @State private var cachedCustomPath: String?
     @State private var cachedCustomImage: NSImage?
     @State private var cachedRig: PortraitFaceRig = .builtIn
+    @ObservedObject private var emma = EmmaFaceLoader.shared
 
     private static let studioBasePortrait: NSImage = StudioPortraitGenerator.renderBasePortrait()
 
@@ -136,15 +137,31 @@ public struct PhotorealisticFaceView: View {
                         .aspectRatio(contentMode: .fill)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
-                } else if cachedCustomImage == nil, let emma = EmmaFaceRenderer.shared {
-                    emmaStage(emma, in: geo.size)
+                } else if !hasCustomPortrait, let renderer = emma.renderer {
+                    emmaStage(renderer, in: geo.size)
                 } else {
                     animatedPortraitStage(in: geo.size)
                 }
             }
         }
-        .onAppear { reloadCustomPortraitIfNeeded() }
-        .onChange(of: customPortraitPath) { _ in reloadCustomPortraitIfNeeded() }
+        .onAppear {
+            reloadCustomPortraitIfNeeded()
+            if !hasCustomPortrait {
+                emma.loadIfNeeded()
+            }
+        }
+        .onChange(of: customPortraitPath) { _ in
+            reloadCustomPortraitIfNeeded()
+            if !hasCustomPortrait {
+                emma.loadIfNeeded()
+            }
+        }
+    }
+
+    /// A portrait of the user's own is chosen (and readable): Emma isn't loaded or shown for it.
+    private var hasCustomPortrait: Bool {
+        guard let path = customPortraitPath, !path.isEmpty else { return false }
+        return FileManager.default.isReadableFile(atPath: path)
     }
 
     private func emmaStage(_ renderer: EmmaFaceRenderer, in size: CGSize) -> some View {
