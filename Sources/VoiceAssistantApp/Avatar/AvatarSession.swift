@@ -111,6 +111,23 @@ public enum AvatarSpeech {
         return String(text[index...]).trimmingCharacters(in: edges)
     }
 
+    private static let actionVerbs: Set<String> = [
+        "open", "launch", "close", "quit", "minimize", "minimise", "maximize", "maximise", "hide", "show", "go", "move",
+        "click", "press", "tap", "type", "switch", "scroll", "play", "pause", "resume", "stop", "mute", "unmute",
+        "search", "find", "select", "copy", "paste", "cut", "delete", "send", "reply", "take", "capture", "navigate",
+        "create", "make", "add", "start", "turn", "save", "print", "zoom", "enter", "exit", "full", "fullscreen",
+        "bring", "put", "drag", "rename", "empty", "refresh", "reload", "back", "forward", "new", "next", "previous",
+        "set", "change", "increase", "decrease", "raise", "lower", "volume", "skip", "focus", "write", "compose",
+        "download", "upload", "share", "sort", "arrange", "restart", "lock",
+    ]
+
+    /// `command` (a request with its politeness taken off: `AvatarToolBridge.command(from:)`) starts with something
+    /// to do on the Mac ("minimize the App Store", "go to Downloads"), so Jarvis plans it rather than chatting.
+    public static func looksLikeAction(_ command: String) -> Bool {
+        guard let first = normalized(command).split(separator: " ").first else { return false }
+        return actionVerbs.contains(String(first))
+    }
+
     /// Lowercase words separated by single spaces, without punctuation.
     static func normalized(_ text: String) -> String {
         text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }

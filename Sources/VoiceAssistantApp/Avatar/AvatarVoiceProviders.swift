@@ -1362,6 +1362,10 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private let toolBridge: AvatarToolBridge
     private let sidecar: VibeVoiceSidecarSupervisor
     private let replies: AvatarReplyService?
+    /// Runs a request as a Jarvis command (`AssistantHost.runAvatarRequest`); nil without one.
+    private let runCommand: (@Sendable (String, Bool) async -> AvatarRequestOutcome?)?
+    /// Jarvis waits for an answer ("yes", "the second one") to what it asked during a request.
+    private let jarvisAwaitsAnswer: (@Sendable () -> Bool)?
     private let segmenter: UtteranceSegmenter
     private static let segmenterOptions = SegmenterOptions(endSilenceMs: 650)
     private let segmenterLock = NSLock()
@@ -1389,13 +1393,17 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         paths: AppPaths,
         toolBridge: AvatarToolBridge,
         sidecar: VibeVoiceSidecarSupervisor,
-        replies: AvatarReplyService? = nil
+        replies: AvatarReplyService? = nil,
+        runCommand: (@Sendable (String, Bool) async -> AvatarRequestOutcome?)? = nil,
+        jarvisAwaitsAnswer: (@Sendable () -> Bool)? = nil
     ) {
         self.settings = settings
         self.paths = paths
         self.toolBridge = toolBridge
         self.sidecar = sidecar
         self.replies = replies
+        self.runCommand = runCommand
+        self.jarvisAwaitsAnswer = jarvisAwaitsAnswer
         self.segmenter = UtteranceSegmenter(Self.segmenterOptions)
         wireSegmenter()
     }
@@ -1715,13 +1723,52 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         let replyStarted = ProcessInfo.processInfo.systemUptime
         let reply: String
         let source: String
-        let direct = await toolBridge.handleDirectLocalIntent(userText, enableMac: currentSettings.enableMacTools)
+        let command = AvatarToolBridge.command(from: userText)
+        let canAct = currentSettings.enableMacTools && runCommand != nil
+        var jarvis: AvatarRequestOutcome?
+        var direct: AvatarToolBridge.DirectIntentResult?
+        var failure: String?
+        if canAct, let runCommand, jarvisAwaitsAnswer?() ?? false {
+            // Jarvis asked something: this answers it ("yes", "the second one"), or, being anything else, drops the
+            // question, as "Hey Jarvis" does.
+            jarvis = await runCommand(command, AvatarSpeech.looksLikeAction(command))
+            guard !Task.isCancelled, stateLock.withLock({ isConnected }) else { return }
+        }
+
+        if jarvis == nil || jarvis == .notACommand {
+            direct = await toolBridge.handleDirectLocalIntent(userText, enableMac: currentSettings.enableMacTools)
+            if case .failed(let why) = direct {
+                failure = why
+            }
+
+            let handled = direct.map { if case .handled = $0 { true } else { false } } ?? false
+            // Jarvis's own commands and AI planner for what sounds like an action (plain chat never waits on them):
+            // what's reported done is real.
+            if !handled, jarvis == nil, canAct, let runCommand,
+               failure != nil || AvatarSpeech.looksLikeAction(command) {
+                onEvent?(.replySource("Jarvis"))
+                jarvis = await runCommand(command, true)
+                guard !Task.isCancelled, stateLock.withLock({ isConnected }) else { return }
+            }
+        }
+
+        if case .failed(let why) = jarvis {
+            failure = why
+        }
+
         if case .handled(let directToolReply) = direct {
             reply = directToolReply
             source = "action"
-        } else if case .failed(let why) = direct {
-            // A quick action that couldn't be done isn't handed to the chat brain, which can only talk ("Opening
-            // Edge…" with nothing opened): Copilot CLI, which can act, tries it; else Jarvis says what went wrong.
+        } else if case .done(let what) = jarvis {
+            reply = what
+            source = "jarvis"
+        } else if case .asking(let question) = jarvis {
+            // Jarvis waits for "yes", "no" or a choice before going on: the avatar asks.
+            reply = question
+            source = "jarvis-asking"
+        } else if let why = failure {
+            // An action that couldn't be done isn't handed to the chat brain to pretend: Copilot CLI tries it; else
+            // the reply says what went wrong.
             let retried = await retryWithCopilot(userText, why, currentSettings)
             reply = retried.0
             source = retried.1

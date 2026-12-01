@@ -64,11 +64,13 @@ public final class AvatarReplyService: @unchecked Sendable {
         // The owner chose to let Copilot CLI act (open apps, run commands, edit files) without asking.
         let acp = CopilotACPSession(approvesTools: true)
         return AvatarReplyService(
-            localChat: brain.map { brain in { turns in try await brain.converse(turns, maxTokens: 200) } },
+            localChat: brain.map { brain -> LocalChat in
+                { @Sendable turns in try await brain.converse(turns, maxTokens: 200) }
+            },
             session: { prompt in try await acp.prompt(prompt) },
             once: once,
             prewarmSession: { acp.prewarm() },
-            prewarmBrain: brain.map { brain in { brain.prepare() } },
+            prewarmBrain: brain.map { brain -> @Sendable () -> Void in { @Sendable in brain.prepare() } },
             closeSession: { acp.close() })
     }
 
@@ -172,9 +174,10 @@ public final class AvatarReplyService: @unchecked Sendable {
         let system = """
             \(settings.personaInstructions)
             You are speaking out loud through a voice avatar on the user's Mac. Reply in plain spoken English: one to \
-            three short, warm sentences, no lists, no markdown, no emoji. You can open apps, set reminders, add ideas \
-            to the user's board, and hand coding, terminal or file tasks to Copilot CLI. Don't claim any other \
-            abilities, such as weather or live web search; say you can't when asked.
+            three short, warm sentences, no lists, no markdown, no emoji. You only talk: Jarvis has already done \
+            anything on the Mac it could before you're asked, so never say you opened, closed, moved or did \
+            something; if the user wants something done, say you couldn't do it. You can't check the weather or \
+            search the web live; say so when asked.
             """
         var turns = [ChatTurn(role: "system", content: system)]
         for turn in history.suffix(6) {

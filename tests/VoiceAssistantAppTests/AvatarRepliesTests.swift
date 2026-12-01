@@ -69,7 +69,7 @@ final class AvatarRepliesTests: XCTestCase {
             "And tomorrow?", [(role: "user", text: "Remind me at 5"), (role: "assistant", text: "Done.")],
             AvatarSettings())
         XCTAssertEqual(turns.map(\.role), ["system", "user", "assistant", "user"])
-        XCTAssertTrue(turns[0].content.contains("Copilot CLI"))
+        XCTAssertTrue(turns[0].content.contains("never say you opened"), "the chat brain never claims it acted")
         XCTAssertEqual(AvatarReplyService.spoken("**Sure!**\n- Open `Safari`\n- Then search"), "Sure! Open Safari Then search")
     }
 

@@ -55,6 +55,7 @@ lines starting `#` are skipped.
 |---|---|
 | `listen` | Starts listening: standby, or command mode when the wake word is off. |
 | `say: <transcript>` | As if Whisper heard it, with confidence 0.9, through the host's work queue as speech goes. |
+| `avatar: <request>` | As if said to the live avatar's local voice: run as a Jarvis command (planned by the AI brain when it sounds like an action); records `done(…)`, `failed(…)` or `notACommand`. |
 | `ptt: <transcript>` | As if dictated with the dictation key (Fn): typed where the cursor is, or, when it asks to rewrite the selected text and some is selected, the selection rewritten by the AI brain. |
 | `wait <ms>` | Waits. |
 | `fg` | Records the bundle identifier of the app with the keyboard focus. |

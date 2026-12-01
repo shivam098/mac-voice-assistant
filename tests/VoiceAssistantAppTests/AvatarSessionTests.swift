@@ -78,6 +78,14 @@ final class AvatarSessionTests: XCTestCase {
         XCTAssertFalse(LocalVibeVoiceBackend.isWarmingUp(.ready(port: 1, device: "MPS")))
     }
 
+    /// What sounds like something to do is planned as an action; questions and chat aren't.
+    func testActionsAreToldFromConversation() {
+        XCTAssertTrue(AvatarSpeech.looksLikeAction("minimize the App Store"))
+        XCTAssertTrue(AvatarSpeech.looksLikeAction("Go to Downloads"))
+        XCTAssertFalse(AvatarSpeech.looksLikeAction("What's a good name for a cat?"))
+        XCTAssertFalse(AvatarSpeech.looksLikeAction("I'm feeling tired today"))
+    }
+
     /// The status follows the session: speaking while audio plays, thinking with who answers, the running action,
     /// and listening or waiting for "Hey Jarvis" by conversation mode.
     @MainActor

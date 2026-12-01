@@ -153,6 +153,10 @@ public final class AssistantHost: @unchecked Sendable {
     /// Live Avatar's hold on the microphone, behind one lock so a suspend, a resume and `load`'s decision to listen
     /// can't interleave.
     let avatarHold = Locked(AvatarHold())
+    /// Jarvis asked something during the last avatar request and waits for the answer.
+    let avatarAwaiting = Locked(false)
+    /// The dictation key was pressed and its recording hasn't started on the queue yet (the avatar mutes at once).
+    let captureRequested = Locked(false)
 
     /// From the start of a dictation until its text is typed or it's cancelled: the pill belongs to the dictation, so
     /// voice listening mustn't replace its Listening and Transcribing labels.
@@ -547,11 +551,42 @@ public final class AssistantHost: @unchecked Sendable {
         }
     }
 
+    /// A request said to the live avatar, run as a Jarvis command on the queue as a voice action, so Esc (or the
+    /// avatar moving on to what's said next) stops it (see `InteractionController.runAvatarRequest`); nil when it
+    /// couldn't run: the models are still loading (the queue is busy with that), it was cancelled, or the app quits.
+    public func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome? {
+        guard !avatarHold.value.loading else { return nil }
+        let outcome = Locked<AvatarRequestOutcome?>(nil)
+        let cancelled = Locked(false)
+        do {
+            try await withTaskCancellationHandler {
+                try await runOnQueue { [self] in
+                    guard !cancelled.value else { return }
+                    try await actions.run { [self] in
+                        outcome.value = try await controller.runAvatarRequest(request, plan: plan)
+                    }
+                    avatarAwaiting.value = controller.isAwaitingAnswer
+                }
+            } onCancel: { [actions] in
+                cancelled.value = true
+                actions.cancel()
+            }
+        } catch {
+            Log.warn("avatar request didn't run: \(Log.kind(of: error))")
+            return nil
+        }
+
+        return outcome.value
+    }
+
+    /// Jarvis is waiting for an answer to what it asked during an avatar request ("Say “yes” to send it").
+    public func avatarAwaitingAnswer() -> Bool { avatarAwaiting.value }
+
     /// True while the dictation key is recording: Live Avatar ignores its own microphone then, so dictated words
     /// aren't also taken as a conversation turn.
     public func dictationGate() -> @Sendable () -> Bool {
-        let capturing = capturing
-        return { capturing.value }
+        let capturing = capturing, requested = captureRequested
+        return { capturing.value || requested.value }
     }
 
     /// The notch button is pause-only, including during a tap recording that started with voice listening off.

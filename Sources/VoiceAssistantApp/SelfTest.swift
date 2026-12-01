@@ -97,6 +97,7 @@ public struct SelfTestPlatform: Sendable {
 ///     say: <transcript>      as if Whisper heard it (confidence 0.9)
 ///     ptt: <transcript>      as if dictated with the dictation key (an instruction rewrites selected text)
 ///     wait <ms>
+///     avatar: <request>      run a request as the live avatar's local voice does (records done, failed or chat)
 ///     fg                     record the bundle identifier of the app with the keyboard focus
 ///     read                   record the focused element's role, text length and hash (not its text)
 ///     expect: <text>         PASS/FAIL: the focused element's text contains the phrase (\n = line break)
@@ -218,6 +219,11 @@ public enum SelfTest {
         } else if line.hasPrefix("say:") {
             let text = rest(line, "say:")
             try await host.runOnQueue { try await host.controller.handleTranscript(text, 0.9) }
+        } else if line.hasPrefix("avatar:") {
+            // A request said to the live avatar, through the same path its local voice uses.
+            let command = AvatarToolBridge.command(from: rest(line, "avatar:"))
+            let outcome = await host.runAvatarRequest(command, plan: AvatarSpeech.looksLikeAction(command))
+            output.add("   avatar: \(outcome.map { "\($0)" } ?? "didn't run")")
         } else if line.hasPrefix("ptt:") {
             let text = rest(line, "ptt:")
             try await host.runOnQueue { try await host.typeOrRewrite(text) }

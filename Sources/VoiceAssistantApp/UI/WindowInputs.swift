@@ -18,6 +18,10 @@ public protocol AssistantControls {
     func resumeAfterAvatar() async
     /// Whether the dictation key is recording right now, readable from any thread.
     func dictationGate() -> @Sendable () -> Bool
+    /// Runs a request said to the live avatar as a Jarvis command (`AssistantHost.runAvatarRequest`).
+    func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome?
+    /// Jarvis waits for an answer to a question asked during an avatar request.
+    func avatarAwaitingAnswer() -> Bool
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     /// Forgets the rephrasings and favourite apps it learned.
     func forgetLearned()
@@ -27,6 +31,8 @@ public extension AssistantControls {
     func suspendForAvatar() async {}
     func resumeAfterAvatar() async {}
     func dictationGate() -> @Sendable () -> Bool { { false } }
+    func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome? { nil }
+    func avatarAwaitingAnswer() -> Bool { false }
 }
 
 /// The AI brain as Settings shows and drives it: members of the same names as the assistant's brain (`LlamaBrain`,

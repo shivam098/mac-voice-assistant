@@ -181,7 +181,7 @@ public final class InteractionController {
     /// reaches the AI brain without repeating the wake word.
     var lastCommandAt: Date?
 
-    var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
+    public var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
 
     /// The public call running now, to catch one that overlaps it (the class's contract).
     let calls = CallGuard()

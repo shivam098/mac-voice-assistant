@@ -119,7 +119,9 @@ public final class AvatarModel: ObservableObject {
         self.replies = replies
         self.toolBridge = AvatarToolBridge(
             desktop: desktop, apps: apps, board: board,
-            cliRunner: replies.map { replies in { prompt in try await replies.askCopilot(prompt).0 } })
+            cliRunner: replies.map { replies -> @Sendable (String) async throws -> String in
+                { @Sendable prompt in try await replies.askCopilot(prompt).0 }
+            })
         audio.inputSuspended = assistant.dictationGate()
 
         wireCallbacks()
@@ -470,7 +472,9 @@ public final class AvatarModel: ObservableObject {
                 paths: paths,
                 toolBridge: toolBridge,
                 sidecar: sidecar,
-                replies: replies)
+                replies: replies,
+                runCommand: { [assistant] request, plan in await assistant.runAvatarRequest(request, plan: plan) },
+                jarvisAwaitsAnswer: { [assistant] in assistant.avatarAwaitingAnswer() })
             let audioRef = audio
             local.isSpeakerActive = { [weak audioRef] in
                 audioRef?.isSpeakerOrTailActive ?? false

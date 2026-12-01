@@ -1785,3 +1785,64 @@ final class BrainControllerMacTests: BrainControllerTests {
         XCTAssertEqual(["open:Notepad", "type:buy milk"], desktop.actions, "never types buy milk twice")
     }
 }
+
+
+/// Requests said to the live avatar run as Jarvis commands (`InteractionController.runAvatarRequest`), even while
+/// voice listening is paused for the session; only what Jarvis did counts as done.
+extension BrainControllerTests {
+    func testAnAvatarRequestRunsAJarvisCommandWhileListeningIsPaused() async throws {
+        controller.setListening(false)
+        let outcome = try await controller.runAvatarRequest("open notepad", plan: false)
+        XCTAssertEqual(desktop.actions, ["open:Notepad"])
+        guard case .done = outcome else { return XCTFail("expected done, got \(outcome)") }
+    }
+
+    /// "Minimize it" isn't a fixed command: the AI brain plans it from the screen, and the outcome is what it did.
+    func testAnAvatarActionIsPlannedByTheBrainAndReportsWhatWasDone() async throws {
+        brain.enqueue(planReply("Minimizing Chrome.", [("focus_window", chrome.title, ""), ("press", "cmd+m", "")]))
+        let outcome = try await controller.runAvatarRequest("minimize chrome", plan: true)
+        XCTAssertEqual(outcome, .done("Minimizing Chrome."))
+        XCTAssertEqual(desktop.actions.first, "activate:\(chrome.processName)")
+    }
+
+    /// A step that needs a "yes" is asked, not reported done; "yes" then carries it out.
+    func testAnAvatarRequestThatNeedsAYesAsksFirst() async throws {
+        frontWindow(outlook)
+        desktop.clickable[outlook.handle] = [UiElement(id: 302, name: "Delete", role: .button, rect: r(80, 10, 60))]
+        brain.enqueue(planReply("Deleted it.", [("click", "Delete", "")]))
+        let asked = try await controller.runAvatarRequest("delete this email", plan: true)
+        XCTAssertEqual(asked, .asking("Click “Delete”? Say “yes” to go ahead, or “no”."))
+        XCTAssertTrue(controller.isAwaitingAnswer)
+        XCTAssertEqual(desktop.actions, [])
+
+        let answered = try await controller.runAvatarRequest("yes", plan: false)
+        XCTAssertEqual(answered, .done("Deleted it."))
+        XCTAssertEqual(desktop.actions, ["click:302"])
+    }
+
+    /// Anything else said after the question drops it, so a later conversational "yes" does nothing.
+    func testAnythingElseSaidDropsAnAvatarQuestion() async throws {
+        frontWindow(outlook)
+        desktop.clickable[outlook.handle] = [UiElement(id: 302, name: "Delete", role: .button, rect: r(80, 10, 60))]
+        brain.enqueue(planReply("Deleted it.", [("click", "Delete", "")]))
+        _ = try await controller.runAvatarRequest("delete this email", plan: true)
+        let chat = try await controller.runAvatarRequest("what's a good movie to watch", plan: false)
+        XCTAssertEqual(chat, .notACommand)
+        XCTAssertFalse(controller.isAwaitingAnswer)
+        let yes = try await controller.runAvatarRequest("yes", plan: false)
+        XCTAssertEqual(yes, .notACommand)
+        XCTAssertEqual(desktop.actions, [])
+    }
+
+    /// Conversation and dictation aren't commands: they go back to the avatar's chat, and nothing is done.
+    func testConversationTypingAndStrayAnswersAreNotAvatarCommands() async throws {
+        let chat = try await controller.runAvatarRequest("tell me a fun fact about the moon", plan: false)
+        XCTAssertEqual(chat, .notACommand)
+        let typing = try await controller.runAvatarRequest("start typing", plan: true)
+        XCTAssertEqual(typing, .notACommand)
+        let yes = try await controller.runAvatarRequest("yes", plan: true)
+        XCTAssertEqual(yes, .notACommand, "a yes with nothing to answer is conversation")
+        XCTAssertTrue(desktop.actions.isEmpty)
+        XCTAssertTrue(brain.calls.isEmpty)
+    }
+}

@@ -1113,6 +1113,21 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// A dictation that can't start (the microphone fails) doesn't leave the gate closed, which would leave the live
+    /// avatar deaf.
+    func testTheDictationGateOpensAgainWhenARecordingCantStart() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        await rig.host.suspendForAvatar()
+        let gate = rig.host.dictationGate()
+        rig.microphone.startError = FakeMicrophone.Unplugged()
+        rig.host.beginDictationCapture(1)
+        XCTAssertTrue(gate(), "the avatar mutes at once")
+        try await rig.settle()
+        XCTAssertFalse(gate())
+        await rig.close()
+    }
+
     /// A dictation with the dictation key: `words` are what the speech model hears.
     private func dictate(_ rig: HostRig, _ id: Int, _ words: String) async {
         rig.host.beginDictationCapture(id)

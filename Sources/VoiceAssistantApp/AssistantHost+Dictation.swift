@@ -11,15 +11,20 @@ extension AssistantHost {
     /// Starts recording for a dictation, which works while listening is paused too. `id` names this recording in
     /// `captureStopped`.
     public func beginDictationCapture(_ id: Int) {
+        captureRequested.value = true
         enqueue { [self] in await beginCapture(id) }
     }
 
     /// Stops the dictation's recording; transcribes and types it unless `cancel`.
     public func endDictationCapture(cancel: Bool) {
+        captureRequested.value = false
         enqueue { [self] in try await endCapture(cancel: cancel) }
     }
 
     private func beginCapture(_ id: Int) async {
+        // From here `capturing` says whether it records: the flag only covered the wait for the queue, and a start
+        // that fails (no model yet, no microphone) mustn't leave the live avatar deaf.
+        defer { captureRequested.value = false }
         if capturing.value {
             return
         }
