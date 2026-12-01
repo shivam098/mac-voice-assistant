@@ -73,6 +73,8 @@ public final class AvatarModel: ObservableObject {
     private var sessionGeneration: UInt64 = 0
     private var isStartingSession = false
     private var visemeAnalyzer = VisemeProsodyAnalyzer()
+    /// Lines the reply's words up with its audio so the lips form the words being said.
+    private(set) var lipSync = TextLipSync()
     private var motionSynth = HumanMotionSynthesizer()
     private var frameTimer: Timer?
     private let autoAnimateEnabled: Bool
@@ -330,6 +332,7 @@ public final class AvatarModel: ObservableObject {
             await backend.disconnect()
         }
         visemeAnalyzer.reset()
+        lipSync.clear()
         turnState = .offline
         statusBadge = "Offline · Ready"
         publishSessionStatus(force: true)
@@ -345,6 +348,7 @@ public final class AvatarModel: ObservableObject {
     public func interruptSpeaking() {
         audio.interruptPlayback()
         visemeAnalyzer.reset()
+        lipSync.clear()
         if turnState == .speaking {
             turnState = isSessionActive ? .idle : .offline
         }
@@ -389,7 +393,12 @@ public final class AvatarModel: ObservableObject {
         audio.ensureOutputPlaybackOnly()
         turnState = .speaking
         syncAnimationLoopState()
-        audio.enqueueFloatSamples(samples, sampleRate: sampleRate)
+        lipSync.clear()
+        lipSync.completeText("Hey there! I'm Jarvis, ready to help on your Mac.")
+        if let scheduled = audio.enqueueFloatSamples(samples, sampleRate: sampleRate) {
+            lipSync.appendAudio(scheduled)
+        }
+        lipSync.finishGeneration()
     }
 
     func applyExpressionForPreview(_ frame: AvatarExpressionFrame, turnState: AvatarTurnState = .speaking) {
@@ -529,9 +538,12 @@ public final class AvatarModel: ObservableObject {
         }
     }
 
-    private func handleProviderEvent(_ event: AvatarProviderEvent) {
+    func handleProviderEvent(_ event: AvatarProviderEvent) {
         switch event {
         case .stateChanged(let next):
+            if next != .speaking {
+                lipSync.finishGeneration()
+            }
             if next == .idle && audio.isCurrentlyPlaying {
                 turnState = .speaking
             } else {
@@ -568,6 +580,7 @@ public final class AvatarModel: ObservableObject {
                 turns[lastIndex].isStreaming = false
             }
         case .assistantTranscriptDelta(let delta):
+            lipSync.appendText(delta)
             if let lastIndex = turns.indices.last,
                turns[lastIndex].role == .assistant,
                turns[lastIndex].isStreaming
@@ -578,6 +591,7 @@ public final class AvatarModel: ObservableObject {
                 trimTurns()
             }
         case .assistantTranscriptCompleted(let full):
+            lipSync.completeText(full)
             if let lastIndex = turns.indices.last,
                turns[lastIndex].role == .assistant,
                turns[lastIndex].isStreaming
@@ -590,13 +604,18 @@ public final class AvatarModel: ObservableObject {
             }
         case .audioPCM16(let pcm, let rate):
             turnState = .speaking
-            audio.enqueuePCM16(pcm, sampleRate: rate)
+            if let scheduled = audio.enqueuePCM16(pcm, sampleRate: rate) {
+                lipSync.appendAudio(scheduled)
+            }
         case .audioFloat32(let floats, let rate):
             turnState = .speaking
-            audio.enqueueFloatSamples(floats, sampleRate: rate)
+            if let scheduled = audio.enqueueFloatSamples(floats, sampleRate: rate) {
+                lipSync.appendAudio(scheduled)
+            }
         case .clearAudioPlayback:
             audio.interruptPlayback()
             visemeAnalyzer.reset()
+            lipSync.clear()
         case .error(let msg):
             errorBanner = msg
         case .conversation(let active):
@@ -781,17 +800,26 @@ public final class AvatarModel: ObservableObject {
     public func stepAnimation(at explicitTime: Double? = nil) {
         let now = explicitTime ?? AvatarAudioPipeline.now()
         let slice = audio.currentVisemeSlice()
-        let viseme = visemeAnalyzer.analyze(samples: slice[...], sampleRate: 24_000)
+        var viseme = visemeAnalyzer.analyze(samples: slice[...], sampleRate: 24_000)
+        let words = lipSync.sample(at: now)
+        if let words {
+            viseme = VisemeArticulation.blend(words, with: viseme)
+        }
         if turnState == .speaking && slice.isEmpty && !audio.isCurrentlyPlaying {
             turnState = isSessionActive ? .idle : .offline
             syncAnimationLoopState()
         }
         let effectiveState: AvatarTurnState = audio.isCurrentlyPlaying ? .speaking : turnState
-        expression = motionSynth.step(
+        var frame = motionSynth.step(
             time: now,
             turnState: effectiveState,
             viseme: viseme,
             micEnergy: audio.currentMicEnergy)
+        if let words, effectiveState == .speaking {
+            frame.visemes = words.top(4)
+            frame.visemeConfidence = words.confidence
+        }
+        expression = frame
         publishSessionStatus()
     }
 
