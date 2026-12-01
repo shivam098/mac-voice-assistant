@@ -66,6 +66,8 @@ public struct MenuActions {
     public var setStartsAtLogin: @MainActor (Bool) -> Void
     /// Opens the first-run guide.
     public var showGuide: @MainActor () -> Void
+    /// Ends the live avatar session.
+    public var endAvatarSession: @MainActor () -> Void
     public var quit: @MainActor () -> Void
     /// The ticks, now.
     public var state: @MainActor () -> MenuState
@@ -79,6 +81,7 @@ public struct MenuActions {
         setPillAlwaysShown: @escaping @MainActor (Bool) -> Void,
         setStartsAtLogin: @escaping @MainActor (Bool) -> Void,
         showGuide: @escaping @MainActor () -> Void = {},
+        endAvatarSession: @escaping @MainActor () -> Void = {},
         quit: @escaping @MainActor () -> Void,
         state: @escaping @MainActor () -> MenuState
     ) {
@@ -90,6 +93,7 @@ public struct MenuActions {
         self.setPillAlwaysShown = setPillAlwaysShown
         self.setStartsAtLogin = setStartsAtLogin
         self.showGuide = showGuide
+        self.endAvatarSession = endAvatarSession
         self.quit = quit
         self.state = state
     }
@@ -105,6 +109,9 @@ public final class MenuBar {
     private let item: NSStatusItem
     private let balloon = Balloon()
     private var images: [InteractionMode: NSImage] = [:]
+    private var mode: InteractionMode?
+    private var avatar: AvatarSessionStatus?
+    private lazy var liveImage = AppLogo.menuBarImage(dot: StatusPill.Colours.live)
 
     public init(hotkeys: MenuHotkeys, actions: MenuActions) {
         menu = StatusMenu(hotkeys: hotkeys, actions: actions)
@@ -117,13 +124,32 @@ public final class MenuBar {
 
     /// The mode in the icon's dot, the tooltip and the menu's status line (Windows' `TrayIcon.Update`).
     public func update(_ mode: InteractionMode) {
+        self.mode = mode
+        menu.showMode(mode)
+        refreshIcon()
+    }
+
+    /// The live avatar session (nil once it ends): a purple dot, the tooltip and the menu say so while it runs.
+    public func showAvatarSession(_ status: AvatarSessionStatus?) {
+        avatar = status
+        menu.showAvatarSession(status)
+        refreshIcon()
+    }
+
+    private func refreshIcon() {
+        if let avatar {
+            item.button?.image = liveImage
+            item.button?.toolTip = "Voice Assistant — Live avatar session · \(avatar.label)"
+            return
+        }
+
+        guard let mode else { return }
         if images[mode] == nil {
             images[mode] = AppLogo.menuBarImage(dot: Self.dot(mode))
         }
 
         item.button?.image = images[mode]
         item.button?.toolTip = "Voice Assistant — \(StatusMenu.label(mode))"
-        menu.showMode(mode)
     }
 
     /// A short message by the icon for 4 seconds (Windows' `ShowBalloon`), with a warning sign unless `warning` is
@@ -164,6 +190,8 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     let liveAvatar = NSMenuItem()
     let ideaBoard = NSMenuItem()
     let statusLine = NSMenuItem()
+    let liveLine = NSMenuItem()
+    let endSession = NSMenuItem()
     let noteLine = NSMenuItem()
     let toggle = NSMenuItem()
     let pasteLast = NSMenuItem()
@@ -195,6 +223,10 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         set(liveAvatar, "Live avatar") { [weak self] in self?.actions.open(.avatar) }
         set(ideaBoard, "Idea board") { [weak self] in self?.actions.open(.ideas) }
         set(statusLine, "Starting…")
+        set(liveLine, "")
+        liveLine.isHidden = true
+        set(endSession, "End live session") { [weak self] in self?.actions.endAvatarSession() }
+        endSession.isHidden = true
         set(noteLine, "")
         noteLine.isHidden = true
         set(toggle, "Start listening") { [weak self] in self?.actions.toggleListening() }
@@ -241,7 +273,8 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         for item in [
-            openApp, liveAvatar, ideaBoard, NSMenuItem.separator(), statusLine, noteLine, toggle, pasteLast, language,
+            openApp, liveAvatar, ideaBoard, NSMenuItem.separator(), liveLine, endSession, statusLine, noteLine, toggle,
+            pasteLast, language,
             copyUntyped, NSMenuItem.separator(), whatYouCanSay, guide, settings, showPill, startAtLogin,
             NSMenuItem.separator(), quit,
         ] {
@@ -256,6 +289,14 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         statusLine.title = Self.label(mode)
         let action = mode == .paused ? "Start listening" : "Pause listening"
         toggle.title = action + toggleSuffix
+    }
+
+    /// The live avatar session above the status line, with "End live session", while it runs; nil hides both.
+    public func showAvatarSession(_ status: AvatarSessionStatus?) {
+        liveLine.title = status.map { "Live avatar session · \($0.label)" } ?? ""
+        liveLine.isHidden = status == nil
+        endSession.isHidden = status == nil
+        liveAvatar.state = status == nil ? .off : .on
     }
 
     /// A warning under the status line while it holds, as ThumbFree's menu shows that Jarvis runs too: that ThumbFree

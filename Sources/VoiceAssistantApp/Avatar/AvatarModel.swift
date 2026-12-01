@@ -56,6 +56,10 @@ public final class AvatarModel: ObservableObject {
     @Published public var composerText: String = ""
 
     public var onToggleFloatingCompanion: (@MainActor (Bool) -> Void)?
+    /// The live session's status as it changes (nil once it ends), for the notch and the menu bar.
+    public var onSessionStatus: (@MainActor (AvatarSessionStatus?) -> Void)? {
+        didSet { publishSessionStatus(force: true) }
+    }
     public var onOpenBoard: (@MainActor (BoardList?) -> Void)?
 
     private let paths: AppPaths
@@ -78,6 +82,11 @@ public final class AvatarModel: ObservableObject {
     private var neuralFrameTask: Task<Void, Never>?
     private var pausedHostForAvatar = false
     private var installTask: Task<Void, Never>?
+    /// Conversation mode is on (local voice): anything said is answered. Off: only "Hey Jarvis …".
+    private var conversationActive = true
+    private var replySource: String?
+    private var publishedStatus: AvatarSessionStatus?
+    private var publishedAt: TimeInterval = 0
     /// Live Avatar's replies (local brain for chat, Copilot CLI for tasks); nil: one-off `copilot -p` as before.
     private let replies: AvatarReplyService?
     private let backendFactory: (@MainActor (AvatarSettings, AvatarSecretStore, AppPaths, AvatarToolBridge, VibeVoiceSidecarSupervisor) -> AvatarVoiceBackend)?
@@ -233,7 +242,10 @@ public final class AvatarModel: ObservableObject {
     public func startSession() async {
         guard activeBackend == nil, !isStartingSession else { return }
         isStartingSession = true
-        defer { isStartingSession = false }
+        defer {
+            isStartingSession = false
+            publishSessionStatus(force: true)
+        }
 
         sessionGeneration &+= 1
         let gen = sessionGeneration
@@ -242,7 +254,10 @@ public final class AvatarModel: ObservableObject {
         errorBanner = nil
         turnState = .connecting
         statusBadge = "Starting…"
+        conversationActive = true
+        replySource = nil
         syncAnimationLoopState()
+        publishSessionStatus(force: true)
 
         // Suspend background wake-word mic serialized on AssistantHost's queue so the two engines never contend.
         pausedHostForAvatar = true
@@ -317,6 +332,7 @@ public final class AvatarModel: ObservableObject {
         visemeAnalyzer.reset()
         turnState = .offline
         statusBadge = "Offline · Ready"
+        publishSessionStatus(force: true)
         await restoreHostListeningIfNeeded()
         syncAnimationLoopState()
     }
@@ -477,6 +493,9 @@ public final class AvatarModel: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if !self.audio.isCurrentlyPlaying {
+                        self.activeBackend?.playbackFinished()
+                    }
                     if self.turnState == .speaking && !self.audio.isCurrentlyPlaying {
                         self.turnState = self.isSessionActive ? .idle : .offline
                         self.syncAnimationLoopState()
@@ -580,10 +599,78 @@ public final class AvatarModel: ObservableObject {
             visemeAnalyzer.reset()
         case .error(let msg):
             errorBanner = msg
+        case .conversation(let active):
+            conversationActive = active
+        case .replySource(let source):
+            replySource = source
+        }
+
+        publishSessionStatus()
+    }
+
+    /// What the live session is doing, or nil without one.
+    public var sessionStatus: AvatarSessionStatus? {
+        guard activeBackend != nil || isStartingSession else { return nil }
+        return Self.sessionStatus(
+            starting: isStartingSession, turnState: turnState, playing: audio.isCurrentlyPlaying,
+            conversationActive: conversationActive, turns: turns,
+            runningAction: toolEvents.first { $0.status == .running }?.summary, source: replySource,
+            error: errorBanner, micLevel: isMuted ? 0 : Double(expression.micEnergy),
+            voiceLevel: Double(expression.voiceEnergy))
+    }
+
+    /// A running session's status from what the model knows: speaking while audio plays, then the turn's state;
+    /// listening (or waiting for "Hey Jarvis" once conversation mode has ended) otherwise.
+    static func sessionStatus(
+        starting: Bool, turnState: AvatarTurnState, playing: Bool, conversationActive: Bool,
+        turns: [AvatarTranscriptTurn], runningAction: String?, source: String?, error: String?, micLevel: Double,
+        voiceLevel: Double
+    ) -> AvatarSessionStatus {
+        func shortened(_ text: String?) -> String? {
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text.count > 110 ? String(text.prefix(110)) + "…" : text
+        }
+
+        let lastUser = turns.last { $0.role == .user }?.text
+        let lastReply = turns.last.flatMap { $0.role == .assistant ? $0.text : nil }
+        if starting || turnState == .connecting {
+            return AvatarSessionStatus(phase: .starting)
+        }
+
+        if turnState == .speaking || playing {
+            return AvatarSessionStatus(phase: .speaking, detail: shortened(lastReply), level: voiceLevel)
+        }
+
+        switch turnState {
+        case .thinking:
+            return AvatarSessionStatus(phase: .thinking, detail: shortened(lastUser), source: source)
+        case .acting:
+            return AvatarSessionStatus(phase: .acting, detail: shortened(runningAction ?? lastUser))
+        default:
+            return AvatarSessionStatus(
+                phase: conversationActive ? .listening : .waitingForWake,
+                detail: turnState == .error ? shortened(error) : nil, level: micLevel)
         }
     }
 
+    /// Tells `onSessionStatus` what changed; a level alone at most 15 times a second.
+    private func publishSessionStatus(force: Bool = false) {
+        guard let onSessionStatus else { return }
+        let status = sessionStatus?.rounded()
+        guard force || status != publishedStatus else { return }
+        let now = AvatarAudioPipeline.now()
+        if !force, let status, let published = publishedStatus, status.phase == published.phase,
+           status.detail == published.detail, status.source == published.source, now - publishedAt < 1.0 / 15 {
+            return
+        }
+
+        publishedStatus = status
+        publishedAt = now
+        onSessionStatus(status)
+    }
+
     private func recordToolEvent(_ event: AvatarToolEvent) {
+        defer { publishSessionStatus() }
         if let idx = toolEvents.firstIndex(where: { $0.id == event.id }) {
             toolEvents[idx] = event
         } else {
@@ -705,6 +792,7 @@ public final class AvatarModel: ObservableObject {
             turnState: effectiveState,
             viseme: viseme,
             micEnergy: audio.currentMicEnergy)
+        publishSessionStatus()
     }
 
     /// The neural portrait stream runs only during a live session (`startSession` opens it once connected).

@@ -66,6 +66,27 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(MenuBar.dot(nil), Colour(0x9AA0A6), "grey while starting, as Windows' first icon")
     }
 
+    /// A live avatar session shows above the status line with "End live session", which ends it; both go with it.
+    @MainActor
+    func testALiveSessionShowsInTheMenuAndCanBeEndedThere() {
+        let recorder = MenuRecorder()
+        let menu = StatusMenu(hotkeys: MenuHotkeys(), actions: recorder.actions)
+        XCTAssertTrue(menu.liveLine.isHidden)
+        XCTAssertTrue(menu.endSession.isHidden)
+
+        menu.showAvatarSession(AvatarSessionStatus(phase: .thinking, source: "Copilot CLI"))
+        XCTAssertFalse(menu.liveLine.isHidden)
+        XCTAssertEqual(menu.liveLine.title, "Live avatar session · Thinking · Copilot CLI")
+        XCTAssertEqual(menu.liveAvatar.state, .on)
+        menu.click(menu.endSession)
+        XCTAssertEqual(recorder.calls, ["end live session"])
+
+        menu.showAvatarSession(nil)
+        XCTAssertTrue(menu.liveLine.isHidden)
+        XCTAssertTrue(menu.endSession.isHidden)
+        XCTAssertEqual(menu.liveAvatar.state, .off)
+    }
+
     /// While ThumbFree runs with the same key, its warning shows under the status line as a line of text, as
     /// ThumbFree's menu warns about Voice Assistant; it goes when ThumbFree quits.
     @MainActor
@@ -198,6 +219,7 @@ final class MenuRecorder {
             copyUntyped: { self.calls.append("copy untyped") },
             setPillAlwaysShown: { shown in self.calls.append("pill always shown \(shown)") },
             setStartsAtLogin: { on in self.calls.append("starts at login \(on)") },
+            endAvatarSession: { self.calls.append("end live session") },
             quit: { self.calls.append("quit") },
             state: { self.state })
     }

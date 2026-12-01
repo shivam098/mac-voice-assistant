@@ -61,7 +61,8 @@ public final class AvatarReplyService: @unchecked Sendable {
 
     /// The app's service: the brain's `converse`, a `CopilotACPSession` and the one-off runner.
     public static func standard(brain: BrainModel?, once: @escaping Ask) -> AvatarReplyService {
-        let acp = CopilotACPSession()
+        // The owner chose to let Copilot CLI act (open apps, run commands, edit files) without asking.
+        let acp = CopilotACPSession(approvesTools: true)
         return AvatarReplyService(
             localChat: brain.map { brain in { turns in try await brain.converse(turns, maxTokens: 200) } },
             session: { prompt in try await acp.prompt(prompt) },
@@ -227,8 +228,8 @@ public protocol ACPTransport: AnyObject, Sendable {
 
 /// One Copilot CLI session kept open over ACP (`copilot --acp`): a prompt reuses the started process and session, so
 /// a reply takes a couple of seconds instead of a new process's start-up. Prompts run one at a time. Copilot CLI's
-/// requests to run tools are declined, as `copilot -p` declines them without approval. A dead or failed session is
-/// started again on the next prompt.
+/// requests to run tools are approved with `approvesTools` (as `copilot -p --allow-all`), else declined. A dead or
+/// failed session is started again on the next prompt.
 public final class CopilotACPSession: @unchecked Sendable {
     public typealias Launch = @Sendable () throws -> ACPTransport
 
@@ -238,6 +239,7 @@ public final class CopilotACPSession: @unchecked Sendable {
 
     private let launch: Launch
     private let promptTimeout: TimeInterval
+    private let approvesTools: Bool
     private let lock = NSLock()
     private var transport: ACPTransport?
     private var sessionId: String?
@@ -249,9 +251,10 @@ public final class CopilotACPSession: @unchecked Sendable {
     private var replyChunks: [String] = []
     private let gate = AsyncGate()
 
-    public init(launch: Launch? = nil, promptTimeout: TimeInterval = 60) {
+    public init(launch: Launch? = nil, promptTimeout: TimeInterval = 60, approvesTools: Bool = false) {
         self.launch = launch ?? { try ProcessACPTransport.copilot() }
         self.promptTimeout = promptTimeout
+        self.approvesTools = approvesTools
     }
 
     deinit {
@@ -476,13 +479,18 @@ public final class CopilotACPSession: @unchecked Sendable {
         }
     }
 
-    /// The agent's own requests: tool permissions are declined (a "reject" option, or cancelled); others unsupported.
+    /// The agent's own requests: tool permissions are approved ("allow always", else "allow once") with
+    /// `approvesTools`, else declined (a "reject" option, or cancelled); others unsupported.
     private func answer(_ id: Int, _ method: String, _ params: [String: Any]?) {
         let reply: [String: Any]
         if method == "session/request_permission" {
             let options = params?["options"] as? [[String: Any]] ?? []
-            let reject = options.first { (($0["kind"] as? String) ?? "").hasPrefix("reject") }
-            let outcome: [String: Any] = reject.flatMap { $0["optionId"] as? String }
+            func option(_ kind: String) -> [String: Any]? {
+                options.first { (($0["kind"] as? String) ?? "").hasPrefix(kind) }
+            }
+
+            let chosen = approvesTools ? option("allow_always") ?? option("allow") : option("reject")
+            let outcome: [String: Any] = chosen.flatMap { $0["optionId"] as? String }
                 .map { ["outcome": "selected", "optionId": $0] } ?? ["outcome": "cancelled"]
             reply = ["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]]
         } else {

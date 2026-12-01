@@ -17,6 +17,13 @@ protocol MenuBarItem: AnyObject {
 
     /// Takes the item out of the menu bar.
     func remove()
+
+    /// The live avatar session in the icon's dot, its tooltip and the menu, or nil once it ends.
+    func showAvatarSession(_ status: AvatarSessionStatus?)
+}
+
+extension MenuBarItem {
+    func showAvatarSession(_ status: AvatarSessionStatus?) {}
 }
 
 extension MenuBar: MenuBarItem {}
@@ -53,6 +60,12 @@ protocol AppWindow: AnyObject {
 
     /// Awaits asynchronous teardown of active live avatar sessions and sidecars before app exit.
     func shutdownAvatar() async
+
+    /// Calls `handler` with the live avatar session's status as it changes (nil once it ends).
+    func observeAvatarSession(_ handler: @escaping @MainActor (AvatarSessionStatus?) -> Void)
+
+    /// Ends the live avatar session, if one runs.
+    func endAvatarSession()
 }
 
 extension AppWindow {
@@ -63,6 +76,10 @@ extension AppWindow {
     func closeAvatar() {}
 
     func shutdownAvatar() async {}
+
+    func observeAvatarSession(_ handler: @escaping @MainActor (AvatarSessionStatus?) -> Void) {}
+
+    func endAvatarSession() {}
 }
 
 extension MainWindow: AppWindow {
@@ -228,6 +245,13 @@ final class AppUI {
             MainActor.assumeIsolated { self?.pillMinimizedChanged(minimized) }
         }
 
+        // The live avatar session shows in the notch and the menu bar, and either can end it.
+        pill.endAvatar = { [weak self] in self?.window.endAvatarSession() }
+        window.observeAvatarSession { [weak self] status in
+            self?.pill.showAvatarSession(status)
+            self?.menuBar.showAvatarSession(status)
+        }
+
         pill.setDictationLanguage(hinglish: host.hinglishDictation, accurate: host.hinglishAccurate)
         showThumbFreeWarning(app.thumbFreeRunsToo)
         subscribeToHost(clickRipples: settings.wakeAndClickEffects)
@@ -332,6 +356,7 @@ final class AppUI {
             setPillAlwaysShown: { [weak self] shown in self?.pill.minimized = !shown },
             setStartsAtLogin: parts.startAtLogin.set,
             showGuide: { [weak self] in self?.showGuide() },
+            endAvatarSession: { [weak self] in self?.window.endAvatarSession() },
             quit: parts.quit,
             state: { [weak self] in self?.menuState ?? MenuState() })
     }

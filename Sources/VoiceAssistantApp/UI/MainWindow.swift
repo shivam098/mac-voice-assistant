@@ -83,6 +83,10 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
     public let model: WindowModel
 
+    /// The app is in the Dock and ⌘-Tab while the window is open, and only in the menu bar otherwise. The app turns
+    /// it on; tests leave it off.
+    public static var managesDockPresence = false
+
     private let window: NSWindow
     private let content: NSHostingView<MainWindowView>
     private let companionPanel: AvatarCompanionPanel
@@ -202,6 +206,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
             window.deminiaturize(nil)
         }
 
+        setDockPresence(true)
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -286,12 +291,32 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         await model.avatar.shutdown()
     }
 
+    public func observeAvatarSession(_ handler: @escaping @MainActor (AvatarSessionStatus?) -> Void) {
+        model.avatar.onSessionStatus = handler
+    }
+
+    public func endAvatarSession() {
+        let avatar = model.avatar
+        Task { @MainActor in
+            await avatar.stopSession()
+        }
+    }
+
+    private func setDockPresence(_ shown: Bool) {
+        guard Self.managesDockPresence else { return }
+        let policy: NSApplication.ActivationPolicy = shown ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+
     /// Hides the window and gives the keyboard back to the app before (the floating panels stay: they can't hide);
     /// the first time, says the app is still running. A note being edited is saved first.
     func hide() {
         finishEditing()
         model.avatar.setMainPageVisible(false)
         window.orderOut(nil)
+        setDockPresence(false)
         if NSApp.isActive {
             NSApp.hide(nil)
         }

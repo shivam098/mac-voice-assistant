@@ -119,6 +119,49 @@ final class UIRenderTests: XCTestCase {
         }
     }
 
+    /// The notch during a live avatar session: listening with the meter, thinking with the words heard and who's
+    /// answering, speaking with the reply's start, and waiting for "Hey Jarvis"; each with the stop button.
+    @MainActor
+    func testTheNotchDuringALiveAvatarSession() async throws {
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        let statuses: [(String, AvatarSessionStatus)] = [
+            ("glass-live-1-listening", AvatarSessionStatus(phase: .listening, level: 0.6)),
+            ("glass-live-2-thinking", AvatarSessionStatus(
+                phase: .thinking, detail: "Can you open VS Code for me?", source: "Local brain")),
+            ("glass-live-3-speaking", AvatarSessionStatus(
+                phase: .speaking, detail: "Sure, opening Visual Studio Code now.", level: 0.7)),
+            ("glass-live-4-waiting-for-hey-jarvis", AvatarSessionStatus(phase: .waitingForWake)),
+        ]
+        for (name, status) in statuses {
+            var model = StatusPill.Model(keyName: "Right Option", minimized: true)
+            model.showMode(.paused)
+            model.showAvatarSession(status) { 0.5 }
+            let layout = WakeNotchLayout(screen: CGRect(x: 0, y: 0, width: 440, height: 200), visibleTop: 168,
+                                         topInset: 32,
+                                         left: CGRect(x: 0, y: 168, width: 127.5, height: 32),
+                                         right: CGRect(x: 312.5, y: 168, width: 127.5, height: 32))
+            let sample = VStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 8).fill(.black).frame(width: layout.neckWidth, height: 40)
+                    .frame(height: 32, alignment: .bottom).clipped()
+                StatusPill.Content(model: model, surface: model.surface(glassEnabled: true, canWake: true),
+                                   neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                                   languageHelp: "", wake: {}, minimize: {}, pause: {}, endAvatar: {})
+            }
+            .environment(\.colorScheme, .dark)
+            .frame(width: 440, height: 150, alignment: .top)
+            .background(LinearGradient(colors: [Color(red: 0.18, green: 0.28, blue: 0.48),
+                                                Color(red: 0.69, green: 0.53, blue: 0.57)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(sample, name, scheme: .dark)
+            } else {
+                Renderer.render(sample, name)
+            }
+        }
+    }
+
     @MainActor
     func testTheMenuAndTheMenuBarIcon() {
         let recorder = MenuRecorder()

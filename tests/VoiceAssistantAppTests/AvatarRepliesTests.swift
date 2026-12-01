@@ -92,14 +92,22 @@ final class AvatarRepliesTests: XCTestCase {
         session.close()
     }
 
-    /// A tool permission request is declined with the agent's reject option, as `copilot -p` declines it.
-    func testTheACPSessionDeclinesToolPermissions() async throws {
-        let agent = FakeACPAgent()
-        agent.asksPermission = true
-        let session = CopilotACPSession(launch: { agent })
-        _ = try await session.prompt("Delete my files")
-        XCTAssertEqual(agent.permissionAnswer, "reject-once")
-        session.close()
+    /// A tool permission request is declined with the agent's reject option, or, when the session approves tools
+    /// (the app's choice), approved with its "allow always" option.
+    func testTheACPSessionDeclinesOrApprovesToolPermissions() async throws {
+        let declining = FakeACPAgent()
+        declining.asksPermission = true
+        let strict = CopilotACPSession(launch: { declining })
+        _ = try await strict.prompt("Delete my files")
+        XCTAssertEqual(declining.permissionAnswer, "reject-once")
+        strict.close()
+
+        let approving = FakeACPAgent()
+        approving.asksPermission = true
+        let trusting = CopilotACPSession(launch: { approving }, approvesTools: true)
+        _ = try await trusting.prompt("Open VS Code")
+        XCTAssertEqual(approving.permissionAnswer, "allow-always")
+        trusting.close()
     }
 
     /// When Copilot CLI exits, the next prompt starts it again.
@@ -265,6 +273,7 @@ final class FakeACPAgent: ACPTransport, @unchecked Sendable {
                     "jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
                     "params": ["options": [
                         ["optionId": "allow-once", "kind": "allow_once"],
+                        ["optionId": "allow-always", "kind": "allow_always"],
                         ["optionId": "reject-once", "kind": "reject_once"],
                     ]],
                 ])

@@ -42,7 +42,9 @@ only when you add your own API key and start an avatar session).
   **Local VibeVoice-Realtime-0.5B** on Apple silicon or **OpenAI Realtime** / **Gemini Live** speech-to-speech, with
   Mac desktop actions, Idea board tools, Copilot CLI delegation, and a floating companion panel. Locally, everyday chat
   is answered by the on-device AI brain and coding, terminal and file tasks by one Copilot CLI session kept open (Agent
-  Client Protocol), each standing in for the other when it isn't available.
+  Client Protocol), each standing in for the other when it isn't available. A live session shows in the notch and the
+  menu bar wherever you are (listening, thinking, acting, speaking, with a stop button), answers anything said for 30
+  seconds after each exchange, then only "Hey Jarvis …", and ignores fillers and silence.
 
 It follows the same specs as Windows
 ([docs/specs](https://github.com/shivam098/windows-voice-assistant/tree/main/docs/specs)), with Mac shortcuts (⌘ where

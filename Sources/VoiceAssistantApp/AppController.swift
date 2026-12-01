@@ -74,6 +74,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        MainWindow.managesDockPresence = true
         let controller = AppController(paths: .standard, parts: parts, options: options)
         app.delegate = controller
         withExtendedLifetime(controller) {

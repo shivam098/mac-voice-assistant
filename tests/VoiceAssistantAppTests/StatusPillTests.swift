@@ -90,6 +90,43 @@ final class StatusPillTests: XCTestCase {
         XCTAssertFalse(pill.isShown)
     }
 
+    /// A live avatar session keeps the glass on screen, even with the wake word paused and the pill minimized, and says
+    /// what it's doing; a dictation still takes the pill over while it records; the glass goes with the session.
+    func testALiveAvatarSessionShowsInTheNotchUntilItEnds() {
+        var pill = StatusPill.Model(minimized: true)
+        pill.showMode(.paused)
+        func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
+        XCTAssertEqual(surface(), .hidden)
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .listening, level: 0.6), jitter: { 0.5 })
+        XCTAssertEqual(surface(), .glass)
+        XCTAssertTrue(pill.isShown)
+        XCTAssertEqual(pill.display.mode, "Live · Listening")
+        XCTAssertNotNil(pill.display.bars, "the level meter moves with your voice")
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .thinking, detail: "open VS Code", source: "Local brain"))
+        XCTAssertEqual(pill.display.mode, "Live · Thinking · Local brain")
+        XCTAssertEqual(pill.display.preview, "open VS Code")
+        XCTAssertTrue(pill.display.dotPulses)
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .waitingForWake))
+        XCTAssertEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk")
+
+        pill.showMode(.paused, activity: StatusPill.listening)
+        pill.showInputLevel(0.9) { 0.5 }
+        let dictationBars = pill.display.bars
+        pill.showAvatarSession(AvatarSessionStatus(phase: .listening, level: 0))
+        XCTAssertEqual(pill.display.bars, dictationBars, "the session's meter doesn't overwrite a dictation's")
+        pill.showAvatarSession(AvatarSessionStatus(phase: .waitingForWake))
+        XCTAssertNotEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk", "a dictation takes the pill over")
+        pill.showMode(.paused)
+        XCTAssertEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk")
+
+        pill.showAvatarSession(nil)
+        XCTAssertEqual(surface(), .hidden)
+        XCTAssertFalse(pill.isShown)
+    }
+
     func testGlassRequiresAnInteractionNotBackgroundSpeechOrAStatusMessage() {
         var pill = StatusPill.Model(keyName: "Right Option")
         func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }

@@ -19,6 +19,10 @@ public enum AvatarProviderEvent: Equatable, Sendable {
     case audioFloat32([Float], sampleRate: Double)
     case clearAudioPlayback
     case error(String)
+    /// Conversation mode (local voice): true while anything said is answered, false once it waits for "Hey Jarvis".
+    case conversation(active: Bool)
+    /// Who answers the turn in progress ("Local brain", "Copilot CLI").
+    case replySource(String)
 }
 
 /// Common interface for OpenAI Realtime, Gemini Live, and Local VibeVoice-Realtime-0.5B backends.
@@ -32,10 +36,13 @@ public protocol AvatarVoiceBackend: AnyObject, Sendable {
     func sendMicPCM16(_ pcm16: Data, floatSamples: [Float], sampleRate: Double)
     func sendUserText(_ text: String) async
     func interruptAssistant() async
+    /// The reply's audio has finished playing on the speaker.
+    func playbackFinished()
 }
 
 public extension AvatarVoiceBackend {
     func updateSettings(_ settings: AvatarSettings) async {}
+    func playbackFinished() {}
 }
 
 // MARK: - OpenAI Realtime Protocol & Backend
@@ -1356,6 +1363,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private let sidecar: VibeVoiceSidecarSupervisor
     private let replies: AvatarReplyService?
     private let segmenter: UtteranceSegmenter
+    private static let segmenterOptions = SegmenterOptions(endSilenceMs: 650)
     private let segmenterLock = NSLock()
     private let stateLock = NSLock()
 
@@ -1368,6 +1376,13 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private var fallbackSynthFinish: (@Sendable () -> Void)?
     private var history: [(role: String, text: String)] = []
     private var isConnected = false
+    /// The last exchange (the session started, something was answered, or a reply finished), as system uptime.
+    private var lastExchangeAt: TimeInterval = 0
+    private var conversationActive = false
+    private var conversationTimer: DispatchWorkItem?
+    private var turnSerial = 0
+    /// When the utterance being heard now started (system uptime); nil between utterances.
+    private var speechStartedAt: TimeInterval?
 
     public init(
         settings: AvatarSettings,
@@ -1381,7 +1396,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         self.toolBridge = toolBridge
         self.sidecar = sidecar
         self.replies = replies
-        self.segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: 650))
+        self.segmenter = UtteranceSegmenter(Self.segmenterOptions)
         wireSegmenter()
     }
 
@@ -1399,6 +1414,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         }
         stateLock.withLock { modelLoadTask = loadTask }
         replies?.prewarm(enableCLI: stateLock.withLock { settings.enableCLIAgentTools })
+        noteExchange()
 
         // Start VibeVoice-Realtime-0.5B in the background so UI becomes interactive right away
         onEvent?(.statusBadge("Local · Warming VibeVoice-0.5B…"))
@@ -1422,6 +1438,10 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     public func disconnect() async {
         let (turn, loadTask, modelsToClose): (Task<Void, Never>?, Task<Void, Never>?, (SpeechModel?, SpeechDetecting?)) = stateLock.withLock {
             isConnected = false
+            conversationTimer?.cancel()
+            conversationTimer = nil
+            conversationActive = false
+            speechStartedAt = nil
             let existingTurn = activeTurnTask
             let existingLoad = modelLoadTask
             let models = (whisperModel, speechDetector)
@@ -1477,13 +1497,23 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private func wireSegmenter() {
         segmenter.onSpeechStarted = { [weak self] in
             guard let self, self.stateLock.withLock({ self.isConnected }) else { return }
+            // Speech that starts within the window counts, however long it goes on; noise that turns out not to be
+            // speech doesn't extend the window (only an answered utterance does).
+            self.stateLock.withLock {
+                self.speechStartedAt = ProcessInfo.processInfo.systemUptime
+            }
             self.onEvent?(.stateChanged(.listening))
         }
         segmenter.onUtteranceReady = { [weak self] utterance in
             guard let self else { return }
             let samples = utterance.samples
+            let startedAt = self.stateLock.withLock { () -> TimeInterval? in
+                let started = self.speechStartedAt
+                self.speechStartedAt = nil
+                return started
+            }
             Task.detached(priority: .userInitiated) {
-                await self.transcribeAndRespond(samples)
+                await self.transcribeAndRespond(samples, startedAt: startedAt)
             }
         }
     }
@@ -1525,7 +1555,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         }
     }
 
-    private func transcribeAndRespond(_ samples16k: [Float]) async {
+    private func transcribeAndRespond(_ samples16k: [Float], startedAt: TimeInterval? = nil) async {
         guard stateLock.withLock({ isConnected }) else { return }
         if let loadTask = stateLock.withLock({ modelLoadTask }) {
             await loadTask.value
@@ -1551,22 +1581,124 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         }
 
         Log.info("avatar heard: audio=\(samples16k.count / 16)ms asr=\(Self.ms(since: heardAt))ms")
-        let cleaned = result.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
-        guard !cleaned.isEmpty,
-              !AssistantHost.isHallucination(cleaned)
-        else {
+        // Sound labels ("[BLANK_AUDIO]") and fillers ("Uh…") aren't something said to Jarvis.
+        guard let heard = AvatarSpeech.meaningful(result.text), !AssistantHost.isHallucination(heard) else {
             onEvent?(.stateChanged(.idle))
             return
         }
-        startTurn(for: cleaned)
+
+        // Conversation mode: anything is answered within `conversationWindow` of the last exchange; after that only
+        // "Hey Jarvis …". What isn't answered doesn't interrupt a reply in progress.
+        let afterWake = AvatarSpeech.afterWakePhrase(heard)
+        guard afterWake != nil || isInConversation(startedAt: startedAt) else {
+            Log.info("avatar: not addressed (say “Hey Jarvis” to talk)")
+            let busy = stateLock.withLock { activeTurnTask != nil }
+            if !busy {
+                onEvent?(.stateChanged(.idle))
+            }
+            return
+        }
+
+        noteExchange()
+        if let afterWake, afterWake.isEmpty {
+            // "Hey Jarvis" alone: conversation mode is on again; nothing else to answer.
+            onEvent?(.userTranscript(heard))
+            onEvent?(.stateChanged(.listening))
+            return
+        }
+
+        startTurn(for: afterWake ?? heard)
+    }
+
+    /// The reply finished playing: the conversation window starts again from now.
+    public func playbackFinished() {
+        noteExchange()
+    }
+
+    /// Anything said is answered when it started within the window, while a turn runs, or while the reply still plays.
+    private func isInConversation(startedAt: TimeInterval?) -> Bool {
+        let (open, busy) = stateLock.withLock { () -> (Bool, Bool) in
+            let window = AvatarSpeech.conversationWindow
+            // An utterance that started in time counts even if the window lapsed while it was transcribed.
+            let open = startedAt.map { $0 - lastExchangeAt <= window }
+                ?? (conversationActive && ProcessInfo.processInfo.systemUptime - lastExchangeAt <= window)
+            return (open, activeTurnTask != nil)
+        }
+        return open || busy || (isSpeakerActive?() ?? false)
+    }
+
+    /// An exchange happened: conversation mode is on for `AvatarSpeech.conversationWindow` from now.
+    private func noteExchange() {
+        let state: (Bool, DispatchWorkItem)? = stateLock.withLock {
+            guard isConnected else { return nil }
+            lastExchangeAt = ProcessInfo.processInfo.systemUptime
+            conversationTimer?.cancel()
+            let timer = DispatchWorkItem { [weak self] in self?.conversationLapsed() }
+            conversationTimer = timer
+            let was = conversationActive
+            conversationActive = true
+            return (was, timer)
+        }
+        guard let (wasActive, timer) = state else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + AvatarSpeech.conversationWindow + 0.2, execute: timer)
+        if !wasActive {
+            onEvent?(.conversation(active: true))
+        }
+    }
+
+    private func conversationLapsed() {
+        if isSpeakerActive?() ?? false {
+            // Still speaking: the window starts once the reply has played (`playbackFinished`).
+            noteExchange()
+            return
+        }
+
+        // A too-short sound is dropped by the segmenter without an utterance: a start older than the longest
+        // utterance is stale.
+        let longest = TimeInterval(Self.segmenterOptions.maxUtteranceMs) / 1000 + 2
+        let talking = stateLock.withLock {
+            // Only speech that started inside the window can still be answered, so only it holds the window open.
+            isConnected && speechStartedAt.map {
+                ProcessInfo.processInfo.systemUptime - $0 < longest
+                    && $0 - lastExchangeAt <= AvatarSpeech.conversationWindow
+            } ?? false
+        }
+        if talking {
+            // Someone is talking: wait for the utterance (it's answered if it started in time) before lapsing.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.conversationLapsed()
+            }
+            return
+        }
+
+        let lapsed: Bool = stateLock.withLock {
+            guard isConnected, conversationActive, activeTurnTask == nil,
+                  ProcessInfo.processInfo.systemUptime - lastExchangeAt >= AvatarSpeech.conversationWindow
+            else { return false }
+            conversationActive = false
+            return true
+        }
+        if lapsed {
+            onEvent?(.conversation(active: false))
+        }
     }
 
     private func startTurn(for userText: String) {
         let previous = stateLock.withLock { () -> Task<Void, Never>? in
             let old = activeTurnTask
+            turnSerial += 1
+            let serial = turnSerial
             let task = Task<Void, Never>.detached(priority: .userInitiated) { [weak self] in
                 guard let self else { return }
                 await self.runTurn(userText: userText)
+                // The turn is over: a quiet spell can now end conversation mode.
+                self.stateLock.withLock {
+                    if self.turnSerial == serial {
+                        self.activeTurnTask = nil
+                    }
+                }
+                self.noteExchange()
             }
             activeTurnTask = task
             return old
@@ -1590,6 +1722,8 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
             source = "action"
         } else if let replies {
             let past = stateLock.withLock { history }
+            let toCLI = currentSettings.enableCLIAgentTools && AvatarReplyRouter.wantsCopilotCLI(userText)
+            onEvent?(.replySource(toCLI ? "Copilot CLI" : "Local brain"))
             let answer = await replies.reply(to: userText, history: past, settings: currentSettings)
             reply = answer.text
             source = answer.source.rawValue

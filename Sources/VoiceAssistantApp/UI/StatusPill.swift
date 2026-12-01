@@ -37,6 +37,8 @@ public enum StatusPill {
         public static let paused = Colour.muted
         public static let busy = Colour.busy
         public static let place = Colour(0x8AB4F8)
+        /// A live avatar session.
+        public static let live = Colour(0xA78BFA)
     }
 
     /// What the pill draws now. Nil parts aren't shown.
@@ -115,6 +117,8 @@ public enum StatusPill {
         public private(set) var hinglish = false
         public private(set) var accurate = false
         public private(set) var minimized: Bool
+        /// The live avatar session, while one runs: the pill shows it (a dictation still takes precedence).
+        public private(set) var avatar: AvatarSessionStatus?
         /// On screen: always unless minimized, and then while busy. The minimize button takes it off at once, busy or
         /// not, until the next change brings it back.
         public private(set) var isShown: Bool
@@ -131,7 +135,7 @@ public enum StatusPill {
         /// the resting state), an activity, the words heard, a message or what was heard.
         public var isBusy: Bool {
             mode == .dictation || (mode == .command && !commandModeIsIdle) || activity != nil || preview != nil
-                || message != nil || heard != nil
+                || message != nil || heard != nil || avatar != nil
         }
 
         /// "Transcribing" with its moving dots is showing.
@@ -147,7 +151,7 @@ public enum StatusPill {
 
         func surface(glassEnabled: Bool, canWake: Bool) -> Surface {
             guard glassEnabled else { return isShown ? .plain : .hidden }
-            if dictating || mode == .dictation { return .glass }
+            if dictating || mode == .dictation || avatar != nil { return .glass }
             if mode == .command && (commandModeIsIdle ? activity != nil || heard != nil : confirmedWake) {
                 return .glass
             }
@@ -270,6 +274,19 @@ public enum StatusPill {
             updateVisibility()
         }
 
+        /// The live avatar session's status, or nil once it ends. Listening and speaking move the level meter.
+        public mutating func showAvatarSession(
+            _ status: AvatarSessionStatus?, jitter: () -> Double = { Double.random(in: 0..<1) }
+        ) {
+            avatar = status
+            // A dictation's own meter isn't overwritten while it records.
+            if !dictating, let status, status.phase == .listening || status.phase == .speaking {
+                bars = Self.heights(status.level, jitter: jitter)
+            }
+
+            updateVisibility()
+        }
+
         /// The dots after "Transcribing" move on: "", ".", "..", "...", then "" again.
         public mutating func advanceDots() {
             dotCount = (dotCount + 1) % 4
@@ -326,6 +343,10 @@ public enum StatusPill {
             case .info: colour = .text
             }
 
+            if let avatar, !dictating {
+                return avatarDisplay(avatar, colour: colour)
+            }
+
             // Each part on its own, so the call below stays quick to type-check.
             let dots: String? = transcribing ? String(repeating: ".", count: dotCount) : nil
             let shownDot: Colour? = listening ? nil : dot
@@ -339,6 +360,31 @@ public enum StatusPill {
                 mode: text, dots: dots, dot: shownDot, dotPulses: transcribing, bars: shownBars, badge: badge,
                 place: place, preview: preview, previewOpacity: previewOpacity, hint: hint, message: message,
                 messageColour: colour, heard: heard)
+        }
+
+        /// A live avatar session: "Live · Listening" with the level meter, "Live · Thinking · Copilot CLI" and the words
+        /// heard, "Live · Speaking" with the reply's start, or "Live · Say “Hey Jarvis” to talk" once conversation
+        /// mode has ended. Messages still show under it.
+        private func avatarDisplay(_ avatar: AvatarSessionStatus, colour: Colour) -> Display {
+            let metered = avatar.phase == .listening || avatar.phase == .speaking
+            let dot: Colour
+            switch avatar.phase {
+            case .listening, .speaking: dot = Colours.live
+            case .waitingForWake: dot = Colours.standby
+            case .starting, .thinking, .acting: dot = Colours.busy
+            }
+
+            let hint: String? = switch avatar.phase {
+            case .listening: "Conversation mode · goes quiet after 30 s"
+            case .waitingForWake: "Live session on · anything else is ignored"
+            default: nil
+            }
+
+            let pulses = avatar.phase == .thinking || avatar.phase == .acting || avatar.phase == .starting
+            return Display(
+                mode: "Live · \(avatar.label)", dots: nil, dot: metered ? nil : dot, dotPulses: pulses,
+                bars: metered ? bars : nil, badge: nil, place: nil, preview: avatar.detail, previewOpacity: 1,
+                hint: hint, message: message, messageColour: colour, heard: nil)
         }
 
         /// Always on screen unless minimized; minimized, only while busy (Windows' `UpdateVisibility`).

@@ -232,7 +232,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
     /// and return a natural human spoken confirmation. Returns nil when conversational LLM handling should run instead.
     public func tryHandleDirectLocalIntent(_ utterance: String, enableMac: Bool) async -> String? {
         guard enableMac else { return nil }
-        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.command(from: utterance)
         let lower = trimmed.lowercased()
 
         if let appTarget = Self.extractPrefix(
@@ -502,6 +502,42 @@ public final class AvatarToolBridge: @unchecked Sendable {
         }
     }
 
+    /// The command in a politely or casually phrased request: "Hey Jarvis, can you please open VS Code for me?" →
+    /// "open VS Code". Wake words, "can/could/would/will you", "please", "I want you to" and a trailing "for me",
+    /// "please" or "now" come off, with the punctuation around them.
+    static func command(from utterance: String) -> String {
+        let leading = [
+            "hey jarvis", "hi jarvis", "ok jarvis", "okay jarvis", "jarvis", "okay", "ok", "so", "um", "uh",
+            "can you please", "could you please", "would you please", "will you please", "can you", "could you",
+            "would you", "will you", "please", "i want you to", "i'd like you to", "i would like you to", "go ahead and",
+            "just",
+        ]
+        let trailing = ["for me", "please", "now", "right now", "thanks", "thank you"]
+        let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        var text = utterance.trimmingCharacters(in: edges)
+        var changed = true
+        while changed {
+            changed = false
+            for phrase in leading {
+                // Only a phrase with words after it: "Jarvis" alone or "please" alone stays.
+                if let rest = AvatarSpeech.remainder(of: text, after: phrase), !rest.isEmpty {
+                    text = rest
+                    changed = true
+                    break
+                }
+            }
+
+            let lowered = text.lowercased()
+            for word in trailing where lowered.hasSuffix(" " + word) || lowered.hasSuffix("," + word) {
+                text = String(text.dropLast(word.count)).trimmingCharacters(in: edges)
+                changed = true
+                break
+            }
+        }
+
+        return text
+    }
+
     private static func extractPrefix(from text: String, prefixes: [String]) -> String? {
         let lower = text.lowercased()
         for prefix in prefixes where lower.hasPrefix(prefix) {
@@ -532,7 +568,8 @@ public final class AvatarToolBridge: @unchecked Sendable {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-p", prompt, "-s"]
+        // The owner chose to let Copilot CLI act without asking (as the open ACP session does).
+        process.arguments = ["-p", prompt, "-s", "--allow-all"]
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe

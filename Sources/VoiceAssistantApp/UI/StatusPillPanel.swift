@@ -13,6 +13,9 @@ extension StatusPill {
         /// the app keeps the state flag, and says what minimizing does (`StatusPill.minimizedNote`).
         public var onMinimizedChanged: ((Bool) -> Void)?
 
+        /// Ends the live avatar session: the notch's stop button while one runs.
+        public var endAvatar: (@MainActor () -> Void)?
+
         private let languageKeys: String
         let panel: FloatingPanel
         let glassEnabled: Bool
@@ -107,6 +110,15 @@ extension StatusPill {
         public func setDictationLanguage(hinglish: Bool, accurate: Bool) {
             model.setDictationLanguage(hinglish: hinglish, accurate: accurate)
             render()
+        }
+
+        /// The live avatar session's status, or nil once it ends (see `Model.showAvatarSession`).
+        public func showAvatarSession(_ status: AvatarSessionStatus?) {
+            let before = model.avatar
+            model.showAvatarSession(status)
+            let reshaped = before?.phase != status?.phase || before?.detail != status?.detail
+                || before?.source != status?.source || (before == nil) != (status == nil)
+            render(resize: reshaped)
         }
 
         /// The words heard so far while a dictation records; nil hides them (see `Model.showPreview`).
@@ -205,7 +217,7 @@ extension StatusPill {
             let content = Content(
                 model: model, surface: surface, neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
                 languageHelp: "Dictation is in Hindi + English (\(languageKeys) switches back to English)",
-                wake: wake, minimize: { [weak self] in self?.minimizeClicked() }, pause: pause)
+                wake: wake, minimize: { [weak self] in self?.minimizeClicked() }, pause: pause, endAvatar: endAvatar)
             host.rootView = content
             guard surface != .hidden else {
                 measure.rootView = content
@@ -252,10 +264,17 @@ extension StatusPill {
         let wake: (@MainActor () -> Void)?
         let minimize: @MainActor () -> Void
         var pause: (@MainActor () -> Void)? = nil
+        var endAvatar: (@MainActor () -> Void)? = nil
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var display: Display { model.display }
-        private var accent: Color { model.dictating ? .mint : (model.mode == .paused ? .gray : .cyan) }
+        private var accent: Color {
+            if model.dictating { return .mint }
+            if model.avatar != nil { return .purple }
+            return model.mode == .paused ? .gray : .cyan
+        }
+
+        private var live: Bool { model.avatar != nil && !model.dictating }
         private var wakeHelp: String {
             ["Click to wake Jarvis", display.mode, display.badge == nil ? nil : languageHelp]
                 .compactMap { $0 }.joined(separator: ". ")
@@ -337,7 +356,11 @@ extension StatusPill {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(display.mode)
-                if surface == .glass, let pause {
+                if live, let endAvatar {
+                    NotchButton(label: "End live session", help: "End the live avatar session.",
+                                action: endAvatar, symbol: "stop.fill")
+                        .frame(width: 28, height: 28)
+                } else if surface == .glass, let pause {
                     NotchButton(label: "Pause listening",
                                 help: model.dictating && !model.isTranscribing
                                     ? "Discard this recording and turn off the microphone." : "Turn off the microphone.",
