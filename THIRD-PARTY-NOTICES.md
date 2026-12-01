@@ -93,6 +93,27 @@ Neither the VibeVoice package nor its weights are bundled in the app; when a com
 locally on the Mac, the supervised `vibevoice_sidecar.py` script runs it unchanged on `127.0.0.1`, and otherwise Live
 avatar falls back to macOS neural speech synthesis (`AVSpeechSynthesizer`).
 
+## Live avatar lip-sync rules (ported)
+
+The Live avatar's English text-to-viseme rules (`Sources/VoiceAssistantApp/Avatar/AvatarTextVisemes.swift`) are ported
+from `lipsync-en.mjs` in [met4citizen/TalkingHead](https://github.com/met4citizen/TalkingHead) (Copyright (c) 2023-2024
+Mika Suominen, MIT License), whose rules are adapted from NRL Report 7948, "Automatic Translation of English Text to
+Phonetics by Means of Letter-to-Sound Rules" (Elovitz, Johnson, McHugh and Shore, 1976). Changes: rewritten in Swift,
+two typos in the rules fixed, an H before a vowel left to that vowel, and different pause lengths.
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Live avatar face (bundled)
 
 | Component | Used for | License |

@@ -212,7 +212,75 @@ extension UIRenderTests {
                     AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
                     "avatar-emma-\(name)")
             }
+
+            // Emma saying "Hello, I'm Jarvis", one picture per viseme, as the text lip-sync drives her.
+            // The 3D human follows the same visemes through its blendshapes.
+            if Renderer.folder != nil {
+                let frames = Self.lipSyncFrames("Hello, I'm Jarvis")
+                for (index, (label, frame)) in frames.enumerated() {
+                    avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                    Renderer.render(
+                        AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                        String(format: "avatar-emma-lipsync-%02d-%@", index, label))
+                }
+                avatar.setEngineStyle(.human3D)
+                for (label, frame) in frames where ["O", "PP", "I"].contains(label) {
+                    avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                    Renderer.render(
+                        AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                        "avatar-3d-lipsync-\(label)")
+                }
+                avatar.setEngineStyle(.photorealisticFace)
+            }
         }
+    }
+
+    /// Expression frames at the middle of each viseme of `text`, spoken at an average pace with a voice that pauses
+    /// at its punctuation, through `TextLipSync` as the app runs it (60 samples a second).
+    private static func lipSyncFrames(_ text: String) -> [(String, AvatarExpressionFrame)] {
+        let secondsPerUnit = 0.075
+        let track = LipsyncEnglish.track(for: text)
+        let lead = 0.1
+        let length = lead + track.totalUnits * secondsPerUnit + 0.1
+        let envelope = (0..<Int(length * 100)).map { frame -> Float in
+            let units = (Double(frame) * 0.01 - lead) / secondsPerUnit
+            guard units >= 0, units < track.totalUnits else { return 0 }
+            let viseme = track.segments[track.index(at: units)].viseme
+            return viseme == .sil ? 0 : viseme.isVowel ? 0.22 : 0.09
+        }
+        var sync = TextLipSync()
+        sync.completeText(text)
+        sync.appendAudio(ScheduledSpeechAudio(start: 0, end: length, envelope: envelope))
+        sync.finishGeneration()
+
+        let centres = track.segments.filter { $0.viseme != .sil }
+            .map { ($0.viseme.code, lead + ($0.start + $0.duration / 2) * secondsPerUnit) }
+        var frames: [(String, AvatarExpressionFrame)] = []
+        var next = 0
+        var time = 0.0
+        while next < centres.count, time < length {
+            let sample = sync.sample(at: time)
+            if time + 0.5 / 60 >= centres[next].1, let sample {
+                let quiet = VisemeProsodyAnalyzer.VisemeSample(
+                    jawOpen: 0, mouthWide: 0, mouthFunnel: 0, mouthPucker: 0, lipPress: 0, browLift: 0.1,
+                    beatImpulse: 0, energy: sample.loudness * 0.6)
+                let mouth = VisemeArticulation.blend(sample, with: quiet)
+                var frame = AvatarExpressionFrame()
+                frame.jawOpen = mouth.jawOpen
+                frame.mouthWide = mouth.mouthWide
+                frame.mouthFunnel = mouth.mouthFunnel
+                frame.mouthPucker = mouth.mouthPucker
+                frame.lipPress = mouth.lipPress
+                frame.mouthSmile = 0.2
+                frame.voiceEnergy = mouth.energy
+                frame.visemes = sample.top(4)
+                frame.visemeConfidence = sample.confidence
+                frames.append((centres[next].0, frame))
+                next += 1
+            }
+            time += 1.0 / 60
+        }
+        return frames
     }
 
     /// Expression frames for Emma's renders: an open vowel, rounded lips, a sibilant, closed lips and a blink.

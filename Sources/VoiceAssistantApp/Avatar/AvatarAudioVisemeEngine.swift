@@ -25,6 +25,11 @@ public struct AvatarExpressionFrame: Equatable, Sendable {
     public var breathingPhase: Float = 0
     public var voiceEnergy: Float = 0
     public var micEnergy: Float = 0
+    /// The words' visemes being spoken (from `TextLipSync`, strongest first, sil left out); empty when only the audio
+    /// drives the mouth.
+    public var visemes: [VisemeWeight] = []
+    /// How much the renderers should follow `visemes` over the audio-only mouth shapes (0…1).
+    public var visemeConfidence: Float = 0
 
     public init() {}
 }
@@ -387,14 +392,17 @@ final class PlaybackVisemeTimeline: @unchecked Sendable {
     private var cursorEndTime: Double = 0
     private let sampleRate: Double = 24_000
 
-    func enqueue(samples: [Float], now: Double) {
-        guard !samples.isEmpty else { return }
-        lock.withLock {
+    /// Queues `samples` after what's already playing; when they'll play (start, end), or nil for nothing.
+    @discardableResult
+    func enqueue(samples: [Float], now: Double) -> (start: Double, end: Double)? {
+        guard !samples.isEmpty else { return nil }
+        return lock.withLock {
             let start = max(now, cursorEndTime)
             let duration = Double(samples.count) / sampleRate
             let end = start + duration
             chunks.append(ScheduledChunk(startTime: start, endTime: end, samples: samples))
             cursorEndTime = end
+            return (start, end)
         }
     }
 
@@ -567,28 +575,36 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
         player?.play()
     }
 
-    /// Enqueues 24 kHz mono signed 16-bit PCM audio bytes for gapless playback and lip-sync.
-    public func enqueuePCM16(_ data: Data, sampleRate: Double = 24_000) {
+    /// Enqueues 24 kHz mono signed 16-bit PCM audio bytes for gapless playback and lip-sync; when they'll play.
+    @discardableResult
+    public func enqueuePCM16(_ data: Data, sampleRate: Double = 24_000) -> ScheduledSpeechAudio? {
         let floatSamples = AvatarPCM.int16DataToFloat32(data)
-        enqueueFloatSamples(floatSamples, sampleRate: sampleRate)
+        return enqueueFloatSamples(floatSamples, sampleRate: sampleRate)
     }
 
-    /// Enqueues mono Float32 samples (resampled to 24 kHz if needed) onto the speaker and viseme timeline.
-    public func enqueueFloatSamples(_ samples: [Float], sampleRate: Double = 24_000) {
-        guard !samples.isEmpty else { return }
+    /// Enqueues mono Float32 samples (resampled to 24 kHz if needed) onto the speaker and viseme timeline; when they'll
+    /// play on the speaker clock (`now()`), with their loudness envelope for the text lip-sync.
+    @discardableResult
+    public func enqueueFloatSamples(_ samples: [Float], sampleRate: Double = 24_000) -> ScheduledSpeechAudio? {
+        guard !samples.isEmpty else { return nil }
         let normalized = abs(sampleRate - Self.outputSampleRate) < 1.0
             ? samples
             : AvatarPCM.resample(samples, from: sampleRate, to: Self.outputSampleRate)
-        guard !normalized.isEmpty else { return }
-
-        timeline.enqueue(samples: normalized, now: Self.now())
+        guard !normalized.isEmpty,
+              let slot = timeline.enqueue(samples: normalized, now: Self.now())
+        else {
+            return nil
+        }
+        let scheduled = ScheduledSpeechAudio(
+            start: slot.start, end: slot.end,
+            envelope: ScheduledSpeechAudio.envelope(of: normalized, sampleRate: Self.outputSampleRate))
 
         guard let player = lock.withLock({ playerNode }),
               let buffer = AVAudioPCMBuffer(
                   pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(normalized.count)),
               let channel = buffer.floatChannelData?[0]
         else {
-            return
+            return scheduled
         }
         buffer.frameLength = AVAudioFrameCount(normalized.count)
         normalized.withUnsafeBufferPointer { ptr in
@@ -609,6 +625,7 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
                 self.onPlaybackFinished?()
             }
         }
+        return scheduled
     }
 
     public func currentVisemeSlice() -> [Float] {

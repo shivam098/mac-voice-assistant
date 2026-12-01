@@ -43,10 +43,13 @@ public struct EmmaFaceState: Equatable, Sendable {
     }
 }
 
-/// Maps the avatar's per-frame expression (from `VisemeProsodyAnalyzer` + `HumanMotionSynthesizer`) onto Emma's atlas,
-/// following copilot-cli-avatar's articulatory model: the jaw opening drives how far the face departs from the neutral
-/// portrait (AA mid/full), lip rounding and spreading steer the shape (O, U, I, E) as capped modifiers, sibilants
-/// show teeth together (SS) and lip presses close the mouth (PP). The top four tiles are blended in the shader.
+/// Maps the avatar's per-frame expression onto Emma's atlas. When the words being spoken are known (`frame.visemes`,
+/// from `TextLipSync`), each viseme shows its own tile: PP 1, FF 2, TH 3, DD/nn 4, kk 5, SS 6, CH/RR 7, I 8, E 9,
+/// aa 10/11 by how open the jaw is, O 12, U 13, the vowels fuller the louder the voice. Otherwise (and for whatever the
+/// text's confidence leaves) it follows copilot-cli-avatar's articulatory model of the audio-only analysis: the jaw
+/// opening drives how far the face departs from the neutral portrait (AA mid/full), lip rounding and spreading steer
+/// the shape (O, U, I, E) as capped modifiers, sibilants show teeth together (SS) and lip presses close the mouth (PP).
+/// The top four tiles are blended in the shader.
 public enum EmmaVisemeMapper {
     public static let maxBlendTiles = 4
 
@@ -106,6 +109,67 @@ public enum EmmaVisemeMapper {
     }
 
     private static func articulate(_ frame: AvatarExpressionFrame) -> Articulation {
+        let audio = articulateAudio(frame)
+        let confidence = clamp(frame.visemeConfidence, 0, 1)
+        guard confidence > 0, !frame.visemes.isEmpty else { return audio }
+        let text = articulateWords(frame)
+        var weights = audio.weights
+        for index in weights.indices {
+            weights[index] = confidence * text.weights[index] + (1 - confidence) * audio.weights[index]
+            if weights[index] < 0.002 {
+                weights[index] = 0
+            }
+        }
+        return Articulation(weights: weights, jawOpen: confidence * text.jawOpen + (1 - confidence) * audio.jawOpen)
+    }
+
+    /// Emma's tile for each spoken viseme (aa is split between AA mid and full by the jaw).
+    static func tile(for viseme: OculusViseme) -> EmmaTile {
+        switch viseme {
+        case .sil: return .neutral
+        case .pp: return .pp
+        case .ff: return .ff
+        case .th: return .th
+        case .dd, .nn: return .dd
+        case .kk: return .kk
+        case .ss: return .ss
+        case .ch, .rr: return .chRR
+        case .i: return .i
+        case .e: return .e
+        case .aa: return .aaMid
+        case .o: return .o
+        case .u: return .u
+        }
+    }
+
+    private static func articulateWords(_ frame: AvatarExpressionFrame) -> Articulation {
+        var w = [Float](repeating: 0, count: EmmaTile.allCases.count)
+        let open = clamp(frame.jawOpen, 0, 1)
+        // Quiet vowels open less; consonant shapes are about the lips and tongue, not loudness.
+        let vowelGain = 0.6 + 0.4 * smoothstep(0.05, 0.45, frame.voiceEnergy)
+        for entry in frame.visemes where entry.weight > 0 {
+            let weight = clamp(entry.weight, 0, 1)
+            switch entry.viseme {
+            case .sil:
+                continue
+            case .aa:
+                let full = smoothstep(0.55, 0.9, open) * 0.75
+                w[EmmaTile.aaMid.rawValue] += weight * vowelGain * (1 - full)
+                w[EmmaTile.aaFull.rawValue] += weight * vowelGain * full
+            case .e, .i, .o, .u:
+                w[tile(for: entry.viseme).rawValue] += weight * vowelGain
+            case .ff:
+                // The atlas's FF keeps the lips together; a little of SS shows the upper teeth on the lower lip.
+                w[EmmaTile.ff.rawValue] += weight * 0.7
+                w[EmmaTile.ss.rawValue] += weight * 0.3
+            default:
+                w[tile(for: entry.viseme).rawValue] += weight
+            }
+        }
+        return Articulation(weights: w, jawOpen: clamp(open * 1.1, 0, 1))
+    }
+
+    private static func articulateAudio(_ frame: AvatarExpressionFrame) -> Articulation {
         var w = [Float](repeating: 0, count: EmmaTile.allCases.count)
         // The analyzer's jaw rarely exceeds ~0.75 on loud vowels; stretch it so AA_FULL is reachable.
         let open = clamp(frame.jawOpen * 1.3, 0, 1)
