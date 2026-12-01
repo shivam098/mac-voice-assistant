@@ -1715,11 +1715,16 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         let replyStarted = ProcessInfo.processInfo.systemUptime
         let reply: String
         let source: String
-        if let directToolReply = await toolBridge.tryHandleDirectLocalIntent(
-            userText, enableMac: currentSettings.enableMacTools)
-        {
+        let direct = await toolBridge.handleDirectLocalIntent(userText, enableMac: currentSettings.enableMacTools)
+        if case .handled(let directToolReply) = direct {
             reply = directToolReply
             source = "action"
+        } else if case .failed(let why) = direct {
+            // A quick action that couldn't be done isn't handed to the chat brain, which can only talk ("Opening
+            // Edge…" with nothing opened): Copilot CLI, which can act, tries it; else Jarvis says what went wrong.
+            let retried = await retryWithCopilot(userText, why, currentSettings)
+            reply = retried.0
+            source = retried.1
         } else if let replies {
             let past = stateLock.withLock { history }
             let toCLI = currentSettings.enableCLIAgentTools && AvatarReplyRouter.wantsCopilotCLI(userText)
@@ -1753,6 +1758,17 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         // Try streaming via local VibeVoice-Realtime-0.5B on MPS first; fall back to macOS neural voice if unavailable
         let voicePreset = stateLock.withLock { settings.vibeVoicePreset }
         var spokeViaVibeVoice = false
+        if Self.isWarmingUp(sidecar.status) {
+            // VibeVoice is still loading (about 10–45 s after the session starts): wait for it rather than speak in
+            // the robotic macOS voice; only a VibeVoice that can't start falls back to it.
+            onEvent?(.replySource("warming up the voice"))
+            onEvent?(.stateChanged(.thinking))
+            let ready = await sidecar.ensureStarted()
+            Log.info("avatar speech: waited for vibevoice (\(Self.isWarmingUp(ready) ? "still loading" : "done"))")
+            guard !Task.isCancelled, stateLock.withLock({ isConnected }) else { return }
+            onEvent?(.stateChanged(.speaking))
+        }
+
         if case .ready = sidecar.status {
             do {
                 spokeViaVibeVoice = try await sidecar.streamSpeech(
@@ -1778,6 +1794,47 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
 
         if !Task.isCancelled && stateLock.withLock({ isConnected }) {
             onEvent?(.stateChanged(.idle))
+        }
+    }
+
+    /// Copilot CLI does what a quick action couldn't ("open the Edge browser"), with the conversation so far; without
+    /// it, or when it fails, the chat brain answers knowing the action wasn't done (so it doesn't claim it was), and
+    /// without a brain the reply says why.
+    private func retryWithCopilot(
+        _ userText: String, _ why: String, _ settings: AvatarSettings
+    ) async -> (String, String) {
+        let honest = "Sorry, I couldn't do that. \(why)"
+        guard let replies else { return (honest, "action-failed") }
+        let past = stateLock.withLock { history }
+        if settings.enableCLIAgentTools {
+            onEvent?(.replySource("Copilot CLI"))
+            let prompt = AvatarReplyService.cliPrompt(userText, past, settings) + """
+
+                Jarvis couldn't do this itself (\(why)). If it's something to do on this Mac, such as opening an app or                 a website, do it now and say what you did; otherwise just answer.
+                """
+            if let (text, source) = try? await replies.askCopilot(prompt) {
+                let spoken = AvatarReplyService.spoken(text)
+                if !spoken.isEmpty {
+                    return (spoken, source.rawValue)
+                }
+            }
+        }
+
+        guard !Task.isCancelled else { return (honest, "action-failed") }
+        var chatOnly = settings
+        chatOnly.enableCLIAgentTools = false
+        onEvent?(.replySource("Local brain"))
+        let note = " (Jarvis couldn't do this: \(why) Say so honestly; don't claim it was done.)"
+        let answer = await replies.reply(to: userText + note, history: past, settings: chatOnly)
+        return answer.source == .none ? (honest, "action-failed") : (answer.text, answer.source.rawValue)
+    }
+
+    /// VibeVoice isn't ready yet but may become so (not installed, or failed: it won't).
+    static func isWarmingUp(_ status: VibeVoiceSidecarSupervisor.Status) -> Bool {
+        switch status {
+        case .stopped, .starting: return true
+        // An install takes minutes and runs its own start when it's done.
+        case .installing, .ready, .fallbackSystemVoice: return false
         }
     }
 

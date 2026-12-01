@@ -662,8 +662,8 @@ public final class CommandParser {
         return nil
     }
 
-    /// "up a new notepad window" is "notepad".
-    static func cleanAppName(_ app: String) -> String {
+    /// "up a new notepad window" is "notepad" (`app` normalized: `TranscriptText.normalize`).
+    public static func cleanAppName(_ app: String) -> String {
         var app = app
         for article in ["up ", "the ", "my ", "a ", "an ", "new ", "a new ", "another "]
         where DotNet.startsWith(app, article) {

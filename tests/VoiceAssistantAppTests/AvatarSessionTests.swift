@@ -45,6 +45,39 @@ final class AvatarSessionTests: XCTestCase {
         XCTAssertEqual(desktop.opened, ["Visual Studio Code"])
     }
 
+    /// "Open the Edge browser" and "open the App Store" open the app, as Jarvis's own commands take app names; an app
+    /// that isn't there is reported as a failed action, not handed to the chat brain to pretend.
+    func testAppNamesWithArticlesAndAppWordsOpenAndMissingAppsFail() async {
+        let desktop = FakeDesktop()
+        let edge = AppEntry(name: "Microsoft Edge", aliases: ["edge"], launch: "com.microsoft.edgemac")
+        let store = AppEntry(name: "App Store", aliases: [], launch: "com.apple.AppStore")
+        let bridge = AvatarToolBridge(desktop: desktop, apps: [edge, store], board: nil, cliRunner: { _ in "CLI" })
+
+        let browser = await bridge.handleDirectLocalIntent("Open the Edge browser.", enableMac: true)
+        let appStore = await bridge.handleDirectLocalIntent("Can you open the App Store?", enableMac: true)
+        XCTAssertEqual(desktop.opened, ["Microsoft Edge", "App Store"])
+        guard case .handled = browser, case .handled = appStore else {
+            return XCTFail("both should open: \(String(describing: browser)), \(String(describing: appStore))")
+        }
+
+        let missing = await bridge.handleDirectLocalIntent("Open Zzyzx Studio", enableMac: true)
+        guard case .failed = missing else { return XCTFail("a missing app is a failed action: \(String(describing: missing))") }
+        let chat = await bridge.handleDirectLocalIntent("Tell me a joke", enableMac: true)
+        XCTAssertNil(chat)
+        let language = await bridge.handleDirectLocalIntent("Switch to Spanish", enableMac: true)
+        XCTAssertNil(language, "“switch to …” that isn't an app is conversation, not a failed action")
+    }
+
+    /// A turn waits for VibeVoice only while it's starting; an install (minutes) or a failed start uses the macOS
+    /// voice.
+    func testOnlyAStartingVoiceIsWaitedFor() {
+        XCTAssertTrue(LocalVibeVoiceBackend.isWarmingUp(.starting))
+        XCTAssertTrue(LocalVibeVoiceBackend.isWarmingUp(.stopped))
+        XCTAssertFalse(LocalVibeVoiceBackend.isWarmingUp(.installing("Setting up")))
+        XCTAssertFalse(LocalVibeVoiceBackend.isWarmingUp(.fallbackSystemVoice("not installed")))
+        XCTAssertFalse(LocalVibeVoiceBackend.isWarmingUp(.ready(port: 1, device: "MPS")))
+    }
+
     /// The status follows the session: speaking while audio plays, thinking with who answers, the running action,
     /// and listening or waiting for "Hey Jarvis" by conversation mode.
     @MainActor

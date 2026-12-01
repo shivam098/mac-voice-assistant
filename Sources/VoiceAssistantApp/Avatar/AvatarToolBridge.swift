@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ThumbFreeCore
 import VoiceAssistantBoard
 import VoiceAssistantCore
 import VoiceAssistantMac
@@ -231,7 +232,23 @@ public final class AvatarToolBridge: @unchecked Sendable {
     /// Fast-path local intent router for Local VibeVoice mode so common spoken Mac/Board commands execute immediately
     /// and return a natural human spoken confirmation. Returns nil when conversational LLM handling should run instead.
     public func tryHandleDirectLocalIntent(_ utterance: String, enableMac: Bool) async -> String? {
+        if case .handled(let reply) = await handleDirectLocalIntent(utterance, enableMac: enableMac) {
+            return reply
+        }
+
+        return nil
+    }
+
+    /// What a quick action did with `utterance`: handled it (the spoken confirmation), tried and failed (why: "open
+    /// the Edge browser" when there's no such app), or nil when it isn't one.
+    public enum DirectIntentResult: Equatable, Sendable {
+        case handled(String)
+        case failed(String)
+    }
+
+    public func handleDirectLocalIntent(_ utterance: String, enableMac: Bool) async -> DirectIntentResult? {
         guard enableMac else { return nil }
+        var openFailure: String?
         let trimmed = Self.command(from: utterance)
         let lower = trimmed.lowercased()
 
@@ -249,7 +266,12 @@ public final class AvatarToolBridge: @unchecked Sendable {
                 enableMac: enableMac,
                 enableCLI: false)
             if !result.hasPrefix("Tool error:") {
-                return result
+                return .handled(result)
+            }
+
+            // "switch to Spanish" isn't an app that's missing: only "open/launch/bring up" fail as an action.
+            if !lower.hasPrefix("switch to ") {
+                openFailure = String(result.dropFirst("Tool error:".count)).trimmingCharacters(in: .whitespaces)
             }
         }
 
@@ -257,63 +279,63 @@ public final class AvatarToolBridge: @unchecked Sendable {
             from: trimmed,
             prefixes: ["remind me to ", "add a reminder to ", "set a reminder to ", "remind me "])
         {
-            return await execute(
+            return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "add", "list": "reminders", "text": reminderText],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
         if let ideaText = Self.extractPrefix(
             from: trimmed,
             prefixes: ["add to my ideas ", "add an idea ", "save idea ", "note down "])
         {
-            return await execute(
+            return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "add", "list": "ideas", "text": ideaText],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
         if let todoText = Self.extractPrefix(
             from: trimmed,
             prefixes: ["add to my todo ", "add to my to-do ", "add todo ", "add task "])
         {
-            return await execute(
+            return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "add", "list": "todo", "text": todoText],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
         if lower.contains("show my reminders") || lower.contains("what are my reminders") {
-            return await execute(
+            return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "list", "list": "reminders"],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
         if lower.contains("show my idea board") || lower.contains("open idea board") || lower.contains("show my ideas") {
-            return await execute(
+            return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "open", "list": "ideas"],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
         if let searchQuery = Self.extractPrefix(
             from: trimmed,
             prefixes: ["search the web for ", "search google for ", "look up on the web "])
         {
-            return await execute(
+            return .handled(await execute(
                 name: "open_url_or_search",
                 arguments: ["query_or_url": searchQuery],
                 enableMac: enableMac,
-                enableCLI: false)
+                enableCLI: false))
         }
 
-        return nil
+        return openFailure.map { .failed($0) }
     }
 
     // MARK: Individual Tool Implementations
@@ -323,7 +345,13 @@ public final class AvatarToolBridge: @unchecked Sendable {
         if rawName.contains("/") || rawName.contains("\\") || rawName.contains("..") || rawName.contains("\0") {
             throw ToolError("Invalid application name '\(rawName)'.")
         }
-        if case .found(let entry) = catalog.resolve(rawName), let desktop {
+        // "the App Store", "the Edge browser": as Jarvis's own commands take app names.
+        let cleaned = CommandParser.cleanAppName(TranscriptText.normalize(rawName))
+        let resolved: AppResolution = {
+            if case .found = catalog.resolve(rawName) { return catalog.resolve(rawName) }
+            return cleaned.isEmpty ? .notFound : catalog.resolve(cleaned)
+        }()
+        if case .found(let entry) = resolved, let desktop {
             let res = try await desktop.openOrActivate(entry, newWindow: false)
             if res.success {
                 return res.message.isEmpty ? "Opened \(entry.name)." : res.message

@@ -119,7 +119,7 @@ public struct AvatarSettings: Codable, Equatable, Sendable {
         openAIVoice: String = "marin",
         geminiModel: String = "models/gemini-2.5-flash-native-audio-preview-12-2025",
         geminiVoice: String = "Puck",
-        vibeVoicePreset: String = "en-Carter_man",
+        vibeVoicePreset: String = "en-Emma_woman",
         personaInstructions: String = AvatarSettings.defaultInstructions,
         enableMacTools: Bool = true,
         enableCLIAgentTools: Bool = true,
