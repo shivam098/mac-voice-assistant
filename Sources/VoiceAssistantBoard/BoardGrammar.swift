@@ -209,7 +209,7 @@ public enum BoardGrammar {
         + #"|to[\s\-]?do(?:\s+list)?|to[\s\-]?dos|todos?|task\s+list|tasks|reminders?(?:\s+list)?|notes?)"#
 
     // Recognisers often start a phrase with a joining or filler word ("and add to my reminders …", "um, can you …").
-    private static let lead: String =
+    static let lead: String =
         #"^(?:(?:please|okay|ok|so|and|also|now|then|um|uh|oh|hey|alright|right)[\s,.]+"#
         + #"|(?:can|could|would|will)\s+you(?:\s+please)?[\s,]+)*"#
 

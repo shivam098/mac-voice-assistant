@@ -236,7 +236,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
         // The UI listens before anything is told, so the notices of what follows reach it as they're sent.
         let ui = makeUI(host, settings, board)
         self.ui = ui
-        registerHotkeys(settings, host)
+        registerHotkeys(settings, host, ui)
         if settings.pushToTalk {
             installDictationKeys(settings)
         }
@@ -336,11 +336,17 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     // MARK: Keys
 
-    /// C#'s `TryRegister` for the three hotkeys, as the Mac registers them (`AppSettings.macHotkey`).
-    private func registerHotkeys(_ settings: AppSettings, _ host: AssistantHost) {
+    /// C#'s `TryRegister` for the three hotkeys, as the Mac registers them (`AppSettings.macHotkey`), and the Mac's
+    /// quick-capture hotkey, which opens Quick Entry (none when it's empty).
+    private func registerHotkeys(_ settings: AppSettings, _ host: AssistantHost, _ ui: AppUI) {
         register(settings.macHotkey, "pause/resume") { host.toggleListening() }
         register(settings.macPasteLastHotkey, "paste last dictation") { host.pasteLastTranscript() }
         register(settings.macDictationLanguageHotkey, "switch dictation language") { host.toggleDictationLanguage() }
+        if !settings.macQuickCaptureHotkey.isEmpty {
+            register(settings.macQuickCaptureHotkey, "quick capture") { [weak ui] in
+                MainActor.assumeIsolated { ui?.showQuickEntry() }
+            }
+        }
     }
 
     /// Registers one of the hotkeys, telling the UI when another app has it or settings.json's chord can't be read (a

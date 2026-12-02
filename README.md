@@ -28,7 +28,11 @@ only when you add your own API key and start an avatar session).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
   Tuesday").
-- **Idea board.** "Add renew passport to my to-do list", "remind me to call mom tomorrow at 5 pm".
+- **Idea board.** "Add renew passport to my to-do list", "remind me to call mom tomorrow at 5 pm" (read back as
+  "Reminder set for Fri 4 Dec, 5:00 PM"; within 20 seconds "no, 6 pm" or "make it Friday" moves it, and "undo that"
+  within 10 seconds takes back anything just saved). ⌃⇧N, or Quick capture… in the menu bar, opens Quick Entry: type a
+  note and a time like "tomorrow 5 pm", ⏎ saves to the Inbox, ⌘⏎ to Today. Reminder cards snooze 10 min, 1 hour or
+  until tomorrow 9 AM.
 - **AI brain.** Requests the commands don't cover ("open the MrBeast video on YouTube", "open Photo Booth and then
   capture the photo", "reply thanks to Rahul on WhatsApp") are planned by an on-device language model on your Mac
   (Qwen3 4B by default, or Qwen3 8B in Settings), reading window controls and the app's menu bar, with a 10-second

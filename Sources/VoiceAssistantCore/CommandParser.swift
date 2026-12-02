@@ -473,6 +473,19 @@ public final class CommandParser {
         }
     }
 
+    /// What was said after the wake word or the command prefix, as transcribed (capitals and punctuation kept); all
+    /// of it when neither starts it. For follow-ups the controller reads itself ("no, 6 pm" after a reminder).
+    public func addressedText(_ transcript: String?) -> String {
+        let cleaned = TranscriptText.clean(transcript)
+        var normalized = TranscriptText.normalize(cleaned)
+        let before = normalized
+        if !tryStripWakeWord(&normalized) {
+            _ = tryStripPrefix(&normalized)
+        }
+
+        return Self.dropLeadingWords(cleaned, Self.wordCount(before) - Self.wordCount(normalized))
+    }
+
     /// A cheap check in standby: could this rough transcript hold the wake word? Lenient on purpose (a false yes only
     /// costs a full transcription; a false no ignores the user): any word, or two neighbouring words joined, within a
     /// small edit distance of a wake word's name ("jarvis", "jervis", "jar vis", "jarvi").

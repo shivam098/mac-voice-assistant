@@ -424,4 +424,119 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertEqual(dictated("Call the bank tomorrow at 11 am.")?.triaged, false)
         XCTAssertEqual(dictated("Add to my ideas, offline mode.")?.triaged, true)
     }
+
+    // MARK: Undo, corrections and missed reminders (phase 3)
+
+    func testOnlyARecentCaptureCanBeUndoneOnce() throws {
+        let clock = TestClock(now)
+        let board = try BoardStore(path: boardPath, extrasPath: extrasPath, clock: { clock.value }, timeZone: india)
+        try board.add(.ideas, "Typed on the board")
+        XCTAssertNil(board.recentCapture(within: BoardStore.undoWindow), "typing on the board isn't a capture")
+
+        let first = try board.capture(.ideas, "First", due: nil, as: BoardCapture(source: .voice, notes: "Notes"))
+        clock.value = now.addingTimeInterval(11)
+        XCTAssertNil(try board.undoLastCapture(within: BoardStore.undoWindow), "too late")
+        XCTAssertEqual(board.recentCapture(within: BoardStore.correctionWindow)?.item.id, first.id)
+
+        let second = try board.capture(.todo, "Second", due: nil, as: BoardCapture(source: .quickEntry))
+        XCTAssertEqual(board.recentCapture(within: BoardStore.undoWindow)?.at, clock.value)
+        XCTAssertEqual(try board.undoLastCapture(within: BoardStore.undoWindow)?.id, second.id)
+        XCTAssertNil(board.entry(second.id))
+        XCTAssertNil(try board.undoLastCapture(within: BoardStore.undoWindow), "only once")
+        XCTAssertEqual(try store().items.map(\.text).sorted(), ["First", "Typed on the board"])
+        XCTAssertFalse(try fileText(extrasPath).contains(second.id), "its extras went with it")
+    }
+
+    func testRescheduleMovesTheTimeAndRemindsAgain() throws {
+        let board = try memoryStore()
+        let item = try board.capture(
+            .reminders, "Call mom", due: moment(2026, 12, 3, 9), as: BoardCapture(stage: .anytime, source: .voice))
+        try board.markNotified(item.id, missed: true)
+        XCTAssertEqual(board.entry(item.id)?.extras.missed, true)
+
+        let moved = try board.reschedule(item.id, to: moment(2026, 12, 3, 18))
+        XCTAssertEqual(moved?.due, moment(2026, 12, 3, 18))
+        XCTAssertEqual(moved?.notified, false)
+        XCTAssertEqual(board.entry(item.id)?.extras.missed, false, "it hasn't been missed at its new time")
+        XCTAssertNil(try board.reschedule("gone", to: now))
+    }
+
+    func testAMissedReminderIsKeptAndShown() throws {
+        let board = try store()
+        let missed = try board.add(.reminders, "Call mom", due: moment(2026, 12, 3, 8))
+        let onTime = try board.add(.reminders, "Stretch", due: moment(2026, 12, 3, 9, 59))
+        try board.markNotified(missed.id, missed: true)
+        try board.markNotified(onTime.id, missed: false)
+
+        let again = try store()
+        XCTAssertEqual(again.entry(missed.id)?.extras.missed, true)
+        XCTAssertEqual(again.entry(missed.id)?.item.notified, true)
+        XCTAssertEqual(again.entry(onTime.id)?.extras.missed, false)
+        XCTAssertEqual(again.views().missed().map(\.id), [missed.id])
+        XCTAssertEqual(again.views().counts.missed, 1)
+        XCTAssertTrue(try fileText(extrasPath).contains(#""missed" : true"#))
+
+        // Done, it's no longer missed; snoozed, it hasn't been missed at its new time.
+        try again.setDone(missed.id, true)
+        XCTAssertEqual(again.views().missed(), [])
+        try again.setDone(missed.id, false)
+        try again.snooze(missed.id, until: moment(2026, 12, 3, 11))
+        XCTAssertEqual(again.entry(missed.id)?.extras.missed, false)
+    }
+
+    // MARK: Follow-ups to a capture in the grammar
+
+    func testUndoPhrases() {
+        for said in ["Undo that.", "undo", "No, scratch that", "Delete it.", "Remove the last note", "Take that back"] {
+            XCTAssertTrue(BoardGrammar.isUndo(said), said)
+            XCTAssertEqual(BoardGrammar.followUp(said, due: nil, now: now, timeZone: india), .undo, said)
+        }
+
+        for said in ["cancel", "delete the file", "undo the last edit in the document", "no"] {
+            XCTAssertFalse(BoardGrammar.isUndo(said), said)
+        }
+    }
+
+    func testCorrectionsKeepWhatIsntSaid() {
+        // A reminder for today 5 pm, corrected at 10 am.
+        let due = moment(2026, 12, 3, 17)
+        func corrected(_ said: String) -> Date? { BoardGrammar.correctedDue(said, from: due, now: now, timeZone: india) }
+        XCTAssertEqual(corrected("No, 6 pm."), moment(2026, 12, 3, 18))
+        XCTAssertEqual(corrected("no, at 6"), moment(2026, 12, 3, 18), "still the evening")
+        XCTAssertEqual(corrected("No, 6"), moment(2026, 12, 3, 18))
+        XCTAssertEqual(corrected("Actually 6:30 pm"), moment(2026, 12, 3, 18, 30))
+        XCTAssertEqual(corrected("No, 9 am"), moment(2026, 12, 4, 9), "9 am today has passed")
+        XCTAssertEqual(corrected("Make it Friday"), moment(2026, 12, 4, 17), "keeps the time of day")
+        XCTAssertEqual(corrected("no, make it Saturday instead"), moment(2026, 12, 5, 17))
+        XCTAssertEqual(corrected("Change it to tomorrow at 9"), moment(2026, 12, 4, 9))
+        XCTAssertEqual(corrected("move it to Saturday at 8 pm"), moment(2026, 12, 5, 20))
+        XCTAssertEqual(corrected("Actually in 20 minutes"), now.addingTimeInterval(20 * 60))
+        XCTAssertEqual(
+            BoardGrammar.followUp("no, 6 pm", due: due, now: now, timeZone: india), .reschedule(moment(2026, 12, 3, 18)))
+
+        for said in ["no", "6 pm", "Actually open Safari", "make it louder", "No, the other one", "set a timer"] {
+            XCTAssertNil(corrected(said), said)
+        }
+
+        XCTAssertNil(BoardGrammar.followUp("no, 6 pm", due: nil, now: now, timeZone: india), "no reminder to move")
+    }
+
+    func testTimeOnlyAndTheReadBack() {
+        XCTAssertEqual(BoardGrammar.timeOnly("tomorrow 5 pm", now: now, timeZone: india), moment(2026, 12, 4, 17))
+        XCTAssertEqual(BoardGrammar.timeOnly("5", now: now, timeZone: india), moment(2026, 12, 3, 17))
+        XCTAssertEqual(BoardGrammar.timeOnly("on Friday", now: now, timeZone: india), moment(2026, 12, 4, 9))
+        XCTAssertNil(BoardGrammar.timeOnly("call mom tomorrow", now: now, timeZone: india))
+        XCTAssertNil(BoardGrammar.timeOnly("", now: now, timeZone: india))
+        XCTAssertEqual(ReminderTime.describe(moment(2026, 12, 4, 17), timeZone: india), "Fri 4 Dec, 5:00 PM")
+        XCTAssertEqual(ReminderTime.describe(moment(2026, 12, 3, 9, 5), timeZone: india), "Thu 3 Dec, 9:05 AM")
+    }
+}
+
+/// A clock a test moves.
+private final class TestClock {
+    var value: Date
+
+    init(_ value: Date) {
+        self.value = value
+    }
 }

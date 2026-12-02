@@ -308,6 +308,97 @@ final class AppUITests: XCTestCase {
         await rig.close()
     }
 
+    /// The menu's Quick capture… opens Quick Entry (made once); ⏎ saves to the Inbox, ⌘⏎ to Today, and the status line
+    /// says where. For 10 seconds the menu offers Undo last capture, which takes it off the board.
+    @MainActor
+    func testQuickCaptureSavesAndTheMenuCanUndoIt() async throws {
+        let now = Locked(Date(timeIntervalSince1970: 1_800_000_000))
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let rig = try AppUIRig(board: board)
+        rig.makeUI()
+        let menu = rig.menuBar.menu
+        let model = rig.ui.quickEntryModel
+        menu.click(menu.quickCapture)
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [true])
+
+        model.draft.title = "Book Goa flights"
+        model.draft.notes = "Long weekend"
+        model.save(today: false)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.inbox])
+        XCTAssertEqual(board.entries.first?.extras.source, .quickEntry)
+        XCTAssertEqual(board.entries.first?.extras.notes, "Long weekend")
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [false], "it closes, ready for the next note")
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        let said = await rig.until { rig.window.statuses.contains("Saved to Inbox: “Book Goa flights”.") }
+        XCTAssertTrue(said, "\(rig.window.statuses)")
+
+        menu.menuNeedsUpdate(menu.menu)
+        XCTAssertFalse(menu.undoCapture.isHidden)
+        menu.click(menu.undoCapture)
+        XCTAssertEqual(board.items, [])
+        let removed = await rig.until { rig.window.statuses.contains("Removed “Book Goa flights” from your board.") }
+        XCTAssertTrue(removed)
+
+        // ⌘⏎: Today. Ten seconds on, there's no Undo any more.
+        rig.ui.showQuickEntry()
+        XCTAssertEqual(rig.quickEntries.map(\.shows), [2])
+        model.draft = QuickEntryDraft(title: "Call the bank", kind: .task)
+        model.save(today: true)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.today])
+        now.update { $0 = $0.addingTimeInterval(11) }
+        menu.prepare()
+        XCTAssertTrue(menu.undoCapture.isHidden)
+
+        // Esc drops the draft.
+        model.draft.title = "Never mind"
+        model.cancel()
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        XCTAssertEqual(board.items.count, 1)
+        await rig.close()
+    }
+
+    /// What Quick Entry saves: ⏎ to the Inbox, or with a time, a reminder scheduled already; ⌘⏎ to Today; the kind
+    /// picks the list. The time is shown as read before it's saved, and words that aren't a time can't be saved.
+    @MainActor
+    func testQuickEntrySavesWhereItsKeysSay() throws {
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        // Thursday 3 Dec 2026, 10:00 in India.
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let board = try BoardStore(path: nil, clock: { now }, timeZone: india)
+        let model = QuickEntryModel(clock: { now }, timeZone: india)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "tomorrow 5 pm")
+        XCTAssertEqual(model.resolvedWhen, "Fri 4 Dec, 5:00 PM")
+        XCTAssertEqual(model.saveLabel, "Set reminder")
+        let reminder = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(reminder.message, "Reminder set for Fri 4 Dec, 5:00 PM: “Call mom”.")
+        XCTAssertEqual(reminder.item.list, .reminders)
+        XCTAssertEqual(reminder.item.due, calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 17)))
+        XCTAssertEqual(board.entry(reminder.item.id)?.extras.stage, .anytime)
+
+        let idea = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "A voice game", kind: .idea), today: true, on: board, now: now, timeZone: india))
+        XCTAssertEqual(idea.message, "Saved to Today: “A voice game”.")
+        XCTAssertEqual(idea.item.list, .ideas)
+        XCTAssertEqual(board.entry(idea.item.id)?.extras.stage, .today)
+        XCTAssertEqual(board.views().today().map(\.id), [idea.item.id], "tomorrow's reminder is in Upcoming")
+
+        let brainstorm = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "Pricing", kind: .brainstorm), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(brainstorm.item.list, .brainstorm)
+        XCTAssertEqual(board.entry(brainstorm.item.id)?.extras.stage, .inbox)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "whenever")
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertTrue(model.whenUnreadable)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(try QuickEntry.save(QuickEntryDraft(title: "  "), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 3)
+    }
+
     /// At launch the window opens at Home, unless the app started in the background with nothing to ask: Windows shows
     /// it unless started in the background, and a Mac also opens it while a permission is missing, for Home to ask.
     @MainActor
@@ -450,6 +541,7 @@ final class AppUIRig {
     private(set) var cards: [CardRecorder] = []
     private(set) var sounds = 0
     private(set) var quits = 0
+    private(set) var quickEntries: [QuickEntryRecorder] = []
 
     /// - Parameter board: The idea board; an empty one in memory by default.
     init(brain: FakeBrain? = nil, board: BoardStore? = nil) throws {
@@ -550,7 +642,28 @@ final class AppUIRig {
             quit: { [weak self] in
                 self?.quits += 1
             },
-            badges: { badges })
+            badges: { badges },
+            quickEntry: { [weak self] _ in
+                let entry = QuickEntryRecorder()
+                self?.quickEntries.append(entry)
+                return entry
+            })
+    }
+}
+
+/// Quick Entry's panel: whether it's open.
+@MainActor
+final class QuickEntryRecorder: QuickEntryShowing {
+    private(set) var isVisible = false
+    private(set) var shows = 0
+
+    func show() {
+        isVisible = true
+        shows += 1
+    }
+
+    func close() {
+        isVisible = false
     }
 }
 

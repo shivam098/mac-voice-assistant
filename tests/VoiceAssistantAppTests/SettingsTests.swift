@@ -176,7 +176,8 @@ final class SettingsTests: XCTestCase {
       "guideDone": false,
       "englishDictationModel": "Standard",
       "liveTyping": true,
-      "brainModel": "Standard"
+      "brainModel": "Standard",
+      "quickCaptureHotkey": "Ctrl\u002BShift\u002BN"
     }
     """#
 
@@ -187,7 +188,8 @@ final class SettingsTests: XCTestCase {
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
             + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
             + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
-            + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\"\n}"
+            + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\","
+            + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\"\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -398,7 +400,8 @@ final class SettingsTests: XCTestCase {
                 ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
                     + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
                     + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
-                    + "\n  \"brainModel\": \"Standard\"\n}"))
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\"\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -472,7 +475,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(
             try settings.fileText().hasSuffix(
                 ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
-                    + "\n  \"brainModel\": \"Standard\"\n}"))
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\"\n}"))
 
         var largeBrain = AppSettings()
         largeBrain.brainModel = .large
@@ -480,7 +484,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "qwen3-8b"}"#)?.brainModel, .large)
         XCTAssertEqual(try AppSettings.parse(#"{"brainModel": null}"#)?.brainModel, .standard)
         XCTAssertThrowsError(try AppSettings.parse(#"{"brainModel": "Unknown"}"#))
-        XCTAssertTrue(try largeBrain.fileText().hasSuffix(",\n  \"brainModel\": \"Large\"\n}"))
+        XCTAssertTrue(
+            try largeBrain.fileText().hasSuffix(
+                ",\n  \"brainModel\": \"Large\",\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\"\n}"))
         XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
         XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
     }

@@ -106,7 +106,7 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual(.reminders, item.list)
         XCTAssertEqual("Call mom", item.text)
         XCTAssertEqual(indiaTime(2026, 11, 12, 17), item.due)
-        XCTAssertTrue(statuses.last?.message.contains("tomorrow 5:00 PM") == true)
+        XCTAssertEqual(statuses.last?.message, "Reminder set for Thu 12 Nov, 5:00 PM: “Call mom”.")
     }
 
     func testShowMyRemindersAsksTheAppToOpenTheList() async throws {
@@ -259,7 +259,7 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual(entry.item.due, indiaTime(2026, 11, 12, 11))
         XCTAssertEqual(
             statuses.last?.message,
-            "No text box, so I saved it to your Inbox. Reminder for tomorrow 11:00 AM: “Call the bank”.")
+            "No text box, so I saved it to your Inbox. Reminder set for Thu 12 Nov, 11:00 AM: “Call the bank”.")
     }
 
     func testAListNamedWithNoTextBoxKeepsItsList() throws {
@@ -281,5 +281,67 @@ final class BoardVoiceTests: XCTestCase {
         controller.board = nil
         try await say("Add to my ideas, something.")
         XCTAssertEqual(.warning, statuses.last?.kind)
+    }
+
+    // ---- follow-ups to a capture: undo within 10 s, correct a reminder within 20 s ----
+
+    func testUndoThatRemovesWhatWasJustSaved() async throws {
+        let clock = MovingClock(boardNow)
+        let board = try BoardStore(path: nil, clock: { clock.now }, timeZone: india)
+        controller.board = board
+        try await say("Add to my ideas, a voice game for kids.")
+        try await say("Hey Jarvis, undo that.")
+        XCTAssertEqual(board.items, [])
+        XCTAssertEqual(statuses.last?.message, "Removed “A voice game for kids” from your board.")
+        XCTAssertEqual(statuses.last?.kind, .success)
+
+        // Not after 10 seconds, nor once something else was said.
+        try await say("Add to my ideas, offline mode.")
+        clock.now = boardNow.addingTimeInterval(11)
+        try await say("Undo that.")
+        XCTAssertEqual(board.items.map(\.text), ["Offline mode"])
+        clock.now = boardNow
+        try await say("Add to my ideas, dark mode.")
+        try await say("Show my reminders.")
+        try await say("Undo that.")
+        XCTAssertEqual(board.items.map(\.text).sorted(), ["Dark mode", "Offline mode"])
+    }
+
+    func testDictationWithNoTextBoxCanBeUndone() async throws {
+        desktop.foreground = nil
+        try controller.insertDictation("A voice game where kids guess animal sounds.")
+        XCTAssertEqual(board.items.count, 1)
+        try await say("Undo that.")
+        XCTAssertEqual(board.items, [])
+    }
+
+    func testAReminderJustSetCanBeCorrected() async throws {
+        try await say("Remind me to call mom tomorrow at 5 pm.")
+        try await say("No, 6 pm.")
+        XCTAssertEqual(board.items.first?.due, indiaTime(2026, 11, 12, 18))
+        XCTAssertEqual(statuses.last?.message, "Reminder moved to Thu 12 Nov, 6:00 PM: “Call mom”.")
+        try await say("Hey Jarvis, make it Friday.")
+        XCTAssertEqual(board.items.first?.due, indiaTime(2026, 11, 13, 18))
+        try await say("Change it to tomorrow at 9.")
+        XCTAssertEqual(board.items.first?.due, indiaTime(2026, 11, 12, 9))
+        XCTAssertEqual(board.items.count, 1)
+        XCTAssertEqual(board.items.first?.notified, false)
+    }
+
+    func testWhileTypingAFollowUpWithoutTheWakeWordIsTyped() async throws {
+        try await say("Start typing.")
+        try await say("Hey Jarvis, remind me to call mom tomorrow at 5 pm.")
+        try await say("No, 6 pm.")
+        XCTAssertEqual(board.items.first?.due, indiaTime(2026, 11, 12, 17))
+        XCTAssertTrue(desktop.typed.contains { NetText.containsOrdinalIgnoreCase($0, "6 pm") }, "\(desktop.typed)")
+    }
+}
+
+/// A clock a test moves.
+private final class MovingClock: @unchecked Sendable {
+    var now: Date
+
+    init(_ now: Date) {
+        self.now = now
     }
 }

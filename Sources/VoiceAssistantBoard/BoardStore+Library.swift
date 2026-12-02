@@ -181,6 +181,7 @@ extension BoardStore {
             copy.source = extra.source
             copy.transcript = extra.transcript
             copy.closedAt = extra.closedAt
+            copy.missed = extra.missed
             items.append(item)
             extras[item.id] = copy
             made.append(item)

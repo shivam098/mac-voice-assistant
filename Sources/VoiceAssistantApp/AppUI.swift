@@ -150,6 +150,9 @@ final class AppUI {
 
         /// The first-run guide; nil: none.
         var guide: (@MainActor (GuideEvents) -> GuideShowing)? = nil
+
+        /// Quick Entry's panel, made the first time it opens; nil: none.
+        var quickEntry: (@MainActor (QuickEntryModel) -> QuickEntryShowing)? = nil
     }
 
     /// What the first-run guide tells the app.
@@ -200,10 +203,15 @@ final class AppUI {
     /// The first-run guide, while it's open.
     private(set) var guide: GuideShowing?
 
+    /// Quick Entry's draft and what it does; its panel, once it has opened.
+    let quickEntryModel: QuickEntryModel
+    private(set) var quickEntry: QuickEntryShowing?
+
     /// How long the card stays unless it's answered.
     static let suggestionTime: TimeInterval = 15
 
     private let host: AssistantHost
+    private let board: BoardStore
     private let paths: AppPaths
     private let parts: Parts
     /// settings.json said the guide was done, at launch.
@@ -218,9 +226,11 @@ final class AppUI {
         host: AssistantHost, app: AppEvents, settings: AppSettings, paths: AppPaths, board: BoardStore, parts: Parts
     ) {
         self.host = host
+        self.board = board
         self.paths = paths
         self.parts = parts
         guideDone = settings.guideDone
+        quickEntryModel = QuickEntryModel(clock: { board.now }, timeZone: board.timeZone)
         let hasWakeControl = settings.wakeAndClickEffects && settings.wakeWordEnabled
         let wake: (@MainActor () -> Void)?
         if hasWakeControl { wake = { host.wakeFromNotch() } } else { wake = nil }
@@ -234,6 +244,8 @@ final class AppUI {
             self?.menuBar.showBalloon(message, warning: warning)
         })
         window.setShowGuide { [weak self] in self?.showGuide() }
+        quickEntryModel.onSave = { [weak self] today in self?.saveQuickEntry(today: today) }
+        quickEntryModel.onCancel = { [weak self] in self?.quickEntry?.close() }
         reminders = ReminderCards(
             board: board,
             openBoard: { [weak self] in self?.window.showBoard(.reminders) },
@@ -264,7 +276,8 @@ final class AppUI {
         let hotkeys = MenuHotkeys(
             pause: AppSettings.hotkeyLabel(settings.macHotkey),
             pasteLast: AppSettings.hotkeyLabel(settings.macPasteLastHotkey),
-            language: AppSettings.hotkeyLabel(settings.macDictationLanguageHotkey))
+            language: AppSettings.hotkeyLabel(settings.macDictationLanguageHotkey),
+            quickCapture: AppSettings.hotkeyLabel(settings.macQuickCaptureHotkey))
         return KeyNames(dictation: settings.dictationKeyLabel, hotkeys: hotkeys)
     }
 
@@ -308,6 +321,47 @@ final class AppUI {
         guide.bring()
     }
 
+    /// Opens Quick Entry (the quick-capture hotkey, the menu's Quick capture…), or brings it forward.
+    func showQuickEntry() {
+        if quickEntry == nil, let make = parts.quickEntry {
+            quickEntry = make(quickEntryModel)
+        }
+
+        quickEntry?.show()
+    }
+
+    /// ⏎ or ⌘⏎ in Quick Entry: the note is saved and the status line says where (with Undo in the menu for
+    /// `BoardStore.undoWindow` seconds); Quick Entry closes, ready for the next one. When it can't be saved, it stays
+    /// open and says why.
+    func saveQuickEntry(today: Bool) {
+        do {
+            guard let saved = try QuickEntry.save(
+                quickEntryModel.draft, today: today, on: board, now: board.now, timeZone: quickEntryModel.timeZone)
+            else { return }
+            Log.info("quick entry saved\(today ? " to today" : saved.item.due == nil ? " to the inbox" : " with time")")
+            host.report(.success, saved.message)
+            quickEntryModel.reset()
+            quickEntry?.close()
+        } catch {
+            Log.warn("quick entry couldn't be saved: \(Log.kind(of: error))")
+            quickEntryModel.problem = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+
+    /// The menu's Undo last capture: removes the note captured in the last `BoardStore.undoWindow` seconds.
+    func undoLastCapture() {
+        do {
+            if let removed = try board.undoLastCapture(within: BoardStore.undoWindow) {
+                host.report(.success, "Removed “\(QuickEntry.short(removed.text))” from your board.")
+            } else {
+                host.report(.info, "Nothing to undo: a capture can be undone for 10 seconds.")
+            }
+        } catch {
+            Log.warn("couldn't undo a capture: \(Log.kind(of: error))")
+            menuBar.showBalloon("Something went wrong: \(error.localizedDescription)", warning: true)
+        }
+    }
+
     /// Takes the UI off the screen and stops listening to the host: the app is quitting. A note being edited on the
     /// board is saved first. Once is enough.
     func close() {
@@ -318,6 +372,7 @@ final class AppUI {
         window.closeAvatar()
         reminders.stop()
         guide?.close()
+        quickEntry?.close()
         for subscription in subscriptions {
             subscription.cancel()
         }
@@ -336,7 +391,8 @@ final class AppUI {
     var menuState: MenuState {
         MenuState(
             hinglish: host.hinglishDictation, accurate: host.hinglishAccurate, pillAlwaysShown: !pill.minimized,
-            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText, glassEnabled: pill.glassEnabled)
+            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText, glassEnabled: pill.glassEnabled,
+            lastCapture: board.recentCapture(within: BoardStore.undoWindow)?.item.text)
     }
 
     // MARK: Wiring
@@ -357,6 +413,8 @@ final class AppUI {
             setStartsAtLogin: parts.startAtLogin.set,
             showGuide: { [weak self] in self?.showGuide() },
             endAvatarSession: { [weak self] in self?.window.endAvatarSession() },
+            quickCapture: { [weak self] in self?.showQuickEntry() },
+            undoCapture: { [weak self] in self?.undoLastCapture() },
             quit: parts.quit,
             state: { [weak self] in self?.menuState ?? MenuState() })
     }
@@ -562,6 +620,7 @@ extension AppUI.Parts {
                     finished: events.finished)
                 model.openSettings = events.openSettings
                 return GuideWindow(model: model, closed: events.closed)
-            })
+            },
+            quickEntry: { model in QuickEntryPanel(model: model) })
     }
 }

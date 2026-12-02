@@ -61,6 +61,8 @@ public struct BoardCounts: Hashable, Sendable {
     public var inbox: Int
     public var today: Int
     public var overdue: Int
+    /// Of Today's, the reminders that came due while Jarvis wasn't running (`BoardViews.missed`).
+    public var missed: Int
     public var upcoming: Int
     public var anytime: Int
     public var someday: Int
@@ -78,6 +80,8 @@ public struct BoardCounts: Hashable, Sendable {
 /// - Anytime / Someday: open notes in that stage with no due time (one with a due time is in Today or Upcoming).
 /// - Ideas & Brainstorms: open ideas and brainstorms that have been triaged (not in the Inbox, not archived).
 /// - Done & Archive: done or archived, most recently closed first.
+/// - Missed: open reminders whose card came late, because they came due while Jarvis wasn't running or the Mac was
+///   asleep (`BoardExtras.missed`), earliest first; they're overdue, so Today shows them too.
 ///
 /// Pinned notes come first within each list (and within Today's sections and each Upcoming day).
 public struct BoardViews: Sendable {
@@ -218,8 +222,21 @@ public struct BoardViews: Sendable {
     public var counts: BoardCounts {
         BoardCounts(
             inbox: inbox().count, today: today().count, overdue: today().filter(isOverdue).count,
+            missed: missed().count,
             upcoming: upcoming().reduce(0) { $0 + $1.entries.count }, anytime: anytime().count,
             someday: someday().count, ideas: ideas().count, done: done().count)
+    }
+
+    /// Open reminders that came due while Jarvis wasn't running (or the Mac was asleep), earliest first: Today says
+    /// they were missed.
+    public func missed(_ filter: BoardFilter = .all) -> [BoardEntry] {
+        sorted(open(filter).filter(isMissed), Self.byDue)
+    }
+
+    /// Open, and its reminder came due while Jarvis wasn't running or the Mac was asleep ("missed while Jarvis was
+    /// closed"). Snoozing or correcting it clears that.
+    public func isMissed(_ entry: BoardEntry) -> Bool {
+        entry.extras.missed && !entry.isClosed && entry.item.due != nil
     }
 
     /// Open, with a due time that has passed.
