@@ -207,6 +207,69 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual(.warning, statuses.last?.kind)
     }
 
+    // ---- capture routing (the Idea Board revamp): named lists are triaged, the rest wait in the Inbox ----
+
+    func testANamedListOrAReminderIsAlreadyTriaged() async throws {
+        try await say("Add to my ideas, a voice game for kids.")
+        try await say("Remind me to call mom tomorrow at 5 pm.")
+        let entries = board.entries
+        XCTAssertEqual(entries.map(\.extras.stage), [.anytime, .anytime])
+        XCTAssertEqual(entries.map(\.extras.source), [.voice, .voice])
+        XCTAssertEqual(entries.first?.extras.transcript, "Add to my ideas, a voice game for kids.")
+        XCTAssertEqual(entries.last?.item.due, indiaTime(2026, 11, 12, 17))
+        XCTAssertEqual(board.dueReminders(), [])
+    }
+
+    func testNoteDownGoesToTheInbox() async throws {
+        for spoken in ["Note down that the build failed.", "Add a note to buy milk."] {
+            let fixture = try makeFixture()
+            try await fixture.controller.handleTranscript(spoken, 0.9)
+            let entry = try XCTUnwrap(fixture.board.entries.first, spoken)
+            XCTAssertEqual(entry.extras.stage, .inbox, spoken)
+            XCTAssertEqual(entry.extras.transcript, spoken, spoken)
+            XCTAssertEqual(fixture.statuses.last?.message.hasPrefix("Saved to your Inbox: “"), true, spoken)
+        }
+    }
+
+    func testPushToTalkNamingAListIsTriagedDictation() throws {
+        try controller.insertDictation("Add to my to-do list, renew passport.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.extras.stage, .anytime)
+        XCTAssertEqual(entry.extras.source, .dictation)
+    }
+
+    func testDictationWithNoTextBoxGoesToTheInboxWithItsWords() throws {
+        desktop.foreground = nil
+        try controller.insertDictation("A voice game where kids guess animal sounds.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.item.list, .ideas)
+        XCTAssertEqual(entry.extras.stage, .inbox)
+        XCTAssertEqual(entry.extras.source, .dictation)
+        XCTAssertEqual(entry.extras.transcript, "A voice game where kids guess animal sounds.")
+        XCTAssertEqual(
+            statuses.last?.message,
+            "No text box, so I saved it to your Inbox: “A voice game where kids guess animal sounds”.")
+    }
+
+    func testAReminderDictatedWithNoTextBoxKeepsItsTimeInTheInbox() throws {
+        desktop.field = .notText
+        try controller.insertDictation("Call the bank tomorrow at 11 am.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.extras.stage, .inbox)
+        XCTAssertEqual(entry.item.due, indiaTime(2026, 11, 12, 11))
+        XCTAssertEqual(
+            statuses.last?.message,
+            "No text box, so I saved it to your Inbox. Reminder for tomorrow 11:00 AM: “Call the bank”.")
+    }
+
+    func testAListNamedWithNoTextBoxKeepsItsList() throws {
+        desktop.foreground = nil
+        try controller.insertDictation("Remind me to pay rent tomorrow at 9 am.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.extras.stage, .anytime)
+        XCTAssertEqual(statuses.last?.message.hasPrefix("No text box, so I saved it. Reminder"), true)
+    }
+
     func testWithoutABoardNoWindowStillWarns() throws {
         controller.board = nil
         desktop.foreground = nil

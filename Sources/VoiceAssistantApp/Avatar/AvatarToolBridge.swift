@@ -122,7 +122,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
                         "list": [
                             "type": "string",
                             "enum": ["ideas", "brainstorm", "todo", "reminders"],
-                            "description": "Target board column.",
+                            "description": "Target board column. Leave it out to save a note to the Inbox.",
                         ],
                         "text": [
                             "type": "string",
@@ -288,11 +288,20 @@ public final class AvatarToolBridge: @unchecked Sendable {
 
         if let ideaText = Self.extractPrefix(
             from: trimmed,
-            prefixes: ["add to my ideas ", "add an idea ", "save idea ", "note down "])
+            prefixes: ["add to my ideas ", "add an idea ", "save idea "])
         {
             return .handled(await execute(
                 name: "manage_idea_board",
                 arguments: ["action": "add", "list": "ideas", "text": ideaText],
+                enableMac: enableMac,
+                enableCLI: false))
+        }
+
+        // "Note down …" says to keep it, not where: the Inbox.
+        if let noteText = Self.extractPrefix(from: trimmed, prefixes: ["note down "]) {
+            return .handled(await execute(
+                name: "manage_idea_board",
+                arguments: ["action": "add", "text": noteText],
                 enableMac: enableMac,
                 enableCLI: false))
         }
@@ -445,8 +454,10 @@ public final class AvatarToolBridge: @unchecked Sendable {
     private func manageIdeaBoard(_ arguments: [String: Any]) throws -> String {
         guard let board else { throw ToolError("Idea Board is unavailable.") }
         let action = (arguments["action"] as? String ?? "list").lowercased()
-        let listRaw = (arguments["list"] as? String ?? "ideas").lowercased()
-        let list = Self.parseBoardList(listRaw)
+        let named = (arguments["list"] as? String).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        let list = Self.parseBoardList(named ?? "ideas")
+        // A list that was named (or a reminder) is already triaged; a note with no list waits in the Inbox.
+        let targeted = !(named ?? "").isEmpty && named != "inbox"
         let rawText = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         switch action {
@@ -458,15 +469,18 @@ public final class AvatarToolBridge: @unchecked Sendable {
             if list == .reminders {
                 let parsed = ReminderTime.parse(rawText, now: clock())
                 let taskText = parsed.task.isEmpty ? rawText : parsed.task
-                let added = try board.add(.reminders, taskText, due: parsed.due)
+                let added = try board.capture(
+                    .reminders, taskText, due: parsed.due, as: BoardCapture(stage: .anytime, source: .voice))
                 if let due = added.due {
                     let when = InteractionController.describeDue(due, clock(), .autoupdatingCurrent)
                     return "Added reminder “\(added.text)” for \(when)."
                 }
                 return "Added reminder “\(added.text)”."
             } else {
-                let added = try board.add(list, rawText, due: nil)
-                return "Added to \(Theme.listName(list)): “\(added.text)”."
+                let added = try board.capture(
+                    list, rawText, due: nil, as: BoardCapture(stage: targeted ? .anytime : .inbox, source: .voice))
+                return targeted
+                    ? "Added to \(Theme.listName(list)): “\(added.text)”." : "Saved to your Inbox: “\(added.text)”."
             }
         case "complete":
             guard !rawText.isEmpty else { throw ToolError("Specify which item to mark complete.") }

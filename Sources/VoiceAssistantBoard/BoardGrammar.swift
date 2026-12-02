@@ -13,11 +13,16 @@ public struct BoardIntent: Hashable, Sendable {
     public var text: String
     public var due: Date?
 
-    public init(action: BoardAction, list: BoardList?, text: String = "", due: Date? = nil) {
+    /// For an add: the words said where it goes (a list was named, or "remind me …"), so it skips the Inbox. False
+    /// when the list is only a guess ("note down …", dictation filed for want of a text box): it goes to the Inbox.
+    public var triaged: Bool
+
+    public init(action: BoardAction, list: BoardList?, text: String = "", due: Date? = nil, triaged: Bool = true) {
         self.action = action
         self.list = list
         self.text = text
         self.due = due
+        self.triaged = triaged
     }
 }
 
@@ -55,8 +60,10 @@ public enum BoardGrammar {
             return addIntent(.reminders, m["text"] ?? "", now: now, timeZone: timeZone)
         }
 
-        if let m = note.match(text) {
-            return addIntent(.ideas, m["text"] ?? "", now: now, timeZone: timeZone)
+        if var noted = note.match(text).flatMap({ addIntent(.ideas, $0["text"] ?? "", now: now, timeZone: timeZone) }) {
+            // "Note down …" says to keep it, not where: the Inbox.
+            noted.triaged = false
+            return noted
         }
 
         if let m = show.match(text), let name = m["list"], let shown = listFrom(name),
@@ -82,7 +89,8 @@ public enum BoardGrammar {
     /// filed as one: "I have to / need to / should …", "don't forget to …", "to-do: …", or an instruction starting
     /// with a common action verb ("call the bank …"). A task with a future time is a reminder; without one, a to-do.
     /// Everything else, including sentences that just mention a time ("the demo today went well"), is an idea, kept
-    /// word for word.
+    /// word for word. Only a request that named a list or said "remind me" is `triaged`: the rest are guesses, for the
+    /// Inbox.
     public static func forDictation(
         _ text: String, now: Date, timeZone: TimeZone = .autoupdatingCurrent
     ) -> BoardIntent? {
@@ -98,14 +106,15 @@ public enum BoardGrammar {
         let lead = todo.match(text)
         guard let task = lead.map({ $0["text"] ?? "" }) ?? (action.isMatch(text) ? text : nil),
               !BoardStore.tidy(task).isEmpty
-        else { return BoardIntent(action: .add, list: .ideas, text: BoardStore.tidy(text)) }
+        else { return BoardIntent(action: .add, list: .ideas, text: BoardStore.tidy(text), triaged: false) }
 
         let timed = ReminderTime.parse(task, now: now, timeZone: timeZone)
         if let due = timed.due, due > now, !BoardStore.tidy(timed.task).isEmpty {
-            return BoardIntent(action: .add, list: .reminders, text: BoardStore.tidy(timed.task), due: due)
+            return BoardIntent(
+                action: .add, list: .reminders, text: BoardStore.tidy(timed.task), due: due, triaged: false)
         }
 
-        return BoardIntent(action: .add, list: .todo, text: BoardStore.tidy(task))
+        return BoardIntent(action: .add, list: .todo, text: BoardStore.tidy(task), triaged: false)
     }
 
     /// The open item whose words best cover what was said (the newest on a tie); nil below 60 %.
@@ -228,7 +237,7 @@ public enum BoardGrammar {
 
     // "add to my ideas: a voice game", "put this on my to-do list, renew passport"
     private static let addToListFirst = DotNetRegex(
-        lead + #"(?:add|put|save|write|note|jot)(?:\s+(?:this|it|that))?(?:\s+down)?"#
+        lead + #"(?:add|put|save|write|note|jot)(?:\s+(?:this|it|that|a\s+note))?(?:\s+down)?"#
             + #"\s+(?:to|in|into|on|onto|under)\s+(?:(?<det>my|our)\s+|the\s+)?"# + list
             + separator + #"(?<text>[^\n]+)$"#,
         ignoreCase: true)
@@ -245,7 +254,8 @@ public enum BoardGrammar {
         ignoreCase: true)
 
     private static let note = DotNetRegex(
-        lead + #"(?:note\s+down|jot\s+down|make\s+a\s+note|take\s+a\s+note|new\s+idea|i\s+have\s+an\s+idea)"#
+        lead + #"(?:note\s+down|jot\s+down|make\s+a\s+note|take\s+a\s+note|add\s+a\s+note|new\s+idea"#
+            + #"|i\s+have\s+an\s+idea)"#
             + #"(?:\s+(?:that|this|of))?"# + separator + #"(?<text>[^\n]+)$"#,
         ignoreCase: true)
 

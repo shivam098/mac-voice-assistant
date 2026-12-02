@@ -46,8 +46,12 @@ This page records the Mac decisions made since, the shape of the code, and the o
 | `VoiceAssistant` (the app) | The menu-bar app: the pill, the window (Home, Idea board, History, Settings, What you can say), the first-run guide, reminders | Everything, ThumbFreeSpeech |
 
 - Settings, the board and what it has learned go in `~/Library/Application Support/VoiceAssistant`, in the same files
-  and formats as Windows (`settings.json`, `board.json`, `learned.json`). History, the last 30 days of what the
-  dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
+  and formats as Windows (`settings.json`, `board.json`, `learned.json`). What the Mac's board keeps beyond
+  `board.json` (each note's kind, stage — Inbox, Today, Anytime, Someday, archived — pin, notes, transcript and the
+  brain's suggestion) is in `board-extras.json` next to it, so `board.json` stays byte for byte as Windows writes it;
+  the first run with no extras file copies `board.json` to `board-backup-<yyyy-MM-dd>.json` and files every note in
+  Anytime. Captures that don't name a list ("note down …", dictation with no text box) go to the Inbox. History,
+  the last 30 days of what the dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
   Machine; Keep history off deletes it and keeps nothing. As ThumbFree does (its `PrivateWindows`), it leaves out
   browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor
   Browser and Mullvad Browser, a browser window whose title can't be read, and every browser whose private windows

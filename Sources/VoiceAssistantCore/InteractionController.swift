@@ -583,7 +583,7 @@ public final class InteractionController {
            let intent = BoardGrammar.parse(
                cleaned, now: boardNow(), explicitOnly: true, timeZone: parser.boardTimeZone),
            intent.action == .add {
-            _ = try executeBoard(intent, cleaned)
+            _ = try executeBoard(intent, cleaned, source: .dictation)
             return
         }
 
@@ -1088,8 +1088,13 @@ public final class InteractionController {
         }
     }
 
-    /// Adds to the idea board, opens it, or ticks an item off; says what happened.
-    func executeBoard(_ intent: BoardIntent, _ heard: String, noTextBox: Bool = false) throws -> Bool {
+    /// Adds to the idea board, opens it, or ticks an item off; says what happened. An add whose words named where it
+    /// goes (`BoardIntent.triaged`: "add to my ideas …", "remind me … at 5") is filed there, already triaged; anything
+    /// else ("note down …", dictation with no text box) goes to the Inbox. Either way the words heard are kept with it.
+    /// `noTextBox`: dictation filed because there was nowhere to type it (so `source` is dictation).
+    func executeBoard(
+        _ intent: BoardIntent, _ heard: String, noTextBox: Bool = false, source: BoardSource = .voice
+    ) throws -> Bool {
         guard let board else {
             report(.warning, "The idea board isn't available.", heard)
             return false
@@ -1098,21 +1103,29 @@ public final class InteractionController {
         switch intent.action {
         case .add:
             let list = intent.list ?? .ideas
-            let item = try board.add(list, intent.text, due: intent.due)
+            let inbox = !intent.triaged || intent.list == nil
+            let capture = BoardCapture(
+                stage: inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source, transcript: heard)
+            let item = try board.capture(list, intent.text, due: intent.due, as: capture)
             let timed = item.due == nil ? "" : " with time"
-            trace("board add \(list.rawValue)\(timed)\(noTextBox ? " (no text box)" : "")")
-            let lead = noTextBox ? "No text box, so I saved it. " : ""
+            let filed = (inbox ? " to the inbox" : "") + (noTextBox ? " (no text box)" : "")
+            trace("board add \(list.rawValue)\(timed)\(filed)")
+            let quoted = "“\(Self.short(item.text, 50))”."
             let message: String
             if let due = item.due {
                 let now = boardNow()
                 let soon = due > now && due.timeIntervalSince(now) < 3600
-                message = "Reminder \(soon ? "" : "for ")\(Self.describeDue(due, now, parser.boardTimeZone)): "
-                    + "“\(Self.short(item.text, 50))”."
+                let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
+                message = lead + "Reminder \(soon ? "" : "for ")\(Self.describeDue(due, now, parser.boardTimeZone)): "
+                    + quoted
+            } else if inbox {
+                message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
             } else {
-                message = "Added to \(Self.listName(list)): “\(Self.short(item.text, 50))”."
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Added to \(Self.listName(list)): "
+                    + quoted
             }
 
-            report(.success, lead + message, heard)
+            report(.success, message, heard)
             return true
         case .show:
             onShowBoardRequested?(intent.list)

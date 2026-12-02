@@ -199,7 +199,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
         insertMethod.value = settings.insertMethod
         let board: BoardStore
         do {
-            board = try BoardStore(path: paths.boardFile)
+            board = try BoardStore(path: paths.boardFile, extrasPath: paths.boardExtrasFile)
         } catch {
             Self.failedToStart(error, logs: paths.logs)
             return

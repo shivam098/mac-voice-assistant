@@ -1,0 +1,383 @@
+import XCTest
+@testable import VoiceAssistantBoard
+
+/// board-extras.json: what the Mac keeps about each note beyond board.json, the first run's migration, and the
+/// store's operations on it (the Idea Board revamp).
+final class BoardLibraryTests: XCTestCase {
+    // Thursday 2026-12-03 10:00 (+05:30)
+    private let now = moment(2026, 12, 3, 10)
+    private var folder: String!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("library-\(BoardItem.newId())").path
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: folder)
+        super.tearDown()
+    }
+
+    private var boardPath: String { folder + "/board.json" }
+    private var extrasPath: String { folder + "/board-extras.json" }
+    private var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted() }
+
+    private func store(at date: Date? = nil) throws -> BoardStore {
+        let clock = date ?? now
+        return try BoardStore(path: boardPath, extrasPath: extrasPath, clock: { clock }, timeZone: india)
+    }
+
+    private func memoryStore() throws -> BoardStore {
+        let clock = now
+        return try BoardStore(path: nil, clock: { clock }, timeZone: india)
+    }
+
+    private let windowsBoard = """
+        {
+          "version": 1,
+          "items": [
+            { "id": "a1", "list": "Ideas", "text": "Voice game", "created": "2026-11-01T09:00:00+05:30",
+              "due": null, "done": false, "notified": false, "order": 0 },
+            { "id": "b2", "list": "Brainstorm", "text": "Pricing", "created": "2026-11-02T09:00:00+05:30",
+              "due": null, "done": false, "notified": false, "order": 0 },
+            { "id": "c3", "list": "Todo", "text": "Renew passport", "created": "2026-11-03T09:00:00+05:30",
+              "due": null, "done": true, "notified": false, "order": 0 },
+            { "id": "d4", "list": "Reminders", "text": "Call mom", "created": "2026-11-04T09:00:00+05:30",
+              "due": "2026-12-04T17:00:00+05:30", "done": false, "notified": false, "order": 0 }
+          ]
+        }
+        """
+
+    // MARK: The file
+
+    func testExtrasRoundTripEveryField() throws {
+        let board = try store()
+        let item = try board.capture(
+            .todo, "Book flights", due: nil,
+            as: BoardCapture(
+                stage: .inbox, source: .dictation, transcript: "book flights to goa", notes: "Window seat"))
+        try board.moveToToday(item.id, mustDo: true)
+        try board.pin(item.id)
+        let suggestion = BoardSuggestion(
+            title: "Book Goa flights", kind: .task, stage: .today, due: moment(2026, 12, 5, 9), split: ["A", "B"],
+            duplicateOf: "x", notes: "Summary", rejected: true)
+        try board.setSuggestion(item.id, suggestion)
+
+        let again = try XCTUnwrap(try store().entry(item.id))
+        XCTAssertEqual(again.item, board.items.first)
+        XCTAssertEqual(again.extras.kind, .task)
+        XCTAssertEqual(again.extras.stage, .today)
+        XCTAssertEqual(again.extras.todayDate, BoardDay(year: 2026, month: 12, day: 3))
+        XCTAssertTrue(again.extras.mustDo)
+        XCTAssertTrue(again.extras.pinned)
+        XCTAssertEqual(again.extras.notes, "Window seat")
+        XCTAssertEqual(again.extras.transcript, "book flights to goa")
+        XCTAssertEqual(again.extras.source, .dictation)
+        XCTAssertEqual(again.extras.suggestion, suggestion)
+        XCTAssertEqual(again.extras, try XCTUnwrap(board.entry(item.id)).extras)
+        XCTAssertTrue(try fileText(extrasPath).contains(#""todayDate" : "2026-12-03""#))
+    }
+
+    func testBoardJSONGetsNoNewFields() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        let board = try store()
+        try board.pin("a1")
+        try board.setNotes("a1", "Long notes")
+        try board.moveToToday("d4", mustDo: true)
+        let written = try fileText(boardPath)
+        for field in ["pinned", "notes", "stage", "kind", "mustDo", "todayDate"] {
+            XCTAssertFalse(written.contains(field), field)
+        }
+
+        // Extras alone don't rewrite board.json: what Windows wrote stays as it was.
+        XCTAssertEqual(written, windowsBoard)
+    }
+
+    func testUnreadableExtrasAreKeptAsideAndDerivedAgain() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        try writeFile(#"{ "version": 1, "items": { "a1": { "pinned": true }, } }"#, to: extrasPath)
+        let board = try store()
+        XCTAssertEqual(unreadableCopies(of: extrasPath).count, 1)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.anytime, .anytime, .anytime, .anytime])
+        XCTAssertEqual(board.entries.map(\.extras.pinned), [false, false, false, false])
+        XCTAssertTrue(files.contains("board-backup-2026-12-03.json"))
+        XCTAssertEqual(try BoardExtrasFile.read(Data(try fileText(extrasPath).utf8), localZone: india).count, 4)
+    }
+
+    func testUnknownValuesAndOrphansAreDropped() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        try writeFile(
+            """
+            { "version": 1, "items": {
+              "a1": { "kind": "task", "stage": "later", "pinned": 1, "source": "telepathy" },
+              "gone": { "stage": "today", "pinned": true }
+            } }
+            """, to: extrasPath)
+        let board = try store()
+        let a1 = try XCTUnwrap(board.entry("a1")).extras
+        // The kind is the list's; an unknown stage or source reads as missing; only true is true.
+        XCTAssertEqual(a1, BoardExtras(kind: .idea, stage: .anytime))
+        // Notes with no extras came from elsewhere: the Inbox.
+        XCTAssertEqual(board.entry("b2")?.extras.stage, .inbox)
+        XCTAssertNil(board.entries.first { $0.id == "gone" })
+
+        try board.pin("a1")
+        let saved = try BoardExtrasFile.read(Data(try fileText(extrasPath).utf8), localZone: india)
+        XCTAssertEqual(Set(saved.keys), ["a1", "b2", "c3", "d4"])
+        try board.remove("a1")
+        XCTAssertNil(try BoardExtrasFile.read(Data(try fileText(extrasPath).utf8), localZone: india)["a1"])
+    }
+
+    // MARK: Migration
+
+    func testFirstRunBacksUpTheBoardAndDerivesExtras() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        let board = try store()
+        XCTAssertEqual(files, ["board-backup-2026-12-03.json", "board-extras.json", "board.json"])
+        XCTAssertEqual(try fileText(folder + "/board-backup-2026-12-03.json"), windowsBoard)
+        XCTAssertEqual(try fileText(boardPath), windowsBoard)
+        XCTAssertEqual(board.entries.map(\.extras.kind), [.idea, .brainstorm, .task, .task])
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.anytime, .anytime, .anytime, .anytime])
+        // Ids, text, times, done and the rest are untouched.
+        XCTAssertEqual(board.items.map(\.id), ["a1", "b2", "c3", "d4"])
+        XCTAssertEqual(board.items.map(\.done), [false, false, true, false])
+        XCTAssertEqual(board.items.last?.due, moment(2026, 12, 4, 17))
+
+        // Once: the next run reads the extras and makes no new backup, even on another day.
+        try board.pin("a1")
+        let later = try store(at: moment(2026, 12, 9, 10))
+        XCTAssertEqual(files, ["board-backup-2026-12-03.json", "board-extras.json", "board.json"])
+        XCTAssertEqual(later.entry("a1")?.extras.pinned, true)
+    }
+
+    func testAFreshInstallWritesNothingUntilTheFirstNote() throws {
+        let board = try store()
+        XCTAssertEqual(files, [])
+        try board.add(.ideas, "First")
+        XCTAssertEqual(files, ["board-extras.json", "board.json"])
+    }
+
+    func testAnUnreadableBoardKeepsItsExtrasAside() throws {
+        try writeFile("{ not json", to: boardPath)
+        try writeFile(#"{ "version": 1, "items": { "a1": { "stage": "someday" } } }"#, to: extrasPath)
+        let board = try store()
+        XCTAssertEqual(board.items, [])
+        XCTAssertEqual(unreadableCopies(of: boardPath).count + unreadableCopies(of: extrasPath).count, 2)
+        XCTAssertFalse(files.contains { $0.hasPrefix("board-backup") })
+    }
+
+    // MARK: Operations
+
+    func testOperationsNotifyAndLeaveOtherFieldsAlone() throws {
+        let board = try memoryStore()
+        var changes = 0
+        board.onChange { changes += 1 }
+        let item = try board.add(.ideas, "Voice game")
+        try board.setNotes(item.id, "  ")
+        XCTAssertNil(board.entry(item.id)?.extras.notes)
+        try board.setNotes(item.id, "Kids guess animal sounds")
+        try board.setTitle(item.id, "voice game for kids.")
+        try board.pin(item.id)
+        try board.setStage(item.id, .someday)
+        XCTAssertEqual(changes, 6)
+        let entry = try XCTUnwrap(board.entry(item.id))
+        XCTAssertEqual(entry.item.text, "Voice game for kids")
+        XCTAssertEqual(entry.extras.notes, "Kids guess animal sounds")
+        XCTAssertTrue(entry.extras.pinned)
+        XCTAssertEqual(entry.extras.stage, .someday)
+        XCTAssertEqual(entry.item.created, item.created)
+        try board.unpin(item.id)
+        XCTAssertEqual(board.entry(item.id)?.extras.pinned, false)
+    }
+
+    func testSetKindMovesTheNoteToItsList() throws {
+        let board = try memoryStore()
+        let item = try board.add(.ideas, "Renew passport")
+        try board.setKind(item.id, .task)
+        XCTAssertEqual(board.entry(item.id)?.item.list, .todo)
+        XCTAssertEqual(board.entry(item.id)?.extras.kind, .task)
+        try board.setKind(item.id, .brainstorm)
+        XCTAssertEqual(board.entry(item.id)?.item.list, .brainstorm)
+
+        let reminder = try board.add(.ideas, "Call mom", due: moment(2026, 12, 4, 17))
+        try board.setKind(reminder.id, .task)
+        XCTAssertEqual(board.entry(reminder.id)?.item.list, .reminders)
+
+        // Moving a note to another list (dragging it) changes its kind too.
+        try board.move(reminder.id, to: .ideas)
+        XCTAssertEqual(board.entry(reminder.id)?.extras.kind, .idea)
+    }
+
+    func testTodayKeepsItsDayAndMustDo() throws {
+        var clock = now
+        let board = try BoardStore(path: nil, clock: { clock }, timeZone: india)
+        let item = try board.add(.todo, "Pay rent")
+        try board.moveToToday(item.id, mustDo: true)
+        XCTAssertEqual(board.entry(item.id)?.extras.todayDate, BoardDay(year: 2026, month: 12, day: 3))
+        XCTAssertEqual(board.entry(item.id)?.extras.mustDo, true)
+
+        // Again the next day: still from the day it was put there.
+        clock = moment(2026, 12, 4, 9)
+        try board.setStage(item.id, .today)
+        XCTAssertEqual(board.entry(item.id)?.extras.todayDate, BoardDay(year: 2026, month: 12, day: 3))
+        XCTAssertEqual(board.entry(item.id)?.extras.mustDo, true)
+
+        try board.setStage(item.id, .anytime)
+        XCTAssertNil(board.entry(item.id)?.extras.todayDate)
+        XCTAssertEqual(board.entry(item.id)?.extras.mustDo, false)
+    }
+
+    func testArchiveAndDoneSetWhenItClosed() throws {
+        var clock = now
+        let board = try BoardStore(path: nil, clock: { clock }, timeZone: india)
+        let item = try board.add(.todo, "Old plan")
+        try board.archive(item.id)
+        XCTAssertEqual(board.entry(item.id)?.extras.stage, .archived)
+        XCTAssertEqual(board.entry(item.id)?.extras.closedAt, now)
+        try board.unarchive(item.id)
+        XCTAssertEqual(board.entry(item.id)?.extras.stage, .anytime)
+        XCTAssertNil(board.entry(item.id)?.extras.closedAt)
+
+        clock = moment(2026, 12, 3, 11)
+        try board.completeMatching("old plan")
+        XCTAssertEqual(board.entry(item.id)?.extras.closedAt, clock)
+        try board.setDone(item.id, false)
+        XCTAssertNil(board.entry(item.id)?.extras.closedAt)
+    }
+
+    func testSnoozeUntilMovesTheDueTime() throws {
+        let board = try memoryStore()
+        let item = try board.add(.reminders, "Call mom", due: moment(2026, 12, 3, 9))
+        try board.markNotified(item.id)
+        try board.moveToToday(item.id)
+        try board.snooze(item.id, until: moment(2026, 12, 3, 11))
+        XCTAssertEqual(board.entry(item.id)?.item.due, moment(2026, 12, 3, 11))
+        XCTAssertEqual(board.entry(item.id)?.item.notified, false)
+        XCTAssertEqual(board.entry(item.id)?.extras.stage, .today)
+
+        // To a later day it leaves Today, and comes back by its due time.
+        try board.snooze(item.id, until: moment(2026, 12, 4, 9))
+        XCTAssertEqual(board.entry(item.id)?.extras.stage, .anytime)
+    }
+
+    func testSplitMakesNotesBelowTheOriginal() throws {
+        let board = try memoryStore()
+        let other = try board.add(.todo, "Other")
+        let item = try board.capture(
+            .todo, "Book flights and hotel", due: nil,
+            as: BoardCapture(stage: .inbox, source: .voice, transcript: "book flights and hotel"))
+        try board.pin(item.id)
+        try board.setNotes(item.id, "Goa trip")
+        let parts = try board.split(item.id, into: ["Book flights", " ", "book hotel."])
+        XCTAssertEqual(parts.map(\.text), ["Book flights", "Book hotel"])
+        XCTAssertEqual(parts.first?.id, item.id)
+        let open = BoardStore.arrange(board.items.filter { $0.list == .todo }, .todo).map(\.text)
+        XCTAssertEqual(open, ["Book flights", "Book hotel", "Other"])
+        let made = try XCTUnwrap(board.entry(parts[1].id)).extras
+        XCTAssertEqual(made.stage, .inbox)
+        XCTAssertEqual(made.transcript, "book flights and hotel")
+        XCTAssertEqual(made.source, .voice)
+        XCTAssertFalse(made.pinned)
+        XCTAssertNil(made.notes)
+        XCTAssertEqual(board.entry(item.id)?.extras.notes, "Goa trip")
+        XCTAssertEqual(board.entry(other.id)?.item.text, "Other")
+        XCTAssertEqual(try board.split(item.id, into: ["  "]).map(\.text), ["Book flights"])
+    }
+
+    func testAcceptingASuggestionAppliesIt() throws {
+        let board = try memoryStore()
+        let item = try board.capture(.ideas, "goa flights", due: nil, as: BoardCapture())
+        try board.setSuggestion(
+            item.id,
+            BoardSuggestion(title: "Book Goa flights", kind: .task, stage: .today, due: moment(2026, 12, 5, 9),
+                            notes: "Cheapest on Tuesdays"))
+        let result = try board.acceptSuggestion(item.id)
+        XCTAssertEqual(result.map(\.text), ["Book Goa flights"])
+        let entry = try XCTUnwrap(board.entry(item.id))
+        XCTAssertEqual(entry.item.list, .reminders)
+        XCTAssertEqual(entry.item.due, moment(2026, 12, 5, 9))
+        XCTAssertEqual(entry.extras.kind, .task)
+        XCTAssertEqual(entry.extras.stage, .today)
+        XCTAssertEqual(entry.extras.notes, "Cheapest on Tuesdays")
+        XCTAssertNil(entry.extras.suggestion)
+    }
+
+    func testAcceptingSomeOfASplit() throws {
+        let board = try memoryStore()
+        let item = try board.capture(.todo, "Trip things", due: nil, as: BoardCapture())
+        try board.setSuggestion(item.id, BoardSuggestion(split: ["Book flights", "Book hotel", "Pack"]))
+        let result = try board.acceptSuggestion(item.id, parts: [0, 2])
+        XCTAssertEqual(result.map(\.text), ["Book flights", "Pack"])
+        XCTAssertEqual(board.items.count, 2)
+    }
+
+    func testAcceptingADuplicateArchivesIt() throws {
+        let board = try memoryStore()
+        let first = try board.add(.todo, "Book flights")
+        let again = try board.capture(.todo, "Book the flights", due: nil, as: BoardCapture())
+        try board.setSuggestion(again.id, BoardSuggestion(duplicateOf: first.id))
+        XCTAssertEqual(try board.acceptSuggestion(again.id), [])
+        XCTAssertEqual(board.entry(again.id)?.extras.stage, .archived)
+        XCTAssertNil(board.entry(again.id)?.extras.suggestion)
+        XCTAssertEqual(board.entry(first.id)?.extras.stage, .anytime)
+    }
+
+    func testARejectedSuggestionStaysRejectedAndCantBeAccepted() throws {
+        let board = try memoryStore()
+        let item = try board.capture(.ideas, "Goa", due: nil, as: BoardCapture())
+        try board.setSuggestion(item.id, BoardSuggestion(title: "Book Goa flights"))
+        try board.rejectSuggestion(item.id)
+        XCTAssertEqual(board.entry(item.id)?.extras.suggestion?.rejected, true)
+        XCTAssertEqual(try board.acceptSuggestion(item.id).map(\.text), ["Goa"])
+        XCTAssertEqual(board.entry(item.id)?.item.text, "Goa")
+    }
+
+    func testOperationsAreThreadSafe() throws {
+        let board = try memoryStore()
+        let ids = try (0..<20).map { try board.add(.todo, "Task \($0)").id }
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            let id = ids[index % ids.count]
+            switch (index / ids.count) % 4 {
+            case 0: try? board.pin(id)
+            case 1: try? board.moveToToday(id)
+            case 2: try? board.setNotes(id, "n\(index)")
+            default: _ = board.views().today()
+            }
+        }
+
+        XCTAssertEqual(board.entries.count, 20)
+        XCTAssertTrue(board.entries.allSatisfy { $0.extras.pinned && $0.extras.stage == .today })
+    }
+
+    func testAFailedExtrasSaveThrowsAndTellsNoOne() throws {
+        let board = try BoardStore(path: nil, extrasPath: "/dev/null/board-extras.json")
+        var changes = 0
+        board.onChange { changes += 1 }
+        XCTAssertThrowsError(try board.add(.ideas, "x"))
+        XCTAssertEqual(board.items.map(\.text), ["X"])
+        XCTAssertEqual(changes, 0)
+    }
+
+    // MARK: Capture routing in the grammar
+
+    func testOnlyNamedListsAndRemindersAreTriaged() {
+        func parse(_ spoken: String) -> BoardIntent? { BoardGrammar.parse(spoken, now: now, timeZone: india) }
+        XCTAssertEqual(parse("Add to my ideas, a voice game.")?.triaged, true)
+        XCTAssertEqual(parse("Remind me to call mom tomorrow at 5 pm.")?.triaged, true)
+        XCTAssertEqual(parse("Note down that the demo needs subtitles.")?.triaged, false)
+        XCTAssertEqual(parse("Add a note to buy milk.")?.text, "Buy milk")
+        XCTAssertEqual(parse("Add a note to buy milk.")?.triaged, false)
+        // "Add a note to my to-do list, …" still names the list.
+        let named = parse("Add a note to my to-do list, renew passport.")
+        XCTAssertEqual(named?.list, .todo)
+        XCTAssertEqual(named?.text, "Renew passport")
+        XCTAssertEqual(named?.triaged, true)
+
+        func dictated(_ text: String) -> BoardIntent? { BoardGrammar.forDictation(text, now: now, timeZone: india) }
+        XCTAssertEqual(dictated("A voice game for kids.")?.triaged, false)
+        XCTAssertEqual(dictated("I need to renew the car insurance.")?.triaged, false)
+        XCTAssertEqual(dictated("Call the bank tomorrow at 11 am.")?.triaged, false)
+        XCTAssertEqual(dictated("Add to my ideas, offline mode.")?.triaged, true)
+    }
+}
