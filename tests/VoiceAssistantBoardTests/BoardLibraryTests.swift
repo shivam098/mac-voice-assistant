@@ -528,6 +528,36 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertNil(BoardGrammar.followUp("no, 6 pm", due: nil, now: now, timeZone: india), "no reminder to move")
     }
 
+    /// A correction to a time that has passed never sets a reminder in the past: without a clock time it goes on
+    /// Today with no time; with one it's refused.
+    func testACorrectionToATimeThatHasPassed() throws {
+        let evening = moment(2026, 12, 3, 19)
+        let due = moment(2026, 12, 4, 9)
+        func correction(_ said: String) -> BoardFollowUp? {
+            BoardGrammar.correction(said, from: due, now: evening, timeZone: india)
+        }
+
+        XCTAssertEqual(correction("No, make it this evening"), .todayNoTime(passed: moment(2026, 12, 3, 18)))
+        XCTAssertEqual(correction("Make it today"), .todayNoTime(passed: moment(2026, 12, 3, 9)))
+        XCTAssertEqual(correction("Change it to today at 9 am"), .passed(moment(2026, 12, 3, 9)))
+        XCTAssertEqual(correction("No, 6 pm"), .reschedule(moment(2026, 12, 4, 18)))
+        XCTAssertEqual(
+            BoardGrammar.followUp("make it this evening", due: due, now: evening, timeZone: india),
+            .todayNoTime(passed: moment(2026, 12, 3, 18)))
+
+        let board = try memoryStore()
+        let item = try board.capture(.reminders, "Call mom", due: due, as: BoardCapture(stage: .anytime, source: .voice))
+        try board.markNotified(item.id, missed: true)
+        let moved = try XCTUnwrap(board.moveToTodayWithoutTime(item.id))
+        XCTAssertNil(moved.due)
+        XCTAssertFalse(moved.notified)
+        XCTAssertEqual(moved.list, .reminders)
+        XCTAssertEqual(board.entry(item.id)?.extras.stage, .today)
+        XCTAssertEqual(board.entry(item.id)?.extras.missed, false)
+        XCTAssertEqual(board.views().today().map(\.id), [item.id])
+        XCTAssertNil(try board.moveToTodayWithoutTime("gone"))
+    }
+
     func testTimeOnlyAndTheReadBack() {
         XCTAssertEqual(BoardGrammar.timeOnly("tomorrow 5 pm", now: now, timeZone: india), moment(2026, 12, 4, 17))
         XCTAssertEqual(BoardGrammar.timeOnly("5", now: now, timeZone: india), moment(2026, 12, 3, 17))

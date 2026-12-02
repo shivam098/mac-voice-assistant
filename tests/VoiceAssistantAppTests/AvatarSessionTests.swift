@@ -90,6 +90,27 @@ final class AvatarSessionTests: XCTestCase {
         XCTAssertNil(again, "nothing left to undo: not a quick action")
     }
 
+    /// At 8 pm, "make it this evening" (6 pm) has passed: Today with no time; "today at 9 am" is refused.
+    func testTheAvatarsCorrectionToATimeThatHasPassed() async throws {
+        let evening = try XCTUnwrap(Calendar.current.date(bySettingHour: 20, minute: 0, second: 0, of: Date()))
+        let board = try BoardStore(path: nil, clock: { evening })
+        let bridge = AvatarToolBridge(
+            desktop: FakeDesktop(), apps: [], board: board, clock: { evening }, cliRunner: { _ in "CLI" })
+        _ = await bridge.handleDirectLocalIntent("Remind me to call mom tomorrow at 5 pm", enableMac: true)
+        let moved = await bridge.handleDirectLocalIntent("No, make it this evening", enableMac: true)
+        XCTAssertEqual(moved, .handled("Moved to Today with no time (6:00 PM has passed): “Call mom”."))
+        XCTAssertNil(board.items.first?.due)
+        XCTAssertEqual(board.entries.first?.extras.stage, .today)
+
+        _ = await bridge.handleDirectLocalIntent("Remind me to pay rent tomorrow at 5 pm", enableMac: true)
+        let refused = await bridge.handleDirectLocalIntent("Change it to today at 9 am", enableMac: true)
+        guard case .handled(let reply) = refused else { return XCTFail("\(String(describing: refused))") }
+        XCTAssertTrue(reply.contains("That time has passed"), reply)
+        let rent = try XCTUnwrap(board.items.first { $0.text == "Pay rent" }?.due)
+        XCTAssertEqual(Calendar.current.component(.hour, from: rent), 17)
+        XCTAssertGreaterThan(rent, evening)
+    }
+
     /// Only the bridge's own capture from the request just before can be undone or corrected: not after something else
     /// was asked, and never a note from Quick Entry or dictation.
     func testOnlyItsOwnLastCaptureCanBeUndone() async throws {

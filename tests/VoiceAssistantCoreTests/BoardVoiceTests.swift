@@ -342,6 +342,25 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual(board.items.first { $0.text == "Call the bank" }?.due, indiaTime(2026, 11, 11, 9))
     }
 
+    /// At 2:30 pm, "make it this morning" has passed: Today with no time, said so; "today at 9 am" is refused.
+    func testACorrectionToATimeThatHasPassed() async throws {
+        try await say("Remind me to call mom tomorrow at 5 pm.")
+        try await say("No, make it this morning.")
+        let call = try XCTUnwrap(board.entries.first { $0.item.text == "Call mom" })
+        XCTAssertNil(call.item.due)
+        XCTAssertEqual(call.extras.stage, .today)
+        XCTAssertEqual(board.dueReminders(), [])
+        XCTAssertEqual(statuses.last?.message, "Moved to Today with no time (9:00 AM has passed): “Call mom”.")
+
+        try await say("Remind me to pay rent tomorrow at 5 pm.")
+        try await say("Change it to today at 9 am.")
+        XCTAssertEqual(board.items.first { $0.text == "Pay rent" }?.due, indiaTime(2026, 11, 12, 17))
+        XCTAssertEqual(statuses.last?.kind, .warning)
+        XCTAssertEqual(
+            statuses.last?.message, "That time has passed. The reminder stays at Thu 12 Nov, 5:00 PM.")
+        XCTAssertEqual(board.dueReminders(), [])
+    }
+
     func testWhileTypingAFollowUpWithoutTheWakeWordIsTyped() async throws {
         try await say("Start typing.")
         try await say("Hey Jarvis, remind me to call mom tomorrow at 5 pm.")

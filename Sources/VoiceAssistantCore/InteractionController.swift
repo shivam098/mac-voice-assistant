@@ -1190,6 +1190,19 @@ public final class InteractionController {
             guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else { return false }
             trace("board capture undone")
             report(.success, "Removed “\(Self.short(removed.text, 50))” from your board.", heard)
+        case .todayNoTime(let passed):
+            guard let moved = try board.moveToTodayWithoutTime(recent.item.id) else { return false }
+            trace("board reminder corrected to today")
+            report(
+                .success,
+                "Moved to Today with no time (\(Self.invariantDate(passed, "h:mm a", parser.boardTimeZone)) has "
+                    + "passed): “\(Self.short(moved.text, 50))”.",
+                heard)
+        case .passed:
+            trace("board reminder correction refused: passed")
+            let stays = recent.item.due.map { " The reminder stays at "
+                + ReminderTime.describe($0, timeZone: parser.boardTimeZone) + "." } ?? ""
+            report(.warning, "That time has passed." + stays, heard)
         case .reschedule(let due):
             guard let moved = try board.reschedule(recent.item.id, to: due) else { return false }
             trace("board reminder corrected")

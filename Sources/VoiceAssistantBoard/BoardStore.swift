@@ -85,6 +85,11 @@ public protocol Board: AnyObject {
     /// Moves the note's due time to `due` and lets it remind again (a correction: "no, 6 pm"). Nil if it's gone.
     @discardableResult
     func reschedule(_ id: String, to due: Date) throws -> BoardItem?
+
+    /// Takes the note's due time away and puts it on Today (a correction to a time of today that has passed). Nil if
+    /// it's gone.
+    @discardableResult
+    func moveToTodayWithoutTime(_ id: String) throws -> BoardItem?
 }
 
 /// The note captured last, and when (`Board.recentCapture`).
@@ -112,6 +117,9 @@ extension Board {
 
     @discardableResult
     public func reschedule(_ id: String, to due: Date) throws -> BoardItem? { nil }
+
+    @discardableResult
+    public func moveToTodayWithoutTime(_ id: String) throws -> BoardItem? { nil }
 
     @discardableResult
     public func add(_ list: BoardList, _ text: String) throws -> BoardItem { try add(list, text, due: nil) }
@@ -347,6 +355,21 @@ public final class BoardStore: Board, @unchecked Sendable {
     @discardableResult
     public func reschedule(_ id: String, to due: Date) throws -> BoardItem? {
         try snooze(id, until: due)
+        return items.first { $0.id == id }
+    }
+
+    @discardableResult
+    public func moveToTodayWithoutTime(_ id: String) throws -> BoardItem? {
+        try mutate { items, extras in
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].due = nil
+            items[index].notified = false
+            if extras[id]?.stage != .today {
+                extras[id]?.stage = .today
+                extras[id]?.todayDate = BoardDay(clock(), in: timeZone)
+            }
+        }
+
         return items.first { $0.id == id }
     }
 

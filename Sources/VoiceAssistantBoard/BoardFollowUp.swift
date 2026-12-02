@@ -6,6 +6,11 @@ public enum BoardFollowUp: Hashable, Sendable {
     case undo
     /// "No, 6 pm", "make it Friday", "change it to tomorrow at 9": the reminder's corrected time.
     case reschedule(Date)
+    /// A corrected day or part of a day whose time has passed ("make it this evening" at 7 pm, `passed`): the
+    /// reminder goes on Today with no time, rather than popping up at once.
+    case todayNoTime(passed: Date)
+    /// A corrected clock time that has passed ("no, make it 9 am today" at noon): refused, the reminder stays.
+    case passed(Date)
 }
 
 /// The follow-ups to a capture (the Idea Board revamp's "Reminders you can trust"): an undo within
@@ -21,8 +26,22 @@ extension BoardGrammar {
             return .undo
         }
 
-        guard let due, let corrected = correctedDue(spoken, from: due, now: now, timeZone: timeZone) else { return nil }
-        return .reschedule(corrected)
+        guard let due else { return nil }
+        return correction(spoken, from: due, now: now, timeZone: timeZone)
+    }
+
+    /// What a correction of a reminder due at `due` does (`correctedDue`), now: moves it to a time to come; or, when
+    /// the corrected time has already passed, puts it on Today with no time if no clock time was said ("make it this
+    /// evening", "make it today") or refuses it if one was ("today at 9 am"). Nil when `spoken` isn't a correction.
+    public static func correction(
+        _ spoken: String, from due: Date, now: Date, timeZone: TimeZone = .autoupdatingCurrent
+    ) -> BoardFollowUp? {
+        guard let corrected = correctedDue(spoken, from: due, now: now, timeZone: timeZone) else { return nil }
+        if corrected > now {
+            return .reschedule(corrected)
+        }
+
+        return hasClockTime(spoken) ? .passed(corrected) : .todayNoTime(passed: corrected)
     }
 
     /// "Undo", "undo that", "no, scratch that", "delete it", "remove the last note", "take that back".
@@ -33,7 +52,8 @@ extension BoardGrammar {
     /// The reminder's new time when `spoken` corrects it: it starts "no" / "actually" / "sorry" or "make it" /
     /// "change it to" / "move it to", and the rest is only a time (`ReminderTime`). What isn't said is kept: "no, 6 pm"
     /// keeps the day (and "at 6" stays in the evening when the reminder was); "make it Friday" keeps the time of day.
-    /// A day and a time, or "in 20 minutes", is used as said. A time of day that has passed is the next day's.
+    /// A day and a time, or "in 20 minutes", is used as said. A time of day that has passed is the next day's. The
+    /// result isn't compared with `now` otherwise ("make it this evening" at 7 pm is 6 pm today): `correction` does.
     public static func correctedDue(
         _ spoken: String, from due: Date, now: Date, timeZone: TimeZone = .autoupdatingCurrent
     ) -> Date? {

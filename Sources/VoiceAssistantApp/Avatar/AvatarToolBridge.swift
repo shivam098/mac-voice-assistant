@@ -293,7 +293,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
         }
 
         if let own = ownedRecentCapture(within: BoardStore.correctionWindow), let due = own.due, !own.done,
-           BoardGrammar.correctedDue(trimmed, from: due, now: clock()) != nil {
+           BoardGrammar.correction(trimmed, from: due, now: clock()) != nil {
             return .handled(await execute(
                 name: "manage_idea_board", arguments: ["action": "change_time", "text": trimmed], enableMac: enableMac,
                 enableCLI: false))
@@ -528,11 +528,22 @@ public final class AvatarToolBridge: @unchecked Sendable {
                   recent.item.id == ownCapture.value, let due = recent.item.due, !recent.item.done
             else { throw ToolError("No reminder was set in the last 20 seconds to change.") }
             let now = clock()
-            guard let moved = BoardGrammar.correctedDue(rawText, from: due, now: now)
-                ?? BoardGrammar.correctedDue("make it " + rawText, from: due, now: now)
+            guard let correction = BoardGrammar.correction(rawText, from: due, now: now)
+                ?? BoardGrammar.correction("make it " + rawText, from: due, now: now)
             else { throw ToolError("I couldn't read “\(rawText)” as a time.") }
-            let item = try board.reschedule(recent.item.id, to: moved)
-            return "Reminder moved to \(ReminderTime.describe(moved)): “\(item?.text ?? recent.item.text)”."
+            switch correction {
+            case .todayNoTime(let passed):
+                let item = try board.moveToTodayWithoutTime(recent.item.id)
+                return "Moved to Today with no time (\(Self.time(passed)) has passed): "
+                    + "“\(item?.text ?? recent.item.text)”."
+            case .passed:
+                throw ToolError("That time has passed. The reminder stays at \(ReminderTime.describe(due)).")
+            case .reschedule(let moved):
+                let item = try board.reschedule(recent.item.id, to: moved)
+                return "Reminder moved to \(ReminderTime.describe(moved)): “\(item?.text ?? recent.item.text)”."
+            case .undo:
+                throw ToolError("I couldn't read “\(rawText)” as a time.")
+            }
         case "complete":
             guard !rawText.isEmpty else { throw ToolError("Specify which item to mark complete.") }
             if let done = try board.completeMatching(rawText, list: list) {

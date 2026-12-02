@@ -58,7 +58,9 @@ This page records the Mac decisions made since, the shape of the code, and the o
   `BoardGrammar.followUp`, 20 s), which the controller (and the avatar, for its own captures) only applies while
   nothing else was said since. A reminder that names today with no clock time once that time has passed ("…today" at
   3 pm, Quick Entry's "today") goes on Today with no time instead of popping up at once; a clock time that has passed
-  is kept by voice and refused by Quick Entry. A reminder that came due while Jarvis couldn't show it (on the board
+  is kept by voice and refused by Quick Entry. A correction to a time that has passed works the same way
+  (`BoardGrammar.correction`): "make it this evening" at 7 pm puts it on Today with no time, "today at 9 am" is
+  refused and the reminder stays. A reminder that came due while Jarvis couldn't show it (on the board
   and due before the app started, or due during a gap of over 2 minutes between the 15-second checks, i.e. asleep)
   is flagged `missed` in the extras (`BoardViews.missed`) for Today to say so. History,
   the last 30 days of what the dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
