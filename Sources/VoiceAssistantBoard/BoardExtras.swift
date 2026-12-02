@@ -169,11 +169,14 @@ public struct BoardExtras: Hashable, Sendable {
     public var suggestion: BoardSuggestion?
     /// When it was done or archived (for the Done list's order and the weekly review); nil while open.
     public var closedAt: Date?
+    /// Its reminder came due while Jarvis wasn't running (or the Mac was asleep), so its card came late: Today says
+    /// so. Cleared when its due time changes.
+    public var missed: Bool
 
     public init(
         kind: BoardKind, stage: BoardStage = .anytime, todayDate: BoardDay? = nil, mustDo: Bool = false,
         pinned: Bool = false, notes: String? = nil, transcript: String? = nil, source: BoardSource? = nil,
-        suggestion: BoardSuggestion? = nil, closedAt: Date? = nil
+        suggestion: BoardSuggestion? = nil, closedAt: Date? = nil, missed: Bool = false
     ) {
         self.kind = kind
         self.stage = stage
@@ -185,6 +188,7 @@ public struct BoardExtras: Hashable, Sendable {
         self.source = source
         self.suggestion = suggestion
         self.closedAt = closedAt
+        self.missed = missed
     }
 
     /// The extras of a note that has none: its kind from its list, in `stage`.
@@ -271,7 +275,8 @@ enum BoardExtrasFile {
             transcript: f["transcript"] as? String,
             source: (f["source"] as? String).flatMap(BoardSource.init(rawValue:)),
             suggestion: (f["suggestion"] as? [String: Any]).map { suggestion($0, zone) },
-            closedAt: time(f["closedAt"], zone))
+            closedAt: time(f["closedAt"], zone),
+            missed: bool(f["missed"]))
     }
 
     private static func suggestion(_ f: [String: Any], _ zone: TimeZone) -> BoardSuggestion {
@@ -313,6 +318,10 @@ enum BoardExtrasFile {
             f["transcript"] = extra.transcript
             f["source"] = extra.source?.rawValue
             f["closedAt"] = extra.closedAt.map { DateTimeOffset($0, in: zone).iso }
+            if extra.missed {
+                f["missed"] = true
+            }
+
             if let s = extra.suggestion {
                 var g: [String: Any] = [:]
                 g["title"] = s.title

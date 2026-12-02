@@ -249,7 +249,8 @@ struct BoardMeta: View {
 
                 if let due = row.due {
                     BoardChip(
-                        text: row.overdue ? "\(due) · overdue" : due, symbol: row.overdue ? "alarm.fill" : "alarm",
+                        text: row.missed ? "\(due) · missed" : row.overdue ? "\(due) · overdue" : due,
+                        symbol: row.overdue ? "alarm.fill" : "alarm",
                         tint: row.overdue ? Color(nsColor: .systemRed) : .secondary, strong: row.overdue)
                 }
 
@@ -526,7 +527,7 @@ struct BoardRowMenu: View {
             if row.due != nil && !row.done {
                 Menu("Snooze") {
                     ForEach(BoardModel.Snooze.allCases, id: \.self) { (choice: BoardModel.Snooze) in
-                        Button(choice.title) { model.snooze(id, choice) }
+                        Button(choice.label) { model.snooze(id, choice) }
                     }
                 }
             }
@@ -730,7 +731,7 @@ struct BoardDetail: View {
                 if !entry.item.done {
                     Menu {
                         ForEach(BoardModel.Snooze.allCases, id: \.self) { (choice: BoardModel.Snooze) in
-                            Button(choice.title) { model.snooze(id, choice) }
+                            Button(choice.label) { model.snooze(id, choice) }
                         }
                     } label: {
                         Label("Snooze", systemImage: "zzz")

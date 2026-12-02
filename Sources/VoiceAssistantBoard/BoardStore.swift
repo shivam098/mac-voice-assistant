@@ -72,6 +72,30 @@ public protocol Board: AnyObject {
     /// (`BoardCapture`). A board that keeps no extras just adds it to `list`, which is what this does by default.
     @discardableResult
     func capture(_ list: BoardList, _ text: String, due: Date?, as capture: BoardCapture) throws -> BoardItem
+
+    /// The note captured last (by voice, dictation or Quick Entry, never one typed on the board), if that was at most
+    /// `window` seconds ago and it's still there: what "undo that" and "no, 6 pm" act on.
+    func recentCapture(within window: TimeInterval) -> BoardRecentCapture?
+
+    /// Removes the note captured last, with its extras, if that was at most `window` seconds ago; nil when there's
+    /// none to remove. It can't be undone twice.
+    @discardableResult
+    func undoLastCapture(within window: TimeInterval) throws -> BoardItem?
+
+    /// Moves the note's due time to `due` and lets it remind again (a correction: "no, 6 pm"). Nil if it's gone.
+    @discardableResult
+    func reschedule(_ id: String, to due: Date) throws -> BoardItem?
+}
+
+/// The note captured last, and when (`Board.recentCapture`).
+public struct BoardRecentCapture: Hashable, Sendable {
+    public var item: BoardItem
+    public var at: Date
+
+    public init(item: BoardItem, at: Date) {
+        self.item = item
+        self.at = at
+    }
 }
 
 extension Board {
@@ -79,6 +103,15 @@ extension Board {
     public func capture(_ list: BoardList, _ text: String, due: Date?, as capture: BoardCapture) throws -> BoardItem {
         try add(list, text, due: due)
     }
+
+    /// A board that keeps no record of captures has nothing to undo or correct.
+    public func recentCapture(within window: TimeInterval) -> BoardRecentCapture? { nil }
+
+    @discardableResult
+    public func undoLastCapture(within window: TimeInterval) throws -> BoardItem? { nil }
+
+    @discardableResult
+    public func reschedule(_ id: String, to due: Date) throws -> BoardItem? { nil }
 
     @discardableResult
     public func add(_ list: BoardList, _ text: String) throws -> BoardItem { try add(list, text, due: nil) }
@@ -101,12 +134,22 @@ public final class BoardStore: Board, @unchecked Sendable {
     private let path: String?
     private let extrasPath: String?
     let clock: () -> Date
-    let timeZone: TimeZone
+    /// The wall clock the board's days and times are on.
+    public let timeZone: TimeZone
     private let log: (String) -> Void
     private var stored: [BoardItem] = []
     private var storedExtras: [String: BoardExtras] = [:]
     private var stamps: [String: BoardFile.Stamps] = [:]
     private var handlers: [() -> Void] = []
+
+    /// The note captured last and when (`recentCapture`); cleared when it's undone.
+    private var captured: (id: String, at: Date)?
+
+    /// How long "Undo last capture" (the menu item, "undo that") is offered after a capture.
+    public static let undoWindow: TimeInterval = 10
+
+    /// How long a reminder just set can be corrected by voice ("no, 6 pm", "make it Friday").
+    public static let correctionWindow: TimeInterval = 20
 
     /// The first run's copy of board.json, while it hasn't been made: tried again before each save.
     private var pendingBackup: (from: String, to: String)?
@@ -269,9 +312,42 @@ public final class BoardStore: Board, @unchecked Sendable {
             extra.notes = Self.nonBlank(capture.notes)
             extras[item.id] = extra
             added = item
+            if let source = capture.source, source != .typed {
+                captured = (item.id, clock())
+            }
         }
 
         return added!
+    }
+
+    /// Now, on the board's clock.
+    public var now: Date { clock() }
+
+    public func recentCapture(within window: TimeInterval) -> BoardRecentCapture? {
+        locked {
+            guard let captured, let item = stored.first(where: { $0.id == captured.id }) else { return nil }
+            let age = clock().timeIntervalSince(captured.at)
+            return age >= 0 && age <= window ? BoardRecentCapture(item: item, at: captured.at) : nil
+        }
+    }
+
+    @discardableResult
+    public func undoLastCapture(within window: TimeInterval = BoardStore.undoWindow) throws -> BoardItem? {
+        guard let recent = recentCapture(within: window) else { return nil }
+        try mutate { items, _ in items.removeAll { $0.id == recent.item.id } }
+        locked {
+            if captured?.id == recent.item.id {
+                captured = nil
+            }
+        }
+
+        return recent.item
+    }
+
+    @discardableResult
+    public func reschedule(_ id: String, to due: Date) throws -> BoardItem? {
+        try snooze(id, until: due)
+        return items.first { $0.id == id }
     }
 
     static func nonBlank(_ text: String?) -> String? {
@@ -358,6 +434,18 @@ public final class BoardStore: Board, @unchecked Sendable {
         try change(id) { $0.notified = true }
     }
 
+    /// Marks the reminder shown, and with `missed` that it came due while Jarvis wasn't running or the Mac was asleep
+    /// (`BoardExtras.missed`), so Today can say so.
+    public func markNotified(_ id: String, missed: Bool) throws {
+        try mutate { items, extras in
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].notified = true
+            if missed {
+                extras[id]?.missed = true
+            }
+        }
+    }
+
     /// Moves a reminder's due time (snooze) and lets it notify again.
     public func snooze(_ id: String, by interval: TimeInterval) throws {
         try change(id) { item in
@@ -428,6 +516,14 @@ public final class BoardStore: Board, @unchecked Sendable {
                     extras[note.id]?.closedAt = closed
                 } else if extras[note.id]?.stage != .archived {
                     extras[note.id]?.closedAt = nil
+                }
+            }
+
+            let dues = Dictionary(stored.map { ($0.id, $0.due) }, uniquingKeysWith: { first, _ in first })
+            for note in notes where extras[note.id]?.missed == true {
+                // Snoozed or corrected: it hasn't been missed at its new time.
+                if let before = dues[note.id], before != note.due {
+                    extras[note.id]?.missed = false
                 }
             }
 

@@ -110,13 +110,13 @@ public final class AvatarToolBridge: @unchecked Sendable {
             tools.append([
                 "type": "function",
                 "name": "manage_idea_board",
-                "description": "Add, list, or complete items on Jarvis's Idea Board (lists: ideas, brainstorm, todo, reminders).",
+                "description": "Add, list, or complete items on Jarvis's Idea Board (lists: ideas, brainstorm, todo, reminders); undo the note just saved (undo_last, within 10 seconds) or move the reminder just set (change_time with the new time as text, within 20 seconds).",
                 "parameters": [
                     "type": "object",
                     "properties": [
                         "action": [
                             "type": "string",
-                            "enum": ["add", "list", "complete", "open"],
+                            "enum": ["add", "list", "complete", "open", "undo_last", "change_time"],
                             "description": "Operation to perform on the Idea Board.",
                         ],
                         "list": [
@@ -126,7 +126,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
                         ],
                         "text": [
                             "type": "string",
-                            "description": "Note/task/reminder text (may include natural reminder times like 'tomorrow at 5 pm' or 'in 30 minutes').",
+                            "description": "Note/task/reminder text (may include natural reminder times like 'tomorrow at 5 pm' or 'in 30 minutes'); for change_time, the new time ('6 pm', 'Friday', 'tomorrow at 9').",
                         ],
                     ],
                     "required": ["action"],
@@ -273,6 +273,21 @@ public final class AvatarToolBridge: @unchecked Sendable {
             if !lower.hasPrefix("switch to ") {
                 openFailure = String(result.dropFirst("Tool error:".count)).trimmingCharacters(in: .whitespaces)
             }
+        }
+
+        // Right after a capture: "undo that" takes it back, "no, 6 pm" moves the reminder just set (the same board
+        // calls as voice commands make).
+        if let board, board.recentCapture(within: BoardStore.undoWindow) != nil, BoardGrammar.isUndo(trimmed) {
+            return .handled(await execute(
+                name: "manage_idea_board", arguments: ["action": "undo_last"], enableMac: enableMac, enableCLI: false))
+        }
+
+        if let board, let recent = board.recentCapture(within: BoardStore.correctionWindow),
+           let due = recent.item.due, !recent.item.done,
+           BoardGrammar.correctedDue(trimmed, from: due, now: clock()) != nil {
+            return .handled(await execute(
+                name: "manage_idea_board", arguments: ["action": "change_time", "text": trimmed], enableMac: enableMac,
+                enableCLI: false))
         }
 
         if let reminderText = Self.extractPrefix(
@@ -472,8 +487,7 @@ public final class AvatarToolBridge: @unchecked Sendable {
                 let added = try board.capture(
                     .reminders, taskText, due: parsed.due, as: BoardCapture(stage: .anytime, source: .voice))
                 if let due = added.due {
-                    let when = InteractionController.describeDue(due, clock(), .autoupdatingCurrent)
-                    return "Added reminder “\(added.text)” for \(when)."
+                    return InteractionController.readBack(due, clock(), .autoupdatingCurrent) + ": “\(added.text)”."
                 }
                 return "Added reminder “\(added.text)”."
             } else {
@@ -482,6 +496,21 @@ public final class AvatarToolBridge: @unchecked Sendable {
                 return targeted
                     ? "Added to \(Theme.listName(list)): “\(added.text)”." : "Saved to your Inbox: “\(added.text)”."
             }
+        case "undo_last":
+            guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else {
+                throw ToolError("Nothing to undo: a note can be undone for 10 seconds after it's saved.")
+            }
+            return "Removed “\(removed.text)” from your board."
+        case "change_time":
+            guard let recent = board.recentCapture(within: BoardStore.correctionWindow), let due = recent.item.due,
+                  !recent.item.done
+            else { throw ToolError("No reminder was set in the last 20 seconds to change.") }
+            let now = clock()
+            guard let moved = BoardGrammar.correctedDue(rawText, from: due, now: now)
+                ?? BoardGrammar.correctedDue("make it " + rawText, from: due, now: now)
+            else { throw ToolError("I couldn't read “\(rawText)” as a time.") }
+            let item = try board.reschedule(recent.item.id, to: moved)
+            return "Reminder moved to \(ReminderTime.describe(moved)): “\(item?.text ?? recent.item.text)”."
         case "complete":
             guard !rawText.isEmpty else { throw ToolError("Specify which item to mark complete.") }
             if let done = try board.completeMatching(rawText, list: list) {

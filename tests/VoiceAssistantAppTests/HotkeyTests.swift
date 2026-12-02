@@ -59,6 +59,23 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(settings.macDictationLanguageHotkey, "Alt+Shift+H+Ctrl")
     }
 
+    /// Quick capture is the Mac's own (Windows has none): used as written, and an empty one is off.
+    @MainActor
+    func testTheQuickCaptureHotkeyIsTheMacsOwn() throws {
+        var settings = AppSettings()
+        XCTAssertEqual(settings.macQuickCaptureHotkey, "Ctrl+Shift+N")
+        XCTAssertEqual(AppSettings.hotkeyLabel(settings.macQuickCaptureHotkey), "⌃⇧N")
+        XCTAssertEqual(try HotkeyChord.parse(settings.macQuickCaptureHotkey).keyCode, UInt16(kVK_ANSI_N))
+
+        settings.quickCaptureHotkey = " Win+Shift+Space "
+        XCTAssertEqual(settings.macQuickCaptureHotkey, "Win+Shift+Space")
+        let file = try XCTUnwrap(AppSettings.parse(settings.fileText()))
+        XCTAssertEqual(file.quickCaptureHotkey, " Win+Shift+Space ", "the file keeps what it says")
+        XCTAssertEqual(try AppSettings.parse(#"{"quickCaptureHotkey": null}"#)?.quickCaptureHotkey, "Ctrl+Shift+N")
+        settings.quickCaptureHotkey = ""
+        XCTAssertEqual(settings.macQuickCaptureHotkey, "")
+    }
+
     func testChordsShowAsMacShortcuts() {
         XCTAssertEqual(AppSettings.hotkeyLabel("Ctrl+Shift+Space"), "⌃⇧Space")
         XCTAssertEqual(AppSettings.hotkeyLabel("win+alt+shift+ctrl+k"), "⌃⌥⇧⌘K")

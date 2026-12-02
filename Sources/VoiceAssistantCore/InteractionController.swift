@@ -181,6 +181,10 @@ public final class InteractionController {
     /// reaches the AI brain without repeating the wake word.
     var lastCommandAt: Date?
 
+    /// The board's latest capture as it was when something else was last said or dictated: "undo that" and "no, 6 pm"
+    /// are then about that something else, so they no longer reach it.
+    var staleCapture: String?
+
     public var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
 
     /// The public call running now, to catch one that overlaps it (the class's contract).
@@ -451,6 +455,13 @@ public final class InteractionController {
             return
         }
 
+        // While typing, only after the wake word: there "undo that" and "no, 6 pm" are the user's own text.
+        if mode != .dictation || parsed.wokeUp, try followUpCapture(transcript, heard) {
+            return
+        }
+
+        noteSomethingElse()
+
         if let unrecognized = parsed.unrecognized {
             if mode == .standby {
                 awake()
@@ -576,6 +587,8 @@ public final class InteractionController {
     public func insertDictation(_ transcript: String) throws {
         guard beginCall("insertDictation") else { throw ControllerBusy(call: "insertDictation") }
         defer { calls.leave() }
+
+        noteSomethingElse()
 
         // Dictation that names a list ("add to my ideas …") is filed on the board instead of typed.
         let cleaned = TranscriptText.clean(transcript)
@@ -1113,11 +1126,8 @@ public final class InteractionController {
             let quoted = "“\(Self.short(item.text, 50))”."
             let message: String
             if let due = item.due {
-                let now = boardNow()
-                let soon = due > now && due.timeIntervalSince(now) < 3600
                 let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
-                message = lead + "Reminder \(soon ? "" : "for ")\(Self.describeDue(due, now, parser.boardTimeZone)): "
-                    + quoted
+                message = lead + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
             } else if inbox {
                 message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
             } else {
@@ -1140,6 +1150,59 @@ public final class InteractionController {
                 heard)
             return done != nil
         }
+    }
+
+    /// "Reminder set for Thu 4 Dec, 5:00 PM", with "(in 10 min)" when that's within the hour: the time in full, so
+    /// a misheard day or hour shows at once (and "no, 6 pm" can correct it).
+    public static func readBack(_ due: Date, _ now: Date, _ timeZone: TimeZone) -> String {
+        let soon = due > now && due.timeIntervalSince(now) < 3600
+        return "Reminder set for \(ReminderTime.describe(due, timeZone: timeZone))"
+            + (soon ? " (\(describeDue(due, now, timeZone)))" : "")
+    }
+
+    /// Something other than a follow-up to a capture was said or dictated: the board's latest capture is no longer
+    /// the last thing done, so "undo that" doesn't reach it any more.
+    func noteSomethingElse() {
+        staleCapture = board?.recentCapture(within: BoardStore.correctionWindow)?.item.id
+    }
+
+    /// "Undo that" within `BoardStore.undoWindow` of a capture removes it; "no, 6 pm", "make it Friday" within
+    /// `BoardStore.correctionWindow` of a reminder moves it (and lets it remind again). Only the board's latest capture
+    /// (said, dictated or typed in Quick Entry), and only while nothing else was said or dictated since. True when the
+    /// utterance was such a follow-up.
+    private func followUpCapture(_ transcript: String, _ heard: String) throws -> Bool {
+        guard let board, let recent = board.recentCapture(within: BoardStore.correctionWindow),
+              recent.item.id != staleCapture, !recent.item.done,
+              let followUp = BoardGrammar.followUp(
+                  parser.addressedText(transcript), due: recent.item.due, now: boardNow(),
+                  timeZone: parser.boardTimeZone)
+        else { return false }
+
+        switch followUp {
+        case .undo:
+            guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else { return false }
+            trace("board capture undone")
+            report(.success, "Removed “\(Self.short(removed.text, 50))” from your board.", heard)
+        case .reschedule(let due):
+            guard let moved = try board.reschedule(recent.item.id, to: due) else { return false }
+            trace("board reminder corrected")
+            report(
+                .success,
+                "Reminder moved to \(ReminderTime.describe(due, timeZone: parser.boardTimeZone)): "
+                    + "“\(Self.short(moved.text, 50))”.",
+                heard)
+        }
+
+        if mode == .standby {
+            awake()
+        }
+
+        if mode == .command {
+            awakeSince = options.clock()
+            lastCommandAt = awakeSince
+        }
+
+        return true
     }
 
     private static func listName(_ list: BoardList) -> String {

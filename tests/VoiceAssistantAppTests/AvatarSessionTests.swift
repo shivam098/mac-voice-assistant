@@ -1,3 +1,4 @@
+import VoiceAssistantBoard
 import VoiceAssistantCore
 import XCTest
 
@@ -66,6 +67,27 @@ final class AvatarSessionTests: XCTestCase {
         XCTAssertNil(chat)
         let language = await bridge.handleDirectLocalIntent("Switch to Spanish", enableMac: true)
         XCTAssertNil(language, "“switch to …” that isn't an app is conversation, not a failed action")
+    }
+
+    /// Right after a reminder, "no, 6 pm" moves it and "undo that" takes it back: the board calls voice commands make.
+    func testAReminderJustSetCanBeCorrectedOrUndone() async throws {
+        let board = try BoardStore(path: nil)
+        let bridge = AvatarToolBridge(desktop: FakeDesktop(), apps: [], board: board, cliRunner: { _ in "CLI" })
+        let set = await bridge.handleDirectLocalIntent("Remind me to call mom tomorrow at 5 pm", enableMac: true)
+        guard case .handled(let reply) = set else { return XCTFail("\(String(describing: set))") }
+        XCTAssertTrue(reply.hasPrefix("Reminder set for "), reply)
+
+        let moved = await bridge.handleDirectLocalIntent("No, 6 pm.", enableMac: true)
+        guard case .handled(let movedReply) = moved else { return XCTFail("\(String(describing: moved))") }
+        XCTAssertTrue(movedReply.hasPrefix("Reminder moved to "), movedReply)
+        let due = try XCTUnwrap(board.items.first?.due)
+        XCTAssertEqual(Calendar.current.component(.hour, from: due), 18)
+
+        let undone = await bridge.handleDirectLocalIntent("Undo that", enableMac: true)
+        XCTAssertEqual(undone, .handled("Removed “Call mom” from your board."))
+        XCTAssertEqual(board.items, [])
+        let again = await bridge.handleDirectLocalIntent("Undo that", enableMac: true)
+        XCTAssertNil(again, "nothing left to undo: not a quick action")
     }
 
     /// A turn waits for VibeVoice only while it's starting; an install (minutes) or a failed start uses the macOS

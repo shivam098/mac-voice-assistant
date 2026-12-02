@@ -10,12 +10,17 @@ public struct MenuHotkeys: Equatable, Sendable {
     public var pasteLast: String
     /// Switches the dictation language (`dictationLanguageHotkey`).
     public var language: String
+    /// Opens Quick Entry (`quickCaptureHotkey`).
+    public var quickCapture: String
 
-    /// The Mac's defaults: ⌃⇧Space, ⌃⇧Z and ⌃⇧H.
-    public init(pause: String = "⌃⇧Space", pasteLast: String = "⌃⇧Z", language: String = "⌃⇧H") {
+    /// The Mac's defaults: ⌃⇧Space, ⌃⇧Z, ⌃⇧H and ⌃⇧N.
+    public init(
+        pause: String = "⌃⇧Space", pasteLast: String = "⌃⇧Z", language: String = "⌃⇧H", quickCapture: String = "⌃⇧N"
+    ) {
         self.pause = pause
         self.pasteLast = pasteLast
         self.language = language
+        self.quickCapture = quickCapture
     }
 }
 
@@ -34,10 +39,13 @@ public struct MenuState: Equatable, Sendable {
     public var hasUntypedText: Bool
     /// The menu offers compact/expanded details, never a permanent idle bubble.
     public var glassEnabled: Bool
+    /// The words of the note captured in the last `BoardStore.undoWindow` seconds (by voice, dictation or Quick
+    /// Entry): "Undo last capture" shows only then.
+    public var lastCapture: String?
 
     public init(
         hinglish: Bool = false, accurate: Bool = false, pillAlwaysShown: Bool = true, startsAtLogin: Bool = false,
-        hasUntypedText: Bool = false, glassEnabled: Bool = false
+        hasUntypedText: Bool = false, glassEnabled: Bool = false, lastCapture: String? = nil
     ) {
         self.hinglish = hinglish
         self.accurate = accurate
@@ -45,6 +53,7 @@ public struct MenuState: Equatable, Sendable {
         self.startsAtLogin = startsAtLogin
         self.hasUntypedText = hasUntypedText
         self.glassEnabled = glassEnabled
+        self.lastCapture = lastCapture
     }
 }
 
@@ -68,6 +77,10 @@ public struct MenuActions {
     public var showGuide: @MainActor () -> Void
     /// Ends the live avatar session.
     public var endAvatarSession: @MainActor () -> Void
+    /// Opens Quick Entry.
+    public var quickCapture: @MainActor () -> Void
+    /// Removes the note captured last (`MenuState.lastCapture`).
+    public var undoCapture: @MainActor () -> Void
     public var quit: @MainActor () -> Void
     /// The ticks, now.
     public var state: @MainActor () -> MenuState
@@ -82,6 +95,8 @@ public struct MenuActions {
         setStartsAtLogin: @escaping @MainActor (Bool) -> Void,
         showGuide: @escaping @MainActor () -> Void = {},
         endAvatarSession: @escaping @MainActor () -> Void = {},
+        quickCapture: @escaping @MainActor () -> Void = {},
+        undoCapture: @escaping @MainActor () -> Void = {},
         quit: @escaping @MainActor () -> Void,
         state: @escaping @MainActor () -> MenuState
     ) {
@@ -94,6 +109,8 @@ public struct MenuActions {
         self.setStartsAtLogin = setStartsAtLogin
         self.showGuide = showGuide
         self.endAvatarSession = endAvatarSession
+        self.quickCapture = quickCapture
+        self.undoCapture = undoCapture
         self.quit = quit
         self.state = state
     }
@@ -177,7 +194,8 @@ public final class MenuBar {
     }
 }
 
-/// The menu (Windows' tray menu, `TrayIcon`): open the window or the idea board; the status (with a warning under it
+/// The menu (Windows' tray menu, `TrayIcon`): open the window or the idea board, Quick capture… and, for 10 seconds
+/// after a capture, Undo last capture; the status (with a warning under it
 /// while ThumbFree runs too) and pausing or starting listening; pasting the last dictation; the dictation language;
 /// copying the text that wasn't typed, while there's some; what you can say, Settings, the pill and starting at login;
 /// and Quit. The hotkeys show as macOS shows shortcuts; ⌘, and ⌘Q are the Mac's for Settings and Quit. Built apart
@@ -189,6 +207,8 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     let openApp = NSMenuItem()
     let liveAvatar = NSMenuItem()
     let ideaBoard = NSMenuItem()
+    let quickCapture = NSMenuItem()
+    let undoCapture = NSMenuItem()
     let statusLine = NSMenuItem()
     let liveLine = NSMenuItem()
     let endSession = NSMenuItem()
@@ -222,6 +242,10 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
             attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)])
         set(liveAvatar, "Live avatar") { [weak self] in self?.actions.open(.avatar) }
         set(ideaBoard, "Idea board") { [weak self] in self?.actions.open(.ideas) }
+        set(quickCapture, "Quick capture…") { [weak self] in self?.actions.quickCapture() }
+        quickCapture.title += Self.show(hotkeys.quickCapture, on: quickCapture)
+        set(undoCapture, "Undo last capture") { [weak self] in self?.actions.undoCapture() }
+        undoCapture.isHidden = true
         set(statusLine, "Starting…")
         set(liveLine, "")
         liveLine.isHidden = true
@@ -273,7 +297,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         for item in [
-            openApp, liveAvatar, ideaBoard, NSMenuItem.separator(), liveLine, endSession, statusLine, noteLine, toggle,
+            openApp, liveAvatar, ideaBoard, quickCapture, undoCapture, NSMenuItem.separator(), liveLine, endSession, statusLine, noteLine, toggle,
             pasteLast, language,
             copyUntyped, NSMenuItem.separator(), whatYouCanSay, guide, settings, showPill, startAtLogin,
             NSMenuItem.separator(), quit,
@@ -316,6 +340,13 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         hinglish.state = state.hinglish && !state.accurate ? .on : .off
         hinglishAccurate.state = state.hinglish && state.accurate ? .on : .off
         copyUntyped.isHidden = !state.hasUntypedText
+        undoCapture.isHidden = state.lastCapture == nil
+        undoCapture.title = state.lastCapture.map { "Undo last capture (“\(Self.short($0))”)" } ?? "Undo last capture"
+    }
+
+    /// A capture's words, cut to fit a menu item.
+    private static func short(_ text: String) -> String {
+        text.count <= 32 ? text : String(text.prefix(31)) + "…"
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {

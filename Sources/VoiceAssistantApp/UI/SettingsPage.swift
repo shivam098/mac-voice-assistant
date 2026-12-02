@@ -423,6 +423,8 @@ public final class SettingsModel: ObservableObject {
         fields.append(text("hotkey", "Pause / resume listening hotkey", \.hotkey, settings))
         fields.append(text("pasteLastHotkey", "Paste last dictation hotkey", \.pasteLastHotkey, settings))
         fields.append(
+            text("quickCaptureHotkey", "Quick capture hotkey (opens Quick Entry)", \.quickCaptureHotkey, settings))
+        fields.append(
             text(
                 "dictationLanguageHotkey", "Switch dictation language hotkey", \.dictationLanguageHotkey, settings,
                 hint: hotkeyHint))
@@ -688,7 +690,9 @@ struct SettingsContent: View {
             }
 
             section("Voice commands") {
-                rows("wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey")
+                rows(
+                    "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "quickCaptureHotkey",
+                    "dictationLanguageHotkey")
             }
 
             section("AI brain (runs on this Mac)") {

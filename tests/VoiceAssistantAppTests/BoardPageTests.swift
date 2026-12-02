@@ -424,6 +424,24 @@ final class BoardPageTests: XCTestCase {
     }
 
     @MainActor
+    func testAReminderMissedWhileJarvisWasntRunningSaysSo() throws {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let board = try rig.board()
+        let rent = try board.add(.reminders, "pay the rent", due: PageRig.date("2026-11-26 09:00"))
+        let gym = try board.add(.reminders, "gym", due: PageRig.date("2026-11-26 10:00"))
+        try board.markNotified(rent.id, missed: true)
+        try board.markNotified(gym.id, missed: false)
+        let model = rig.ideas(board)
+        model.show(.today)
+        let rows = Dictionary(uniqueKeysWithValues: model.rows.map { ($0.id, $0) })
+        XCTAssertEqual(rows[rent.id]?.missed, true)
+        XCTAssertTrue(rows[rent.id]?.accessibility.contains("missed") == true)
+        XCTAssertEqual(rows[gym.id]?.missed, false, "shown on time, just overdue now")
+        XCTAssertEqual(rows[gym.id]?.overdue, true)
+    }
+
+    @MainActor
     func testSnoozePutsTheDueTimeOff() throws {
         let rig = PageRig()
         defer { rig.folder.remove() }
@@ -442,7 +460,6 @@ final class BoardPageTests: XCTestCase {
         model.snooze(call.id, .tomorrowMorning)
         XCTAssertEqual(due(), PageRig.date("2026-11-27 09:00"))
         XCTAssertEqual(board.entry(call.id)?.extras.stage, .anytime, "off Today: it's back tomorrow by its time")
-        XCTAssertEqual(BoardModel.Snooze.allCases.map(\.title), ["10 minutes", "1 hour", "Tomorrow 9 AM"])
     }
 
     @MainActor

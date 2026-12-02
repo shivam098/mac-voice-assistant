@@ -60,20 +60,8 @@ public final class BoardModel: ObservableObject {
         }
     }
 
-    /// How long Snooze puts a note's due time off.
-    public enum Snooze: CaseIterable, Sendable {
-        case tenMinutes
-        case oneHour
-        case tomorrowMorning
-
-        public var title: String {
-            switch self {
-            case .tenMinutes: return "10 minutes"
-            case .oneHour: return "1 hour"
-            case .tomorrowMorning: return "Tomorrow 9 AM"
-            }
-        }
-    }
+    /// How long Snooze puts a note's due time off: the reminder cards' choices.
+    public typealias Snooze = ReminderSnooze
 
     /// What a key does on the page.
     public enum Command: Equatable, Sendable {
@@ -151,6 +139,8 @@ public final class BoardModel: ObservableObject {
         /// "Today, 5:00 PM", "Tomorrow, 9:00 AM", "Fri, 5 Dec, 9:00 AM" (just the time where the list says the day).
         public let due: String?
         public let overdue: Bool
+        /// Its reminder came due while Jarvis wasn't running or the Mac was asleep, so its card came late.
+        public let missed: Bool
         /// Said, not typed: by voice or dictation.
         public let fromVoice: Bool
         public let hasNotes: Bool
@@ -755,11 +745,7 @@ public final class BoardModel: ObservableObject {
 
     /// When a snooze choice ends.
     public nonisolated static func until(_ choice: Snooze, now: Date, timeZone: TimeZone) -> Date {
-        switch choice {
-        case .tenMinutes: return now.addingTimeInterval(10 * 60)
-        case .oneHour: return now.addingTimeInterval(60 * 60)
-        case .tomorrowMorning: return tomorrowMorning(now, timeZone)
-        }
+        choice.until(now, timeZone: timeZone)
     }
 
     public func delete(_ id: String) {
@@ -1084,6 +1070,7 @@ public final class BoardModel: ObservableObject {
     private func row(_ entry: BoardEntry, _ views: BoardViews, place: String? = nil, match: String? = nil) -> Row {
         let item = entry.item, extras = entry.extras
         let overdue = views.isOverdue(entry)
+        let missed = views.isMissed(entry)
         let due = item.due.map { dueText($0, views) }
         let suggestion = extras.suggestion.flatMap { $0.rejected ? nil : summary($0) }
         let voice = extras.source == .voice || extras.source == .dictation || extras.transcript != nil
@@ -1098,7 +1085,9 @@ public final class BoardModel: ObservableObject {
             spoken.append("due \(due)")
         }
 
-        if overdue {
+        if missed {
+            spoken.append("missed")
+        } else if overdue {
             spoken.append("overdue")
         }
 
@@ -1126,7 +1115,7 @@ public final class BoardModel: ObservableObject {
             id: entry.id, title: item.text, kind: extras.kind, stage: extras.stage, done: item.done,
             archived: extras.stage == .archived, pinned: extras.pinned,
             mustDo: extras.stage == .today && extras.mustDo, onToday: extras.stage == .today, due: due,
-            overdue: overdue, fromVoice: voice, hasNotes: extras.notes != nil, place: place, match: match,
+            overdue: overdue, missed: missed, fromVoice: voice, hasNotes: extras.notes != nil, place: place, match: match,
             suggestion: suggestion, triage: !searching && list == .inbox && extras.stage == .inbox && !entry.isClosed,
             accessibility: spoken.joined(separator: ", "))
     }
@@ -1296,7 +1285,7 @@ public final class BoardModel: ObservableObject {
 
     /// Tomorrow at 9 AM on the board's clock: Upcoming's Add box with no time named.
     nonisolated static func tomorrowMorning(_ now: Date, _ timeZone: TimeZone) -> Date {
-        BoardDay(now, in: timeZone).next(in: timeZone).start(in: timeZone).addingTimeInterval(9 * 3600)
+        ReminderSnooze.tomorrowMorning.until(now, timeZone: timeZone)
     }
 
     /// Makes a change on the board. When it can't be saved (a full disk, say), the app says so, as Windows' "Something

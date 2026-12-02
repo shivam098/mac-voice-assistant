@@ -15,9 +15,9 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(
             Self.shown(menu),
             [
-                "Open Voice Assistant", "Live avatar", "Idea board", "—", "Starting…", "Start listening",
-                "Paste last dictation", "Dictation language (⌃⇧H)", "—", "What you can say", "Show the guide again",
-                "Settings…",
+                "Open Voice Assistant", "Live avatar", "Idea board", "Quick capture…", "—", "Starting…",
+                "Start listening", "Paste last dictation", "Dictation language (⌃⇧H)", "—", "What you can say",
+                "Show the guide again", "Settings…",
                 "Always show status pill", "Start when I log in", "—", "Quit Voice Assistant",
             ])
         let font = try XCTUnwrap(items[0].attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
@@ -34,17 +34,17 @@ final class MenuBarTests: XCTestCase {
         recorder.state.hasUntypedText = true
         menu.menuNeedsUpdate(menu.menu)
         XCTAssertEqual(
-            Array(Self.shown(menu)[7...8]), ["Dictation language (⌃⇧H)", "Copy text that wasn't typed"])
+            Array(Self.shown(menu)[8...9]), ["Dictation language (⌃⇧H)", "Copy text that wasn't typed"])
         recorder.state.hasUntypedText = false
         menu.prepare()
         XCTAssertTrue(menu.copyUntyped.isHidden)
 
         // The hotkeys show as macOS shows shortcuts; ⌘, and ⌘Q are the Mac's own.
-        let keys = [menu.toggle, menu.pasteLast, menu.settings, menu.quit].map(\.keyEquivalent)
-        XCTAssertEqual(keys, [" ", "z", ",", "q"])
+        let keys = [menu.toggle, menu.pasteLast, menu.quickCapture, menu.settings, menu.quit].map(\.keyEquivalent)
+        XCTAssertEqual(keys, [" ", "z", "n", ",", "q"])
         XCTAssertEqual(
-            [menu.toggle, menu.pasteLast, menu.settings, menu.quit].map(\.keyEquivalentModifierMask),
-            [[.control, .shift], [.control, .shift], [.command], [.command]])
+            [menu.toggle, menu.pasteLast, menu.quickCapture, menu.settings, menu.quit].map(\.keyEquivalentModifierMask),
+            [[.control, .shift], [.control, .shift], [.control, .shift], [.command], [.command]])
     }
 
     @MainActor
@@ -95,12 +95,12 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(menu.noteLine.isHidden)
 
         menu.showNote(AppController.thumbFreeNote)
-        XCTAssertEqual(Array(Self.shown(menu)[4...6]), ["Starting…", AppController.thumbFreeNote, "Start listening"])
+        XCTAssertEqual(Array(Self.shown(menu)[5...7]), ["Starting…", AppController.thumbFreeNote, "Start listening"])
         XCTAssertFalse(menu.noteLine.isEnabled)
 
         menu.showNote(nil)
         XCTAssertTrue(menu.noteLine.isHidden)
-        XCTAssertEqual(Array(Self.shown(menu)[4...5]), ["Starting…", "Start listening"])
+        XCTAssertEqual(Array(Self.shown(menu)[5...6]), ["Starting…", "Start listening"])
     }
 
     @MainActor
@@ -115,7 +115,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertFalse(menu.copyUntyped.isHidden)
 
         for item in [
-            menu.openApp, menu.liveAvatar, menu.ideaBoard, menu.toggle, menu.pasteLast, menu.english, menu.hinglish,
+            menu.openApp, menu.liveAvatar, menu.ideaBoard, menu.quickCapture, menu.toggle, menu.pasteLast, menu.english, menu.hinglish,
             menu.hinglishAccurate, menu.copyUntyped, menu.whatYouCanSay, menu.settings, menu.showPill,
             menu.startAtLogin, menu.quit,
         ] {
@@ -125,7 +125,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(
             recorder.calls,
             [
-                "open home", "open avatar", "open ideas", "toggle listening", "paste last", "language false false",
+                "open home", "open avatar", "open ideas", "quick capture", "toggle listening", "paste last", "language false false",
                 "language true false", "language true true", "copy untyped", "open help", "open settings",
                 "pill always shown false", "starts at login true", "quit",
             ])
@@ -144,6 +144,26 @@ final class MenuBarTests: XCTestCase {
         recorder.state = MenuState()
         menu.prepare()
         XCTAssertEqual([menu.english, menu.hinglish, menu.hinglishAccurate].map(\.state), [.on, .off, .off])
+    }
+
+    /// For 10 seconds after a capture, "Undo last capture" names it and undoes it; then it goes.
+    @MainActor
+    func testUndoLastCaptureShowsOnlyRightAfterACapture() {
+        let recorder = MenuRecorder()
+        let menu = StatusMenu(hotkeys: MenuHotkeys(), actions: recorder.actions)
+        XCTAssertTrue(menu.undoCapture.isHidden)
+
+        recorder.state.lastCapture = "Book Goa flights for the long weekend in December"
+        menu.menuNeedsUpdate(menu.menu)
+        XCTAssertEqual(
+            Array(Self.shown(menu)[2...4]),
+            ["Idea board", "Quick capture…", "Undo last capture (“Book Goa flights for the long w…”)"])
+        menu.click(menu.undoCapture)
+        XCTAssertEqual(recorder.calls, ["undo capture"])
+
+        recorder.state.lastCapture = nil
+        menu.prepare()
+        XCTAssertTrue(menu.undoCapture.isHidden)
     }
 
     @MainActor
@@ -167,7 +187,8 @@ final class MenuBarTests: XCTestCase {
 
         // One the menu can't show is written after the title; one that isn't set shows nothing.
         let menu = StatusMenu(
-            hotkeys: MenuHotkeys(pause: "⌃⇧Key 105", pasteLast: "", language: ""), actions: MenuRecorder().actions)
+            hotkeys: MenuHotkeys(pause: "⌃⇧Key 105", pasteLast: "", language: "", quickCapture: ""),
+            actions: MenuRecorder().actions)
         XCTAssertEqual(menu.toggle.title, "Start listening (⌃⇧Key 105)")
         XCTAssertEqual(menu.toggle.keyEquivalent, "")
         menu.showMode(.standby)
@@ -175,6 +196,8 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(menu.pasteLast.title, "Paste last dictation")
         XCTAssertEqual(menu.pasteLast.keyEquivalent, "")
         XCTAssertEqual(menu.language.title, "Dictation language")
+        XCTAssertEqual(menu.quickCapture.title, "Quick capture…")
+        XCTAssertEqual(menu.quickCapture.keyEquivalent, "")
     }
 
     @MainActor
@@ -220,6 +243,8 @@ final class MenuRecorder {
             setPillAlwaysShown: { shown in self.calls.append("pill always shown \(shown)") },
             setStartsAtLogin: { on in self.calls.append("starts at login \(on)") },
             endAvatarSession: { self.calls.append("end live session") },
+            quickCapture: { self.calls.append("quick capture") },
+            undoCapture: { self.calls.append("undo capture") },
             quit: { self.calls.append("quit") },
             state: { self.state })
     }
