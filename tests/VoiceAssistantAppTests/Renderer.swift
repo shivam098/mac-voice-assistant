@@ -15,10 +15,15 @@ enum Renderer {
         return folder
     }
 
-    /// Draws `view` at the size it wants into `name`.png.
-    static func render<Content: View>(_ view: Content, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// Draws `view` at the size it wants into `name`.png, in Light appearance or, with `dark`, Dark.
+    static func render<Content: View>(
+        _ view: Content, _ name: String, dark: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
         let size = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 10_000, height: 10_000))
-        guard var bitmap = draw(NSHostingView(rootView: view), size: size, name, file: file, line: line) else { return }
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        guard var bitmap = draw(
+            NSHostingView(rootView: view), size: size, name, appearance: appearance, file: file, line: line)
+        else { return }
         if isBlank(bitmap) {
             // Only in case: ImageRenderer draws SwiftUI's own views.
             print("\(name): cacheDisplay drew nothing; trying ImageRenderer")
@@ -73,7 +78,8 @@ enum Renderer {
     }
 
     private static func draw(
-        _ view: NSView, size: CGSize, _ name: String, file: StaticString, line: UInt
+        _ view: NSView, size: CGSize, _ name: String, appearance: NSAppearance? = NSAppearance(named: .aqua),
+        file: StaticString, line: UInt
     ) -> NSBitmapImageRep? {
         _ = NSApplication.shared
         guard size.width >= 1, size.height >= 1 else {
@@ -85,7 +91,7 @@ enum Renderer {
             contentRect: CGRect(x: -20_000, y: -20_000, width: size.width, height: size.height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = appearance
         window.isOpaque = false
         window.backgroundColor = .clear
         window.contentView = view

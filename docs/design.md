@@ -79,8 +79,19 @@ This page records the Mac decisions made since, the shape of the code, and the o
   a failed restart, a change the board can't save) shows in a balloon under the menu bar icon, one at a time as
   Windows shows them: what's said at the same moment waits its turn. While ThumbFree runs with the same key, the menu
   also says so under its status line, until ThumbFree quits.
-- The idea board's notes are dragged as AppKit drags (`NSDraggingSource`), which only the board accepts: a note can't
-  be dropped into another app. The pointer over a note is the open hand.
+- The idea board's page (`BoardModel`, `BoardPage`) is Things-style smart lists rather than Windows' four columns: an
+  inner sidebar with counts (Inbox, Today, Upcoming, Anytime, Someday, Ideas & Brainstorms, Done & Archive), a search
+  across every note that says where and why it matched (its notes or the words said), a filter (kind, pinned, due
+  time), and List or Board (⌘1 / ⌘2), the board grouping the open list by stage or kind with drag between columns (a
+  note can also be dropped on a sidebar list). Inbox rows have a triage bar (Task · Idea · Brainstorm · Today ·
+  Someday · Archive, keys A I B T S and ⌘⌫); Today has Must do, Overdue and Plan your day (pull in from Anytime);
+  Upcoming is grouped by day; each list has an Add box that files into it. A note opens in place (⏎, double-click) to
+  edit its title, notes, kind, stage, due time and pin, with what was said under a disclosure. Keys: ↑ ↓, Space done,
+  ⌘T Today, ⌘⇧T must-do, ⌘P pin, ⌘⌫ archive, ⌘F search, ⌘N add, Esc close; read by a local key monitor while the page
+  is shown, and left to a text box that has the keyboard. "Show my board" opens the Inbox while it has notes (else
+  Today), "show my reminders" Today (or Upcoming when nothing today has a time), lit up for a moment. The brain's
+  suggestion shows as a chip with Accept and Reject (and per-part Accept for a split); the daily brief card and the
+  weekly review button are hooks (`brief`, `weeklyReview`) for phase 4. Drags are SwiftUI's (`onDrag`/`onDrop`).
 
 ## Speech
 

@@ -389,16 +389,18 @@ final class AppUITests: XCTestCase {
         rig.makeUI(window: parts.window)
         let window = try XCTUnwrap(rig.ui.window as? MainWindow)
         let ideas = window.model.board
-        ideas.adding[.ideas] = "a voice game for kids"
-        ideas.add(to: .ideas)
+        ideas.show(.ideas)
+        ideas.adding = "a voice game for kids"
+        ideas.add()
         let balloon = try XCTUnwrap(rig.menuBar.balloons.last)
         XCTAssertTrue(balloon.message.hasPrefix("Something went wrong: "), balloon.message)
         XCTAssertTrue(balloon.warning)
-        XCTAssertEqual(ideas.columns[0].notes.map(\.text), ["A voice game for kids"], "the board keeps it in memory")
+        XCTAssertEqual(ideas.rows.map(\.title), ["A voice game for kids"], "the board keeps it in memory")
 
         window.model.showBoard(.reminders)
         XCTAssertEqual(window.model.page, .ideas)
-        XCTAssertEqual(ideas.glowing, .reminders, "“show my reminders” lights the list up")
+        XCTAssertEqual(ideas.list, .today, "“show my reminders” opens Today")
+        XCTAssertEqual(ideas.glowing, .today, "and lights it up")
         await rig.close()
     }
 

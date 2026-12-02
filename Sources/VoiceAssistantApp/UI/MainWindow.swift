@@ -45,14 +45,13 @@ public final class WindowModel: ObservableObject {
         avatar.setMainPageVisible(page == .avatar)
     }
 
-    /// Opens the board, lighting up `list` for a moment (Windows' `ShowBoard`).
+    /// Opens the board at the smart list that answers `list` ("show my reminders": Today or Upcoming; "show my board":
+    /// the Inbox while it has notes), lighting it up for a moment (Windows' `ShowBoard`).
     public func showBoard(_ list: BoardList?) {
         boardList = list
         page = .ideas
         avatar.setMainPageVisible(false)
-        if let list {
-            board.highlight(list)
-        }
+        board.open(list)
     }
 
     /// Reads again what may have changed while the window was away, as it shows or comes forward: what macOS allows,
@@ -403,7 +402,7 @@ struct MainWindowView: View {
         case .avatar:
             AvatarPage(model: model.avatar).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .ideas:
-            IdeasPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+            BoardPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .settings:
             SettingsPage(model: model.settings).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .help:

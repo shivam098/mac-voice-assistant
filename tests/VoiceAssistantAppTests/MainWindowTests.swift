@@ -102,7 +102,8 @@ final class MainWindowTests: XCTestCase {
         model.refresh()
         XCTAssertEqual(model.home.permissions, [])
         XCTAssertEqual(model.home.upcoming.map(\.colour), [Theme.danger], "due now")
-        XCTAssertEqual(model.board.columns[3].notes.map(\.overdue), [true], "on the board too")
+        model.board.show(.today)
+        XCTAssertEqual(model.board.rows.map(\.overdue), [true], "on the board too")
         XCTAssertTrue(model.settings.startsAtLogin)
     }
 
