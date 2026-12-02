@@ -84,7 +84,7 @@ struct BoardRowView: View {
         .onHover { (inside: Bool) in hovering = inside }
         .onDrag {
             model.dragBegan(id)
-            return NSItemProvider(object: id as NSString)
+            return BoardModel.dragItem(id)
         }
         .contextMenu { BoardRowMenu(model: model, row: row) }
         .help(row.triage ? "Sort it: A task, I idea, B brainstorm, T Today, S Someday" : "")
@@ -146,7 +146,6 @@ struct BoardCardView: View {
         .background(shape.fill(Theme.cardFill).shadow(color: .black.opacity(0.06), radius: 1, y: 1))
         .overlay(shape.strokeBorder(selected ? Color.accentColor : Color(nsColor: .separatorColor),
                                     lineWidth: selected ? 2 : 0.5))
-        .opacity(model.dragging == id ? 0.4 : 1)
         .contentShape(shape)
         .onTapGesture(count: 2) { model.beginEdit(id) }
         .onTapGesture {
@@ -156,7 +155,7 @@ struct BoardCardView: View {
         }
         .onDrag {
             model.dragBegan(id)
-            return NSItemProvider(object: id as NSString)
+            return BoardModel.dragItem(id)
         }
         .contextMenu { BoardRowMenu(model: model, row: row) }
         .popover(isPresented: editing, arrowEdge: .trailing) {
@@ -524,6 +523,14 @@ struct BoardRowMenu: View {
                 }
             }
 
+            if row.due != nil && !row.done {
+                Menu("Snooze") {
+                    ForEach(BoardModel.Snooze.allCases, id: \.self) { (choice: BoardModel.Snooze) in
+                        Button(choice.title) { model.snooze(id, choice) }
+                    }
+                }
+            }
+
             Button(row.pinned ? "Unpin" : "Pin") { model.setPinned(id, !row.pinned) }
             Button("Archive") { model.archive(id) }
         }
@@ -720,6 +727,19 @@ struct BoardDetail: View {
                 .foregroundStyle(.secondary)
                 .help("No due time")
                 .accessibilityLabel(Text(verbatim: "Remove the due time"))
+                if !entry.item.done {
+                    Menu {
+                        ForEach(BoardModel.Snooze.allCases, id: \.self) { (choice: BoardModel.Snooze) in
+                            Button(choice.title) { model.snooze(id, choice) }
+                        }
+                    } label: {
+                        Label("Snooze", systemImage: "zzz")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Put it off: 10 minutes, 1 hour or tomorrow 9 AM")
+                }
             }
         } else {
             Button {

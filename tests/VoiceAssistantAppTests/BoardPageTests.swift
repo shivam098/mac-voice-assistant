@@ -386,28 +386,63 @@ final class BoardPageTests: XCTestCase {
         model.mode = .board
         XCTAssertEqual(model.columns.map(\.title), ["Inbox", "Today", "Anytime", "Someday"])
         XCTAssertEqual(model.columns.map { $0.rows.map(\.title) }, [["Call the bank"], [], [], []])
-        XCTAssertFalse(model.drop(on: .stage(.today)), "nothing dragged")
+        XCTAssertFalse(model.drop(nil, on: .stage(.today)), "nothing to read")
+        XCTAssertFalse(model.drop("Goa beaches", on: .stage(.today)), "text dragged in from another app")
+        XCTAssertFalse(model.drop("Goa beaches", on: BoardSmartList.done))
+        XCTAssertEqual(board.entry(call.id)?.extras.stage, .inbox, "nothing moved")
         model.dragBegan(call.id)
-        XCTAssertTrue(model.drop(on: .stage(.someday)))
+        XCTAssertTrue(model.drop(call.id, on: .stage(.someday)))
         XCTAssertEqual(board.entry(call.id)?.extras.stage, .someday)
-        XCTAssertNil(model.dragging)
 
         model.show(.ideas)
         model.grouping = .kind
         XCTAssertEqual(model.columns.map(\.title), ["Idea", "Brainstorm", "Task"])
-        model.dragBegan(game.id)
-        model.drop(on: .kind(.brainstorm))
+        model.drop(game.id, on: .kind(.brainstorm))
         XCTAssertEqual(board.entry(game.id)?.extras.kind, .brainstorm)
         XCTAssertEqual(model.columns[1].rows.map(\.title), ["A voice game"])
 
-        model.dragBegan(game.id)
-        XCTAssertTrue(model.drop(on: BoardSmartList.today))
+        XCTAssertTrue(model.drop(game.id, on: BoardSmartList.today))
         XCTAssertEqual(board.entry(game.id)?.extras.stage, .today)
-        model.dragBegan(call.id)
-        XCTAssertFalse(model.drop(on: BoardSmartList.upcoming), "Upcoming goes by due times")
-        model.dragBegan(call.id)
-        model.drop(on: BoardSmartList.done)
+        XCTAssertFalse(model.drop(call.id, on: BoardSmartList.upcoming), "Upcoming goes by due times")
+        model.drop(call.id, on: BoardSmartList.done)
         XCTAssertEqual(board.items.first { $0.id == call.id }?.done, true)
+    }
+
+    /// A dragged note carries its id as text only this app can read; a drop reads it back.
+    @MainActor
+    func testADraggedNoteCarriesItsIDForTheDrop() {
+        let provider = BoardModel.dragItem("abc123")
+        let read = expectation(description: "read")
+        var found: String?
+        XCTAssertTrue(BoardModel.droppedID([provider]) { (id: String?) in
+            found = id
+            read.fulfill()
+        })
+        wait(for: [read], timeout: 2)
+        XCTAssertEqual(found, "abc123")
+        XCTAssertFalse(BoardModel.droppedID([NSItemProvider()]) { _ in XCTFail("nothing to read") })
+    }
+
+    @MainActor
+    func testSnoozePutsTheDueTimeOff() throws {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let board = try rig.board()
+        let call = try board.add(.reminders, "call mom", due: PageRig.date("2026-11-26 15:50"))
+        try board.markNotified(call.id)
+        try board.moveToToday(call.id)
+        let model = rig.ideas(board)
+        let due = { board.items.first { $0.id == call.id }?.due }
+        model.snooze(call.id, .tenMinutes)
+        XCTAssertEqual(due(), PageRig.date("2026-11-26 16:10"), "from now, not from the old time")
+        XCTAssertEqual(board.items.first?.notified, false, "it reminds again")
+        model.snooze(call.id, .oneHour)
+        XCTAssertEqual(due(), PageRig.date("2026-11-26 17:00"))
+        XCTAssertEqual(board.entry(call.id)?.extras.stage, .today)
+        model.snooze(call.id, .tomorrowMorning)
+        XCTAssertEqual(due(), PageRig.date("2026-11-27 09:00"))
+        XCTAssertEqual(board.entry(call.id)?.extras.stage, .anytime, "off Today: it's back tomorrow by its time")
+        XCTAssertEqual(BoardModel.Snooze.allCases.map(\.title), ["10 minutes", "1 hour", "Tomorrow 9 AM"])
     }
 
     @MainActor

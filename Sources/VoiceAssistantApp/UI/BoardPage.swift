@@ -136,7 +136,9 @@ struct BoardSidebarRow: View {
             BoardKeyMonitor.takeKeyboard()
             model.show(list)
         }
-        .onDrop(of: [UTType.text], isTargeted: $targeted) { _ in model.drop(on: list) }
+        .onDrop(of: [UTType.text], isTargeted: $targeted) { (providers: [NSItemProvider]) in
+            BoardModel.droppedID(providers) { (id: String?) in model.drop(id, on: list) }
+        }
         .help(Self.help(list))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: Self.spoken(list, count: count, overdue: overdue)))
@@ -709,7 +711,10 @@ struct BoardColumnView: View {
         .background(shape.fill(Color.primary.opacity(0.035)))
         .overlay(shape.strokeBorder(targeted ? Color.accentColor : Color(nsColor: .separatorColor),
                                     lineWidth: targeted ? 2 : 0.5))
-        .onDrop(of: [UTType.text], isTargeted: $targeted) { _ in model.drop(on: column.id) }
+        .onDrop(of: [UTType.text], isTargeted: $targeted) { (providers: [NSItemProvider]) in
+            let key = column.id
+            return BoardModel.droppedID(providers) { (id: String?) in model.drop(id, on: key) }
+        }
     }
 
     static func symbol(_ key: BoardModel.ColumnKey) -> String {

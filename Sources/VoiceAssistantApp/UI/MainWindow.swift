@@ -265,9 +265,36 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     /// Another app (or the app hidden, or the window minimized) took the keyboard: a note being edited is saved, as
-    /// Windows' editor saves when its window loses the keyboard.
+    /// Windows' editor saves when its window loses the keyboard. Not when the keyboard went to one of this window's own
+    /// child windows: the board's editor popover. While the app stays active the window taking the keyboard may not be
+    /// key yet, so that's looked at once it is.
     public func windowDidResignKey(_ notification: Notification) {
-        finishEditing()
+        guard !Self.belongs(NSApp.keyWindow, to: window) else { return }
+        guard NSApp.isActive else {
+            finishEditing()
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !Self.belongs(NSApp.keyWindow, to: self.window) else { return }
+                self.finishEditing()
+            }
+        }
+    }
+
+    /// `key` is `window` or one of its child windows (a popover's) or sheets, however deep.
+    static func belongs(_ key: NSWindow?, to window: NSWindow) -> Bool {
+        var next = key
+        while let shown = next {
+            if shown === window {
+                return true
+            }
+
+            next = shown.parent ?? shown.sheetParent
+        }
+
+        return false
     }
 
     /// Saves and closes a note being edited on the board: as the window closes, stops being the key window, or the

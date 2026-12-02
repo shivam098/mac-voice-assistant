@@ -60,6 +60,21 @@ public final class BoardModel: ObservableObject {
         }
     }
 
+    /// How long Snooze puts a note's due time off.
+    public enum Snooze: CaseIterable, Sendable {
+        case tenMinutes
+        case oneHour
+        case tomorrowMorning
+
+        public var title: String {
+            switch self {
+            case .tenMinutes: return "10 minutes"
+            case .oneHour: return "1 hour"
+            case .tomorrowMorning: return "Tomorrow 9 AM"
+            }
+        }
+    }
+
     /// What a key does on the page.
     public enum Command: Equatable, Sendable {
         case up
@@ -240,8 +255,6 @@ public final class BoardModel: ObservableObject {
 
     /// The list "show my reminders" lights up in the sidebar, for a moment.
     @Published public private(set) var glowing: BoardSmartList?
-    /// The note being dragged.
-    @Published public private(set) var dragging: String?
     /// The box that has the keyboard (the page tells), and the last request to move it.
     @Published public var focused: Field?
     @Published public private(set) var focusRequest: FocusRequest?
@@ -732,6 +745,23 @@ public final class BoardModel: ObservableObject {
         refresh()
     }
 
+    /// Puts the note's due time off (and lets it remind again): 10 minutes or an hour from now, or tomorrow at 9 AM
+    /// (which takes it off Today).
+    public func snooze(_ id: String, _ choice: Snooze) {
+        let until = Self.until(choice, now: clock(), timeZone: timeZone)
+        change { try board.snooze(id, until: until) }
+        refresh()
+    }
+
+    /// When a snooze choice ends.
+    public nonisolated static func until(_ choice: Snooze, now: Date, timeZone: TimeZone) -> Date {
+        switch choice {
+        case .tenMinutes: return now.addingTimeInterval(10 * 60)
+        case .oneHour: return now.addingTimeInterval(60 * 60)
+        case .tomorrowMorning: return tomorrowMorning(now, timeZone)
+        }
+    }
+
     public func delete(_ id: String) {
         if editing == id {
             editing = nil
@@ -794,21 +824,41 @@ public final class BoardModel: ObservableObject {
 
     // MARK: Dragging
 
-    /// A row's drag began: dropping it on a column or a sidebar list moves it there.
+    /// A row's drag began: a note open in place is saved and closed first.
     public func dragBegan(_ id: String) {
         finishEdit(save: true)
-        dragging = id
     }
 
-    public func dragEnded() {
-        dragging = nil
+    /// What a dragged note carries: its id, as text only this app can read, so another app gets nothing to drop.
+    public nonisolated static func dragItem(_ id: String) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerObject(id as NSString, visibility: .ownProcess)
+        return provider
     }
 
-    /// The dragged note dropped on a board column: its stage or kind changes. False with nothing dragged.
+    /// Reads the text a drop carries and gives it to `then` on the main thread (nil when it can't be read). False
+    /// when there's no text to read.
+    public nonisolated static func droppedID(
+        _ providers: [NSItemProvider], then: @escaping @MainActor @Sendable (String?) -> Void
+    ) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
+        _ = provider.loadObject(ofClass: NSString.self) { (object: NSItemProviderReading?, _: Error?) in
+            let id = (object as? NSString).map { String($0) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    then(id)
+                }
+            }
+        }
+
+        return true
+    }
+
+    /// A note dropped on a board column: its stage or kind changes. Only a note on the board: false for anything else
+    /// (text dragged in from another app).
     @discardableResult
-    public func drop(on column: ColumnKey) -> Bool {
-        guard let id = dragging else { return false }
-        dragging = nil
+    public func drop(_ id: String?, on column: ColumnKey) -> Bool {
+        guard let id, board.entry(id) != nil else { return false }
         switch column {
         case .stage(let stage):
             setStage(id, stage)
@@ -819,16 +869,12 @@ public final class BoardModel: ObservableObject {
         return true
     }
 
-    /// The dragged note dropped on a sidebar list: it goes there (to the Inbox, Today, Anytime or Someday; Ideas &
-    /// Brainstorms makes a task an idea; Done & Archive ticks it). Not onto Upcoming, which goes by due times.
+    /// A note dropped on a sidebar list: it goes there (to the Inbox, Today, Anytime or Someday; Ideas & Brainstorms
+    /// makes a task an idea; Done & Archive ticks it). Not onto Upcoming, which goes by due times; only a note on the
+    /// board.
     @discardableResult
-    public func drop(on target: BoardSmartList) -> Bool {
-        guard let id = dragging, target != .upcoming, let entry = board.entry(id) else {
-            dragging = nil
-            return false
-        }
-
-        dragging = nil
+    public func drop(_ id: String?, on target: BoardSmartList) -> Bool {
+        guard let id, target != .upcoming, let entry = board.entry(id) else { return false }
         change {
             switch target {
             case .inbox: try board.setStage(id, .inbox)

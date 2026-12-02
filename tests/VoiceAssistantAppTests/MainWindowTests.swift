@@ -56,10 +56,40 @@ final class MainWindowTests: XCTestCase {
         ideas.beginEdit(note.id)
         ideas.editText = "a voice game for grown-ups"
         window.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        PageRig.waitForMain(until: { ideas.editing == nil })
         XCTAssertNil(ideas.editing)
         XCTAssertEqual(
             board.items.first?.text, "A voice game for grown-ups",
             "another app in front saves it, as Windows' editor saves when its window loses the keyboard")
+    }
+
+    /// The board's editor popover is a child window of the window: the keyboard going there isn't the window losing
+    /// it, so the note stays open (the popover would close otherwise).
+    @MainActor
+    func testTheKeyboardGoingToTheWindowsOwnPopoverDoesntCloseTheNote() {
+        let window = MainWindow.makeWindow()
+        let popover = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered,
+            defer: true)
+        let inner = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 50, height: 50), styleMask: [.borderless], backing: .buffered,
+            defer: true)
+        for shown in [popover, inner] {
+            shown.isReleasedWhenClosed = false
+        }
+
+        window.addChildWindow(popover, ordered: .above)
+        popover.addChildWindow(inner, ordered: .above)
+        defer {
+            popover.removeChildWindow(inner)
+            window.removeChildWindow(popover)
+        }
+
+        XCTAssertTrue(MainWindow.belongs(window, to: window))
+        XCTAssertTrue(MainWindow.belongs(popover, to: window))
+        XCTAssertTrue(MainWindow.belongs(inner, to: window), "however deep")
+        XCTAssertFalse(MainWindow.belongs(NSWindow(), to: window), "another window")
+        XCTAssertFalse(MainWindow.belongs(nil, to: window), "another app")
     }
 
     @MainActor

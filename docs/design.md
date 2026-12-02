@@ -91,7 +91,11 @@ This page records the Mac decisions made since, the shape of the code, and the o
   is shown, and left to a text box that has the keyboard. "Show my board" opens the Inbox while it has notes (else
   Today), "show my reminders" Today (or Upcoming when nothing today has a time), lit up for a moment. The brain's
   suggestion shows as a chip with Accept and Reject (and per-part Accept for a split); the daily brief card and the
-  weekly review button are hooks (`brief`, `weeklyReview`) for phase 4. Drags are SwiftUI's (`onDrag`/`onDrop`).
+  weekly review button are hooks (`brief`, `weeklyReview`) for phase 4. A note with a due time can be snoozed from
+  its menu or editor (10 minutes, 1 hour, tomorrow 9 AM). Drags are SwiftUI's (`onDrag`/`onDrop`): a dragged note
+  carries its id as text only this app can read, and a drop acts only on an id that's on the board, so text dragged
+  in from another app moves nothing. On the board view a note opens in a popover, a child window of the window: the
+  keyboard going there doesn't count as the window losing it, which saves and closes the note.
 
 ## Speech
 
