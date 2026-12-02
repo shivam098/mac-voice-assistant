@@ -35,8 +35,67 @@ extension MacDesktop {
             return .notText
         }
 
+        guard let focused else {
+            // Nothing has the focus: in an app that describes its window (AppKit apps, Safari) that's a window with no
+            // text box in front (the App Store, Notes with no note open), so the text would be lost. Apps built on
+            // Chromium (Electron, embedded Chromium, browsers) describe theirs only once asked, so there it can't be
+            // told: their windows show a few empty groups until then.
+            guard !shell, let app = workspace.frontmostApp(), app.processIdentifier != ownProcess,
+                  wakeAttribute(app) == nil, answersNothingFocused(app), describesItsWindow(app) else { return .unknown }
+            return .notText
+        }
+
         let result = check(focused)
-        return result == .safe && !shell && clearlyNotText(focused) ? .notText : result
+        return result == .safe && !shell && (clearlyNotText(focused) || readOnlyArea(focused)) ? .notText : result
+    }
+
+    /// The system and `app` both answer that nothing has the focus (no answer, or an error, isn't that).
+    func answersNothingFocused(_ app: RunningApp) -> Bool {
+        do {
+            return try ax.focusedElement() == nil
+                && ax.element(kAXFocusedUIElementAttribute, of: ax.application(app.processIdentifier)) == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// `app`'s front window describes what's in it: at least `describedElements` elements within three levels of its
+    /// content (its close, minimize and full-screen buttons aside). A Chromium window not yet asked shows about 4; an
+    /// App Store, Finder, Safari or Terminal window about 20 to 60 (measured).
+    func describesItsWindow(_ app: RunningApp) -> Bool {
+        guard let application = try? ax.application(app.processIdentifier),
+              let window = (try? ax.element(kAXFocusedWindowAttribute, of: application))
+                ?? (try? ax.elements(kAXWindowsAttribute, of: application))?.first
+        else { return false }
+
+        var budget = Self.describedElements
+        func walk(_ element: AnyObject, _ depth: Int) {
+            guard budget > 0 else { return }
+            budget -= 1
+            guard depth > 0, let children = try? ax.elements(kAXChildrenAttribute, of: element) else { return }
+            for child in children where budget > 0 {
+                walk(child, depth - 1)
+            }
+        }
+
+        let content = (try? ax.elements(kAXChildrenAttribute, of: window)) ?? []
+        for child in content where !((try? ax.subrole(of: child)).flatMap { $0 }?.hasSuffix("Button") ?? false) {
+            walk(child, 3)
+        }
+
+        return budget <= 0
+    }
+
+    static let describedElements = 10
+
+    /// A page being read or a label has the focus, not a box: typing there goes nowhere.
+    func readOnlyArea(_ element: AnyObject) -> Bool {
+        guard !editable(element), let role = try? ax.role(of: element), AXRoles.readOnlyAreas.contains(role) else {
+            return false
+        }
+
+        // An editable page (a rich-text editor's frame) is a box after all.
+        return (try? ax.element(AXName.editableAncestor, of: element)) == nil
     }
 
     /// True if the focused box's text ends in something other than white space; nil when its text can't be read (C#'s

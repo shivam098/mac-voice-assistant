@@ -23,11 +23,25 @@ final class FocusTests: XCTestCase {
         XCTAssertEqual(.password, rig.desktop.checkFocusedField())
     }
 
-    func testUnknownWithoutAFocusOrAnAnswer() {
+    /// Nothing focused in a window that describes what's in it is a window with no box: the text would be lost, so it
+    /// isn't text (the dictation goes to the idea board). A window showing only a few empty groups (Chromium-based
+    /// apps until asked), an Electron app, and a question that gets no answer can't be told: they stay unknown.
+    func testNothingFocusedIsNoTextUnlessItCantBeTold() {
         let rig = Rig()
-        rig.front()
+        let window = rig.front()
+        rig.workspace.front = rig.workspace.app(42)
+        window.children = [FakeElement(role: kAXGroupRole)]
+        XCTAssertEqual(.unknown, rig.desktop.checkFocusedField(), "a shallow window may just not be described yet")
+
+        let pane = FakeElement(role: kAXSplitGroupRole)
+        pane.children = (0..<12).map { _ in FakeElement(role: kAXButtonRole) }
+        window.children = [pane]
+        XCTAssertEqual(.notText, rig.desktop.checkFocusedField())
+
+        rig.workspace.electronApps = [42]
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
 
+        rig.workspace.electronApps = []
         rig.front(focus: .textField())
         rig.ax.answers = false
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
@@ -42,13 +56,25 @@ final class FocusTests: XCTestCase {
         }
     }
 
-    /// Documents, panes, custom controls, spreadsheet cells and terminals still get the text.
+    /// Documents, panes, custom controls, spreadsheet cells, terminals and editable pages still get the text.
     func testAnythingElseIsSafe() {
         let rig = Rig()
         let terminal = FakeElement.textArea(editable: false)
-        for focused in [element("AXWebArea"), element(kAXGroupRole), element(kAXCellRole), terminal] {
+        let editablePage = element("AXWebArea")
+        editablePage["AXEditableAncestor"] = editablePage
+        // A window with the focus: apps that draw their own text area (some terminals) leave it there.
+        for focused in [editablePage, element(kAXGroupRole), element(kAXCellRole), terminal, element(kAXWindowRole)] {
             rig.front(focus: focused)
             XCTAssertEqual(.safe, rig.desktop.checkFocusedField())
+        }
+    }
+
+    /// A web page being read or a label takes no text: typing there would be lost.
+    func testAPageBeingReadOrALabelTakesNoText() {
+        let rig = Rig()
+        for role in ["AXWebArea", kAXStaticTextRole] {
+            rig.front(focus: element(role))
+            XCTAssertEqual(.notText, rig.desktop.checkFocusedField(), role)
         }
     }
 

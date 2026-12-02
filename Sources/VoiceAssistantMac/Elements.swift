@@ -141,4 +141,9 @@ enum AXRoles {
         AXName.link, kAXMenuItemRole, kAXMenuRole, kAXMenuBarRole, kAXMenuBarItemRole, kAXTabGroupRole, kAXCheckBoxRole,
         kAXRadioButtonRole, kAXImageRole, kAXDockItemRole,
     ]
+
+    /// Roles that take no text unless they're editable: a web page being read (AXWebArea; a page's box has its own
+    /// role) and a label. Not a window: apps that draw their own text area (some terminals, VM consoles) leave the
+    /// focus on their window while typing there works.
+    static let readOnlyAreas: Set<String> = [AXName.webArea, kAXStaticTextRole]
 }
