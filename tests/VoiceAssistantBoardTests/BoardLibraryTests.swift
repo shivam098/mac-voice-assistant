@@ -167,6 +167,41 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertFalse(files.contains { $0.hasPrefix("board-backup") })
     }
 
+    func testAnUnwritableFolderStillOpensTheBoard() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        var logged: [String] = []
+        let clock = now
+        let board = try BoardStore(
+            path: boardPath, extrasPath: extrasPath, clock: { clock }, timeZone: india, log: { logged.append($0) })
+        XCTAssertEqual(board.items.map(\.id), ["a1", "b2", "c3", "d4"])
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.anytime, .anytime, .anytime, .anytime])
+        XCTAssertEqual(files, ["board.json"])
+        XCTAssertEqual(logged.count, 2, "\(logged)")
+
+        // A change can't be saved either (and says so), but stays in memory; once the folder can be written, the next
+        // change saves the extras and makes the backup.
+        XCTAssertThrowsError(try board.pin("a1"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        try board.pin("b2")
+        XCTAssertEqual(files, ["board-backup-2026-12-03.json", "board-extras.json", "board.json"])
+        XCTAssertEqual(try fileText(folder + "/board-backup-2026-12-03.json"), windowsBoard)
+        XCTAssertEqual(try store().entries.map(\.extras.pinned), [true, true, false, false])
+    }
+
+    func testUnreadableExtrasThatCantBeKeptAsideStillOpen() throws {
+        try writeFile(windowsBoard, to: boardPath)
+        try writeFile("{ not json", to: extrasPath)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        var logged: [String] = []
+        let board = try BoardStore(
+            path: boardPath, extrasPath: extrasPath, timeZone: india, log: { logged.append($0) })
+        XCTAssertEqual(board.entries.count, 4)
+        XCTAssertTrue(logged.contains { $0.contains("kept aside") }, "\(logged)")
+    }
+
     // MARK: Operations
 
     func testOperationsNotifyAndLeaveOtherFieldsAlone() throws {
@@ -283,6 +318,15 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertEqual(board.entry(item.id)?.extras.notes, "Goa trip")
         XCTAssertEqual(board.entry(other.id)?.item.text, "Other")
         XCTAssertEqual(try board.split(item.id, into: ["  "]).map(\.text), ["Book flights"])
+    }
+
+    func testSplittingAShownReminderDoesntShowItAgain() throws {
+        let board = try memoryStore()
+        let item = try board.add(.reminders, "Call mom and dad", due: moment(2026, 12, 3, 9))
+        try board.markNotified(item.id)
+        let parts = try board.split(item.id, into: ["Call mom", "Call dad"])
+        XCTAssertEqual(parts.map(\.notified), [true, true])
+        XCTAssertEqual(board.dueReminders(), [])
     }
 
     func testAcceptingASuggestionAppliesIt() throws {

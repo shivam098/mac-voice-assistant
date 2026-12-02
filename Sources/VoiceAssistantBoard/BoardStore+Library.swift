@@ -148,7 +148,8 @@ extension BoardStore {
     }
 
     /// Makes one note several: the first title becomes this note's (it keeps its id, history and notes); each other
-    /// becomes a new note just below it, in the same list and stage, with its due time, source and transcript. Blank
+    /// becomes a new note just below it, in the same list and stage, with its due time (already shown if this one's
+    /// was, so a split reminder doesn't pop up again), source and transcript. Blank
     /// titles are skipped; with none, nothing changes. Returns the notes, this one first.
     @discardableResult
     public func split(_ id: String, into titles: [String]) throws -> [BoardItem] {
@@ -174,7 +175,7 @@ extension BoardStore {
         for part in parts.dropFirst() {
             let item = BoardItem(
                 list: original.list, text: part, created: now, due: original.due, done: original.done,
-                order: original.order)
+                notified: original.notified, order: original.order)
             var copy = BoardExtras(
                 kind: extra.kind, stage: extra.stage, todayDate: extra.todayDate, mustDo: extra.mustDo)
             copy.source = extra.source

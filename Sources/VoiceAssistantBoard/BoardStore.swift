@@ -102,10 +102,14 @@ public final class BoardStore: Board, @unchecked Sendable {
     private let extrasPath: String?
     let clock: () -> Date
     let timeZone: TimeZone
+    private let log: (String) -> Void
     private var stored: [BoardItem] = []
     private var storedExtras: [String: BoardExtras] = [:]
     private var stamps: [String: BoardFile.Stamps] = [:]
     private var handlers: [() -> Void] = []
+
+    /// The first run's copy of board.json, while it hasn't been made: tried again before each save.
+    private var pendingBackup: (from: String, to: String)?
 
     /// - Parameters:
     ///   - path: The JSON file; nil keeps the board in memory only (tests).
@@ -117,16 +121,19 @@ public final class BoardStore: Board, @unchecked Sendable {
     ///   - timeZone: The zone whose offset new times are written with, as C# writes the PC's local offset, and in which
     ///     a time written without an offset is read. It also names an unreadable file's copy, and decides which day
     ///     "today" is.
-    /// - Throws: When a file exists but can't be read, an unreadable one can't be copied aside, or the first run's
-    ///   backup or extras can't be written.
+    ///   - log: Told what went wrong with board-extras.json or the first run's backup. Those never stop the board from
+    ///     opening (the extras can be derived again from board.json): the extras stay in memory and the next change
+    ///     tries to save them (and make the backup) again.
+    /// - Throws: When board.json exists but can't be read, or an unreadable one can't be copied aside.
     public init(
         path: String?, extrasPath: String? = nil, clock: (() -> Date)? = nil,
-        timeZone: TimeZone = .autoupdatingCurrent
+        timeZone: TimeZone = .autoupdatingCurrent, log: @escaping (String) -> Void = { _ in }
     ) throws {
         self.path = path
         self.extrasPath = extrasPath
         self.clock = clock ?? { Date() }
         self.timeZone = timeZone
+        self.log = log
         var boardRead = false
         var boardUnreadable = false
         if let path, Self.isFile(path) {
@@ -143,23 +150,26 @@ public final class BoardStore: Board, @unchecked Sendable {
             }
         }
 
-        try openExtras(boardRead: boardRead, boardUnreadable: boardUnreadable)
+        openExtras(boardRead: boardRead, boardUnreadable: boardUnreadable)
     }
 
-    private func openExtras(boardRead: Bool, boardUnreadable: Bool) throws {
+    /// Reads board-extras.json, or derives the extras (the first run: after backing up board.json). Nothing here
+    /// throws: a failure is logged, and the extras kept in memory are saved by the next change.
+    private func openExtras(boardRead: Bool, boardUnreadable: Bool) {
         var read: [String: BoardExtras]?
         if let extrasPath, Self.isFile(extrasPath) {
             if boardUnreadable {
                 // The extras belong to the notes just kept aside: keep a copy with them, as the next save drops them.
-                try Self.keepAside(extrasPath, at: clock(), in: timeZone)
+                keepExtrasAside(extrasPath, "board.json was unreadable")
             }
 
-            let data = try Data(contentsOf: URL(fileURLWithPath: extrasPath))
             do {
+                let data = try Data(contentsOf: URL(fileURLWithPath: extrasPath))
                 read = try BoardExtrasFile.read(data, localZone: timeZone)
             } catch {
+                log("board-extras.json couldn't be read (\(Self.describe(error))): deriving the extras again")
                 if !boardUnreadable {
-                    try Self.keepAside(extrasPath, at: clock(), in: timeZone)
+                    keepExtrasAside(extrasPath, "it was unreadable")
                 }
             }
         }
@@ -174,10 +184,43 @@ public final class BoardStore: Board, @unchecked Sendable {
         guard boardRead, let path, let extrasPath else { return }
         let backup = BoardExtrasFile.backupPath(for: path, on: BoardDay(clock(), in: timeZone))
         if !FileManager.default.fileExists(atPath: backup) {
-            try FileManager.default.copyItem(atPath: path, toPath: backup)
+            pendingBackup = (path, backup)
+            backUp()
         }
 
-        try write(BoardExtrasFile.write(storedExtras, zone: timeZone), to: extrasPath)
+        do {
+            try write(BoardExtrasFile.write(storedExtras, zone: timeZone), to: extrasPath)
+        } catch {
+            log("board-extras.json couldn't be written (\(Self.describe(error))): the next change saves it")
+        }
+    }
+
+    private func keepExtrasAside(_ extrasPath: String, _ why: String) {
+        do {
+            try Self.keepAside(extrasPath, at: clock(), in: timeZone)
+        } catch {
+            log("board-extras.json couldn't be kept aside (\(why)): \(Self.describe(error))")
+        }
+    }
+
+    /// Makes the first run's copy of board.json, if it's still to be made; a failure is logged and tried again at the
+    /// next change (until board.json itself changes).
+    private func backUp() {
+        guard let backup = pendingBackup else { return }
+        do {
+            if !FileManager.default.fileExists(atPath: backup.to) {
+                try FileManager.default.copyItem(atPath: backup.from, toPath: backup.to)
+            }
+
+            pendingBackup = nil
+        } catch {
+            log("board.json couldn't be backed up (\(Self.describe(error))): trying again at the next change")
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code)"
     }
 
     private static func isFile(_ path: String) -> Bool {
@@ -390,6 +433,13 @@ public final class BoardStore: Board, @unchecked Sendable {
 
             extras = reconciled(notes, extras, missing: .anytime)
             let boardChanged = notes != stored
+            backUp()
+            if boardChanged, pendingBackup != nil {
+                // The backup is of board.json as it was before this version: once it changes, there's none to make.
+                log("board.json changes before it could be backed up: no backup")
+                pendingBackup = nil
+            }
+
             stored = notes
             storedExtras = extras
             if boardChanged || !extrasOnly {
