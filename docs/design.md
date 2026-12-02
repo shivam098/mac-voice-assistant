@@ -55,9 +55,12 @@ This page records the Mac decisions made since, the shape of the code, and the o
   its "When?" is read as voice reminders are (`BoardGrammar.timeOnly`) and shown resolved before saving. The board
   remembers its latest capture (voice, dictation, Quick Entry; never typing on the board) for "Undo last capture" and
   "undo that" (10 s, `BoardStore.undoWindow`) and, for a reminder, a spoken correction ("no, 6 pm", "make it Friday":
-  `BoardGrammar.followUp`, 20 s), which the controller only applies while nothing else was said since. A reminder
-  whose card comes late (due before the app started, or over 2 minutes late after sleep) is flagged `missed` in the
-  extras (`BoardViews.missed`) for Today to say so. History,
+  `BoardGrammar.followUp`, 20 s), which the controller (and the avatar, for its own captures) only applies while
+  nothing else was said since. A reminder that names today with no clock time once that time has passed ("…today" at
+  3 pm, Quick Entry's "today") goes on Today with no time instead of popping up at once; a clock time that has passed
+  is kept by voice and refused by Quick Entry. A reminder that came due while Jarvis couldn't show it (on the board
+  and due before the app started, or due during a gap of over 2 minutes between the 15-second checks, i.e. asleep)
+  is flagged `missed` in the extras (`BoardViews.missed`) for Today to say so. History,
   the last 30 days of what the dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
   Machine; Keep history off deletes it and keeps nothing. As ThumbFree does (its `PrivateWindows`), it leaves out
   browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor

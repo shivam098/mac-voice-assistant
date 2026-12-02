@@ -180,6 +180,39 @@ final class ReminderCardsTests: XCTestCase {
         XCTAssertEqual(board.views().missed().map(\.item.text), ["Slept through"])
     }
 
+    /// A reminder saved already past its time, or held back by the four-card limit, wasn't missed: only time asleep or
+    /// closed counts.
+    @MainActor
+    func testLateCardsThatWerentMissed() throws {
+        let now = Locked(Self.start)
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let screen = FakeScreen()
+        let cards = screen.cards(for: board)
+        for number in 1...5 {
+            try board.add(.reminders, "Reminder \(number)", due: now.value.addingTimeInterval(Double(number * 10)))
+        }
+
+        now.update { $0 = $0.addingTimeInterval(60) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.count, 4)
+        try board.add(.reminders, "Saved past its time", due: now.value.addingTimeInterval(-6 * 3_600))
+        for _ in 1...20 {
+            now.update { $0 = $0.addingTimeInterval(15) }
+            cards.showDue()
+        }
+
+        screen.made[0].answer(.done)
+        now.update { $0 = $0.addingTimeInterval(15) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.map(\.text).last, "Reminder 5", "held back, shown five minutes late")
+        XCTAssertEqual(screen.made.count, 5)
+        screen.made[1].answer(.done)
+        now.update { $0 = $0.addingTimeInterval(15) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.map(\.text).last, "Saved past its time")
+        XCTAssertEqual(board.views().missed(), [])
+    }
+
     @MainActor
     func testAnAnswerThatCantBeSavedKeepsTheCardAndSaysSo() throws {
         let folder = TempFolder()

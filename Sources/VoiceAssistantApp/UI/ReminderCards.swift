@@ -60,17 +60,20 @@ public protocol ReminderCardWindow: AnyObject {
 /// `ShowDueReminders` and `StackPopups`). The board is checked every 15 seconds and as soon as it starts, so reminders
 /// that came due while the app wasn't running pop up too, and each is shown once (`BoardStore.markNotified`). At most
 /// four cards are open, stacked upwards from the corner with the oldest at the bottom, each until it's answered: Done,
-/// Snooze (10 min, 1 hour or tomorrow 9 AM) or Open board. A reminder whose card comes late (it came due before the
-/// cards started, while Jarvis wasn't running, or more than `missedAfter` before it shows, while the Mac slept) is
-/// marked missed (`BoardExtras.missed`), so the board's Today can say so. The cards never take the focus, and a sound says they came, as on Windows (Windows'
-/// "Asterisk"; the Mac's alert sound).
+/// Snooze (10 min, 1 hour or tomorrow 9 AM) or Open board. A reminder that came due while Jarvis couldn't show it is
+/// marked missed (`BoardExtras.missed`), so the board's Today can say so: one that was on the board and due before the
+/// cards started (the app wasn't running), or one that came due in a gap of more than `missedAfter` between two checks
+/// (the Mac was asleep). One saved already past its time, or held back by the four-card limit, wasn't missed. The
+/// cards never take the focus, and a sound says they came, as on Windows (Windows' "Asterisk"; the Mac's alert
+/// sound).
 @MainActor
 public final class ReminderCards {
     /// The most cards open at once.
     public static let maxOpen = 4
     /// How often the board is checked.
     public static let checkInterval: TimeInterval = 15
-    /// How late a card can come before its reminder counts as missed (the Mac was asleep).
+    /// The longest gap between two checks of the board before the time between counts as asleep: reminders that came
+    /// due in it were missed.
     public static let missedAfter: TimeInterval = 2 * 60
 
     /// Makes the card for a reminder; it calls back with the button clicked.
@@ -91,6 +94,10 @@ public final class ReminderCards {
     private var timer: Timer?
     /// When the cards were made (the app started), on the board's clock: a reminder due before then was missed.
     private let startedAt: Date
+    /// When the board was last checked, on its clock.
+    private var lastCheck: Date
+    /// Reminders found missed whose cards haven't shown yet (the four-card limit held them back).
+    private var missedWaiting: Set<String> = []
 
     /// - Parameters:
     ///   - board: Where the reminders are; its clock says which are due.
@@ -115,6 +122,7 @@ public final class ReminderCards {
         self.makeCard = makeCard
         self.area = area
         startedAt = board.now
+        lastCheck = startedAt
     }
 
     /// The reminders whose cards are open, oldest first.
@@ -146,8 +154,10 @@ public final class ReminderCards {
     /// Pops up the reminders that are due and haven't been shown, including ones that came due while the app wasn't
     /// running, while fewer than `maxOpen` cards are open (Windows' `ShowDueReminders`).
     public func showDue() {
+        let due = board.dueReminders()
+        noteMissed(due)
         var shown = false
-        for item in board.dueReminders() {
+        for item in due {
             if cards.count >= Self.maxOpen {
                 break
             }
@@ -163,9 +173,7 @@ public final class ReminderCards {
             stack()
             window.show()
             do {
-                let due = item.due ?? board.now
-                let missed = due < startedAt || board.now.timeIntervalSince(due) > Self.missedAfter
-                try board.markNotified(id, missed: missed)
+                try board.markNotified(id, missed: missedWaiting.remove(id) != nil)
             } catch {
                 failed(error)
             }
@@ -177,6 +185,24 @@ public final class ReminderCards {
         if shown {
             sound()
         }
+    }
+
+    /// Notes which of the reminders due now were missed: on the board and due before the cards started, or come due
+    /// since the last check when that was more than `missedAfter` ago (the Mac slept). Then this check is the last.
+    private func noteMissed(_ due: [BoardItem]) {
+        let now = board.now
+        let slept = now.timeIntervalSince(lastCheck) > Self.missedAfter
+        missedWaiting.formIntersection(due.map(\.id))
+        for item in due {
+            guard let time = item.due else { continue }
+            let beforeStart = time < startedAt && item.created <= startedAt
+            let whileAsleep = slept && time > lastCheck && item.created <= lastCheck
+            if beforeStart || whileAsleep {
+                missedWaiting.insert(item.id)
+            }
+        }
+
+        lastCheck = now
     }
 
     /// A card's button: Done ticks the reminder off, Snooze puts it off (and it reminds again then), Open board opens

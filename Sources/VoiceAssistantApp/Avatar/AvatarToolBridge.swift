@@ -45,6 +45,10 @@ public final class AvatarToolBridge: @unchecked Sendable {
     private let cliRunner: @Sendable (String) async throws -> String
     private let clock: @Sendable () -> Date
 
+    /// The note this bridge's last request captured, while nothing else has been asked since: the only one its
+    /// "undo that" and "no, 6 pm" act on (never one from Quick Entry, dictation or an earlier turn).
+    private let ownCapture = Locked<String?>(nil)
+
     public var onToolEvent: (@Sendable (AvatarToolEvent) -> Void)?
     public var onShowBoard: (@Sendable (BoardList?) -> Void)?
 
@@ -185,6 +189,12 @@ public final class AvatarToolBridge: @unchecked Sendable {
         enableMac: Bool = true,
         enableCLI: Bool = true
     ) async -> String {
+        let action = (arguments["action"] as? String ?? "").lowercased()
+        if name != "manage_idea_board" || (action != "undo_last" && action != "change_time") {
+            // Anything else asked makes the last capture stale; an add sets it again.
+            ownCapture.value = nil
+        }
+
         let eventID = UUID()
         let summary = Self.describeCall(name: name, arguments: arguments)
         emit(AvatarToolEvent(id: eventID, name: name, summary: summary, status: .running, timestamp: clock()))
@@ -275,20 +285,21 @@ public final class AvatarToolBridge: @unchecked Sendable {
             }
         }
 
-        // Right after a capture: "undo that" takes it back, "no, 6 pm" moves the reminder just set (the same board
-        // calls as voice commands make).
-        if let board, board.recentCapture(within: BoardStore.undoWindow) != nil, BoardGrammar.isUndo(trimmed) {
+        // Right after this bridge's own capture: "undo that" takes it back, "no, 6 pm" moves the reminder just set
+        // (the same board calls as voice commands make). Anything else said first makes it stale.
+        if let own = ownedRecentCapture(within: BoardStore.undoWindow), !own.done, BoardGrammar.isUndo(trimmed) {
             return .handled(await execute(
                 name: "manage_idea_board", arguments: ["action": "undo_last"], enableMac: enableMac, enableCLI: false))
         }
 
-        if let board, let recent = board.recentCapture(within: BoardStore.correctionWindow),
-           let due = recent.item.due, !recent.item.done,
+        if let own = ownedRecentCapture(within: BoardStore.correctionWindow), let due = own.due, !own.done,
            BoardGrammar.correctedDue(trimmed, from: due, now: clock()) != nil {
             return .handled(await execute(
                 name: "manage_idea_board", arguments: ["action": "change_time", "text": trimmed], enableMac: enableMac,
                 enableCLI: false))
         }
+
+        ownCapture.value = nil
 
         if let reminderText = Self.extractPrefix(
             from: trimmed,
@@ -484,8 +495,17 @@ public final class AvatarToolBridge: @unchecked Sendable {
             if list == .reminders {
                 let parsed = ReminderTime.parse(rawText, now: clock())
                 let taskText = parsed.task.isEmpty ? rawText : parsed.task
+                let now = clock()
+                // "…today" with no clock time, once its default time has passed: on Today, with no card at once.
+                let late = parsed.due.map { $0 <= now && !BoardGrammar.hasClockTime(rawText) } ?? false
                 let added = try board.capture(
-                    .reminders, taskText, due: parsed.due, as: BoardCapture(stage: .anytime, source: .voice))
+                    .reminders, taskText, due: late ? nil : parsed.due,
+                    as: BoardCapture(stage: late ? .today : .anytime, source: .voice))
+                ownCapture.value = added.id
+                if late {
+                    return "Saved to Today with no time (\(Self.time(parsed.due)) has passed): “\(added.text)”."
+                }
+
                 if let due = added.due {
                     return InteractionController.readBack(due, clock(), .autoupdatingCurrent) + ": “\(added.text)”."
                 }
@@ -493,17 +513,19 @@ public final class AvatarToolBridge: @unchecked Sendable {
             } else {
                 let added = try board.capture(
                     list, rawText, due: nil, as: BoardCapture(stage: targeted ? .anytime : .inbox, source: .voice))
+                ownCapture.value = added.id
                 return targeted
                     ? "Added to \(Theme.listName(list)): “\(added.text)”." : "Saved to your Inbox: “\(added.text)”."
             }
         case "undo_last":
-            guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else {
-                throw ToolError("Nothing to undo: a note can be undone for 10 seconds after it's saved.")
-            }
+            guard ownedRecentCapture(within: BoardStore.undoWindow) != nil,
+                  let removed = try board.undoLastCapture(within: BoardStore.undoWindow)
+            else { throw ToolError("Nothing to undo: a note can be undone for 10 seconds after it's saved.") }
+            ownCapture.value = nil
             return "Removed “\(removed.text)” from your board."
         case "change_time":
-            guard let recent = board.recentCapture(within: BoardStore.correctionWindow), let due = recent.item.due,
-                  !recent.item.done
+            guard let recent = board.recentCapture(within: BoardStore.correctionWindow),
+                  recent.item.id == ownCapture.value, let due = recent.item.due, !recent.item.done
             else { throw ToolError("No reminder was set in the last 20 seconds to change.") }
             let now = clock()
             guard let moved = BoardGrammar.correctedDue(rawText, from: due, now: now)
@@ -528,6 +550,22 @@ public final class AvatarToolBridge: @unchecked Sendable {
     }
 
     // MARK: Helpers
+
+    /// The board's latest capture, if this bridge made it in its last request and it's at most `window` seconds old.
+    private func ownedRecentCapture(within window: TimeInterval) -> BoardItem? {
+        guard let own = ownCapture.value, let recent = board?.recentCapture(within: window), recent.item.id == own
+        else { return nil }
+        return recent.item
+    }
+
+    /// "9:00 AM", on this Mac's clock.
+    private static func time(_ date: Date?) -> String {
+        guard let date else { return "Its time" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "h:mm a"
+        return formatter.string(from: date)
+    }
 
     private func emit(_ event: AvatarToolEvent) {
         onToolEvent?(event)

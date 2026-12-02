@@ -511,6 +511,13 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertEqual(corrected("Change it to tomorrow at 9"), moment(2026, 12, 4, 9))
         XCTAssertEqual(corrected("move it to Saturday at 8 pm"), moment(2026, 12, 5, 20))
         XCTAssertEqual(corrected("Actually in 20 minutes"), now.addingTimeInterval(20 * 60))
+        // "This evening" is today as well as a time: from tomorrow morning, it's today 6 pm.
+        XCTAssertEqual(
+            BoardGrammar.correctedDue("make it this evening", from: moment(2026, 12, 4, 9), now: now, timeZone: india),
+            moment(2026, 12, 3, 18))
+        XCTAssertEqual(
+            BoardGrammar.correctedDue("no, this afternoon", from: moment(2026, 12, 4, 9), now: now, timeZone: india),
+            moment(2026, 12, 3, 15))
         XCTAssertEqual(
             BoardGrammar.followUp("no, 6 pm", due: due, now: now, timeZone: india), .reschedule(moment(2026, 12, 3, 18)))
 
@@ -528,6 +535,13 @@ final class BoardLibraryTests: XCTestCase {
         XCTAssertNil(BoardGrammar.timeOnly("call mom tomorrow", now: now, timeZone: india))
         XCTAssertNil(BoardGrammar.timeOnly("", now: now, timeZone: india))
         XCTAssertEqual(ReminderTime.describe(moment(2026, 12, 4, 17), timeZone: india), "Fri 4 Dec, 5:00 PM")
+        for said in ["today at 9", "5 pm", "17:30", "at noon", "9 a.m. tomorrow"] {
+            XCTAssertTrue(BoardGrammar.hasClockTime(said), said)
+        }
+
+        for said in ["today", "this evening", "tomorrow morning", "read 3 chapters", "on Friday"] {
+            XCTAssertFalse(BoardGrammar.hasClockTime(said), said)
+        }
         XCTAssertEqual(ReminderTime.describe(moment(2026, 12, 3, 9, 5), timeZone: india), "Thu 3 Dec, 9:05 AM")
     }
 }

@@ -14,35 +14,71 @@ struct QuickEntryDraft: Equatable {
     var isEmpty: Bool { self == QuickEntryDraft() }
 }
 
+/// What Quick Entry's "When?" says.
+enum QuickEntryWhen: Equatable {
+    /// Nothing: no time.
+    case none
+    /// A time to come: the note is a reminder then.
+    case time(Date)
+    /// A day with no clock time ("today", "this morning") whose default time has passed: on Today, with no time.
+    case todayNoTime(passed: Date)
+    /// A clock time said that has passed ("today 9 am" at noon): it can't be saved until it's changed.
+    case passed(Date)
+    /// Words that aren't a time.
+    case unreadable
+}
+
 /// Quick Entry (the Idea Board revamp's capture, after Things' Quick Entry): saving a draft on the board. ⏎ saves to
 /// the Inbox, or, with a time, as a reminder already scheduled; ⌘⏎ saves to Today. The words of "When?" are read as
-/// voice reminders are ("tomorrow 5 pm", "Friday", "in 20 minutes": `BoardGrammar.timeOnly`).
+/// voice reminders are ("tomorrow 5 pm", "Friday", "in 20 minutes": `BoardGrammar.timeOnly`); a reminder is never
+/// saved for a time that has passed.
 enum QuickEntry {
-    /// The time "When?" says; nil when it's empty or isn't a time.
-    static func due(_ when: String, now: Date, timeZone: TimeZone) -> Date? {
-        BoardGrammar.timeOnly(when, now: now, timeZone: timeZone)
+    /// What "When?" says, now.
+    static func when(_ text: String, now: Date, timeZone: TimeZone) -> QuickEntryWhen {
+        if DotNet.trim(text).isEmpty {
+            return .none
+        }
+
+        guard let due = BoardGrammar.timeOnly(text, now: now, timeZone: timeZone) else { return .unreadable }
+        if due > now {
+            return .time(due)
+        }
+
+        return BoardGrammar.hasClockTime(text) ? .passed(due) : .todayNoTime(passed: due)
     }
 
-    /// "Thu 4 Dec, 5:00 PM" for what "When?" says, shown before saving; nil while it's empty or isn't a time.
-    static func resolved(_ when: String, now: Date, timeZone: TimeZone) -> String? {
-        due(when, now: now, timeZone: timeZone).map { ReminderTime.describe($0, timeZone: timeZone) }
+    /// "Fri 4 Dec, 5:00 PM" for what "When?" says, shown before saving ("Today, no time" when its time has passed);
+    /// nil while it's empty, isn't a time, or is a time that has passed.
+    static func resolved(_ text: String, now: Date, timeZone: TimeZone) -> String? {
+        switch when(text, now: now, timeZone: timeZone) {
+        case .time(let due): return ReminderTime.describe(due, timeZone: timeZone)
+        case .todayNoTime: return "Today, no time"
+        case .none, .passed, .unreadable: return nil
+        }
     }
 
     /// Saves `draft` on the board, as a Quick Entry capture with its notes: a task with a time is a reminder, an idea
     /// or a brainstorm goes in its list. `today` puts it on Today; otherwise it waits in the Inbox, unless it has a
-    /// time (it's scheduled already). Returns the note and what the status line says; nil when the title is blank or
-    /// "When?" isn't a time.
+    /// time (it's scheduled already), or names today without a clock time once that has passed (it goes on Today,
+    /// with no time). Returns the note and what the status line says; nil when the title is blank, or "When?" isn't
+    /// a time or is a clock time that has passed.
     static func save(
         _ draft: QuickEntryDraft, today: Bool, on board: Board, now: Date, timeZone: TimeZone
     ) throws -> (item: BoardItem, message: String)? {
         guard !BoardStore.tidy(draft.title).isEmpty else { return nil }
-        let time = due(draft.when, now: now, timeZone: timeZone)
-        if time == nil && !DotNet.trim(draft.when).isEmpty {
-            return nil
+        let time: Date?
+        var late: Date?
+        switch when(draft.when, now: now, timeZone: timeZone) {
+        case .none: time = nil
+        case .time(let due): time = due
+        case .todayNoTime(let passed):
+            time = nil
+            late = passed
+        case .passed, .unreadable: return nil
         }
 
         let list = draft.kind.list(current: .todo, due: time)
-        let stage: BoardStage = today ? .today : time == nil ? .inbox : .anytime
+        let stage: BoardStage = today || late != nil ? .today : time == nil ? .inbox : .anytime
         let item = try board.capture(
             list, draft.title, due: time, as: BoardCapture(stage: stage, source: .quickEntry, notes: draft.notes))
         let quoted = "“\(short(item.text))”."
@@ -50,11 +86,22 @@ enum QuickEntry {
         if let due = item.due {
             message = (today ? "Saved to Today. " : "") + InteractionController.readBack(due, now, timeZone) + ": "
                 + quoted
+        } else if let late {
+            message = "Saved to Today with no time (\(clockTime(late, timeZone)) has passed): " + quoted
         } else {
             message = (today ? "Saved to Today: " : "Saved to Inbox: ") + quoted
         }
 
         return (item, message)
+    }
+
+    /// "9:00 AM".
+    private static func clockTime(_ date: Date, _ timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "h:mm a"
+        return formatter.string(from: date)
     }
 
     /// A note's words, cut to 50 characters for the status line.
@@ -86,16 +133,41 @@ final class QuickEntryModel: ObservableObject {
         self.timeZone = timeZone
     }
 
-    /// "Thu 4 Dec, 5:00 PM" for "When?"; nil while it's empty or not a time.
+    /// What "When?" says now.
+    var when: QuickEntryWhen { QuickEntry.when(draft.when, now: clock(), timeZone: timeZone) }
+
+    /// "Thu 4 Dec, 5:00 PM" for "When?" ("Today, no time" once a day's default time has passed); nil while it's
+    /// empty, not a time, or a time that has passed.
     var resolvedWhen: String? { QuickEntry.resolved(draft.when, now: clock(), timeZone: timeZone) }
 
     /// "When?" holds words that aren't a time: the draft can't be saved until they're fixed or cleared.
-    var whenUnreadable: Bool { !DotNet.trim(draft.when).isEmpty && resolvedWhen == nil }
+    var whenUnreadable: Bool { when == .unreadable }
 
-    var canSave: Bool { !BoardStore.tidy(draft.title).isEmpty && !whenUnreadable }
+    /// "When?" is a clock time that has passed: the draft stays until it's changed.
+    var whenPassed: Bool {
+        if case .passed = when { return true }
+        return false
+    }
+
+    var canSave: Bool { !BoardStore.tidy(draft.title).isEmpty && !whenUnreadable && !whenPassed }
+
+    /// Where ⏎ saves: "Inbox", "Reminder" or "Today".
+    var enterTarget: String {
+        switch when {
+        case .none, .unreadable: return "Inbox"
+        case .time, .passed: return "Reminder"
+        case .todayNoTime: return "Today"
+        }
+    }
 
     /// What ⏎ does, as its button says.
-    var saveLabel: String { DotNet.trim(draft.when).isEmpty ? "Save to Inbox" : "Set reminder" }
+    var saveLabel: String {
+        switch when {
+        case .none, .unreadable: return "Save to Inbox"
+        case .time, .passed: return "Set reminder"
+        case .todayNoTime: return "Save to Today"
+        }
+    }
 
     func save(today: Bool) {
         guard canSave else { return }
@@ -180,7 +252,7 @@ struct QuickEntryView: View {
             Text("Quick capture").font(.headline)
             Spacer()
             HStack(spacing: 10) {
-                KeyHint(keys: "⏎", label: DotNet.trim(model.draft.when).isEmpty ? "Inbox" : "Reminder")
+                KeyHint(keys: "⏎", label: model.enterTarget)
                 KeyHint(keys: "⌘⏎", label: "Today")
                 KeyHint(keys: "esc", label: "Close")
             }
@@ -198,13 +270,18 @@ struct QuickEntryView: View {
                 .onSubmit { model.save(today: false) }
                 .accessibilityLabel("When")
             if let resolved = model.resolvedWhen {
-                Label(resolved, systemImage: "bell.fill")
+                let reminder = model.enterTarget == "Reminder"
+                Label(resolved, systemImage: reminder ? "bell.fill" : "sun.max.fill")
                     .font(.callout.weight(.medium))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    .accessibilityLabel("Reminder at \(resolved)")
+                    .accessibilityLabel(reminder ? "Reminder at \(resolved)" : "Today, with no time: it has passed")
+            } else if model.whenPassed {
+                Label("That time has passed", systemImage: "clock.badge.exclamationmark")
+                    .font(.callout)
+                    .foregroundStyle(Color(nsColor: .systemOrange))
             } else if model.whenUnreadable {
                 Label("Not a time I know", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)

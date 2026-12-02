@@ -328,6 +328,20 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual(board.items.first?.notified, false)
     }
 
+    /// "…today" with no clock time at 2:30 pm: its default 9 am has passed, so it goes on Today with no time (no card
+    /// at once), and says so. A clock time said is kept as said.
+    func testAReminderForTodayWhoseTimeHasPassedGoesOnTodayWithNoTime() async throws {
+        try await say("Remind me to file taxes today.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertNil(entry.item.due)
+        XCTAssertEqual(entry.extras.stage, .today)
+        XCTAssertEqual(board.dueReminders(), [])
+        XCTAssertEqual(statuses.last?.message, "Saved to Today with no time (9:00 AM has passed): “File taxes”.")
+
+        try await say("Remind me to call the bank today at 9 am.")
+        XCTAssertEqual(board.items.first { $0.text == "Call the bank" }?.due, indiaTime(2026, 11, 11, 9))
+    }
+
     func testWhileTypingAFollowUpWithoutTheWakeWordIsTyped() async throws {
         try await say("Start typing.")
         try await say("Hey Jarvis, remind me to call mom tomorrow at 5 pm.")

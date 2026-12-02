@@ -397,6 +397,22 @@ final class AppUITests: XCTestCase {
         XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
         XCTAssertNil(try QuickEntry.save(QuickEntryDraft(title: "  "), today: false, on: board, now: now, timeZone: india))
         XCTAssertEqual(board.items.count, 3)
+
+        // At 10 am "today" (9 am) has passed: Today, with no time. "Today 9 am" said so can't be saved.
+        model.draft = QuickEntryDraft(title: "File taxes", when: "today")
+        XCTAssertEqual(model.resolvedWhen, "Today, no time")
+        XCTAssertEqual(model.saveLabel, "Save to Today")
+        let late = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(late.item.due)
+        XCTAssertEqual(board.entry(late.item.id)?.extras.stage, .today)
+        XCTAssertEqual(late.message, "Saved to Today with no time (9:00 AM has passed): “File taxes”.")
+
+        model.draft = QuickEntryDraft(title: "Call the bank", when: "today 9 am")
+        XCTAssertTrue(model.whenPassed)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 4)
     }
 
     /// At launch the window opens at Home, unless the app started in the background with nothing to ask: Windows shows

@@ -100,6 +100,12 @@ extension BoardGrammar {
         return due
     }
 
+    /// Whether `text` names a time on the clock ("5 pm", "at 9", "17:30", "noon"), not just a day or a part of one
+    /// ("today", "this evening"): a reminder whose time has passed is only kept as said when the time was explicit.
+    public static func hasClockTime(_ text: String) -> Bool {
+        clockTime.isMatch(DotNet.replace(text, "\u{2019}", with: "'"))
+    }
+
     // MARK: Patterns
 
     private static let wordStart = DotNetRegex.wordStart, wordEnd = DotNetRegex.wordEnd
@@ -127,8 +133,15 @@ extension BoardGrammar {
             + #"(?:minutes?|mins?|hours?|hrs?|days?|weeks?))"# + wordEnd,
         ignoreCase: true)
 
+    // "This morning / afternoon / evening" name today as well as a time of day, as ReminderTime reads them.
     private static let dayWords = DotNetRegex(
-        wordStart + #"(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"# + wordEnd,
+        wordStart + #"(?:today|tomorrow|tonight|this\s+(?:morning|afternoon|evening)|monday|tuesday|wednesday"#
+            + #"|thursday|friday|saturday|sunday)"# + wordEnd,
+        ignoreCase: true)
+
+    private static let clockTime = DotNetRegex(
+        wordStart + #"(?:[0-9]{1,2}(?:[.:][0-9]{2})?\s*(?:am|pm|a\.\s?m|p\.\s?m)|at\s+[0-9]{1,2}|[0-9]{1,2}:[0-9]{2}"#
+            + #"|noon|midnight)"# + wordEnd,
         ignoreCase: true)
 
     private static let timeWords = DotNetRegex(

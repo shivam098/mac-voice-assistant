@@ -90,6 +90,28 @@ final class AvatarSessionTests: XCTestCase {
         XCTAssertNil(again, "nothing left to undo: not a quick action")
     }
 
+    /// Only the bridge's own capture from the request just before can be undone or corrected: not after something else
+    /// was asked, and never a note from Quick Entry or dictation.
+    func testOnlyItsOwnLastCaptureCanBeUndone() async throws {
+        let board = try BoardStore(path: nil)
+        let bridge = AvatarToolBridge(desktop: FakeDesktop(), apps: [], board: board, cliRunner: { _ in "CLI" })
+        _ = await bridge.handleDirectLocalIntent("Remind me to call mom tomorrow at 5 pm", enableMac: true)
+        _ = await bridge.handleDirectLocalIntent("Open Spotify", enableMac: true)
+        let cancel = await bridge.handleDirectLocalIntent("Cancel that", enableMac: true)
+        XCTAssertNil(cancel)
+        let moved = await bridge.handleDirectLocalIntent("No, 6 pm", enableMac: true)
+        XCTAssertNil(moved)
+        XCTAssertEqual(board.items.map(\.text), ["Call mom"])
+        XCTAssertEqual(Calendar.current.component(.hour, from: try XCTUnwrap(board.items.first?.due)), 17)
+
+        try board.capture(.ideas, "From Quick Entry", due: nil, as: BoardCapture(source: .quickEntry))
+        let undo = await bridge.handleDirectLocalIntent("Undo that", enableMac: true)
+        XCTAssertNil(undo)
+        let tool = await bridge.execute(name: "manage_idea_board", arguments: ["action": "undo_last"])
+        XCTAssertTrue(tool.hasPrefix("Tool error:"), tool)
+        XCTAssertEqual(board.items.count, 2)
+    }
+
     /// A turn waits for VibeVoice only while it's starting; an install (minutes) or a failed start uses the macOS
     /// voice.
     func testOnlyAStartingVoiceIsWaitedFor() {

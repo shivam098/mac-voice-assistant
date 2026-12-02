@@ -1117,9 +1117,13 @@ public final class InteractionController {
         case .add:
             let list = intent.list ?? .ideas
             let inbox = !intent.triaged || intent.list == nil
+            // "Remind me to file taxes today" at 3 pm: its default time has passed, so it goes on Today with no time
+            // rather than popping up at once. A clock time said ("today at 9 am") is kept as said.
+            let late = intent.due.map { $0 <= boardNow() && !BoardGrammar.hasClockTime(heard) } ?? false
             let capture = BoardCapture(
-                stage: inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source, transcript: heard)
-            let item = try board.capture(list, intent.text, due: intent.due, as: capture)
+                stage: late ? .today : inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source,
+                transcript: heard)
+            let item = try board.capture(list, intent.text, due: late ? nil : intent.due, as: capture)
             let timed = item.due == nil ? "" : " with time"
             let filed = (inbox ? " to the inbox" : "") + (noTextBox ? " (no text box)" : "")
             trace("board add \(list.rawValue)\(timed)\(filed)")
@@ -1128,6 +1132,9 @@ public final class InteractionController {
             if let due = item.due {
                 let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
                 message = lead + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
+            } else if late, let passed = intent.due {
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Saved to Today with no time ("
+                    + Self.invariantDate(passed, "h:mm a", parser.boardTimeZone) + " has passed): " + quoted
             } else if inbox {
                 message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
             } else {
