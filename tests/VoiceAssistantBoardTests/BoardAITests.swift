@@ -159,6 +159,16 @@ final class BoardAITests: XCTestCase {
             parse(#"{"duplicateOf": 1}"#, entry, candidates: asked.candidates), BoardSuggestion(duplicateOf: old.id))
     }
 
+    func testAModelThinkingAloudIsLeftOut() {
+        let expected = BoardSuggestion(kind: .task, stage: .anytime)
+        XCTAssertEqual(parse("<think>\nMaybe {\"kind\": \"idea\"}?\n</think>\n\n{\"kind\": \"task\"}"), expected)
+        XCTAssertEqual(parse("Is it {\"kind\": \"idea\"}? No, a chore.\n</think>\n{\"kind\": \"task\"}"), expected,
+                       "only the end of the block, when the template opened it")
+        XCTAssertNil(parse("<think>\nThe note {\"kind\": \"idea\"} is"), "cut off while thinking")
+        XCTAssertEqual(BoardAI.parseSummary("<think>Short.</think>\nPricing for families."), "Pricing for families.")
+        XCTAssertNil(BoardAI.parseSummary("<think>\nLet me see what the notes say"))
+    }
+
     // MARK: Summaries
 
     func testASummaryIsPlainTextTidied() {
@@ -260,6 +270,17 @@ final class BoardAITests: XCTestCase {
         XCTAssertNil(BoardAI.parseBrief("You have 5 things due today.", brief, timeZone: india), "a made-up count")
         XCTAssertNil(BoardAI.parseBrief("Call mom at 4 PM.", brief, timeZone: india), "a made-up time")
         XCTAssertNil(BoardAI.parseBrief("- Pay the rent\n- Call mom", brief, timeZone: india), "a list")
+        XCTAssertNil(
+            BoardAI.parseBrief("Overdue: “Pay the rent”\nInbox: 3 notes to sort", brief, timeZone: india),
+            "the facts listed back")
+        XCTAssertEqual(
+            BoardAI.parseBrief("The rent is overdue.\nCall mom at 6:30 PM.", brief, timeZone: india),
+            "The rent is overdue. Call mom at 6:30 PM.")
+        for quoted in ["“Pay the rent” is overdue, then call mom at 6:30 PM.", "First of all, “Pay the rent”"] {
+            XCTAssertEqual(BoardAI.parseBrief(quoted, brief, timeZone: india), quoted, "a title's quotes stay")
+        }
+
+        XCTAssertEqual(BoardAI.parseBrief("“Pay the rent first.”", brief, timeZone: india), "Pay the rent first.")
         XCTAssertNil(BoardAI.parseBrief(String(repeating: "Busy day. ", count: 8), brief, timeZone: india))
         XCTAssertNil(BoardAI.parseBrief("", brief, timeZone: india))
         let prompt = BoardAI.briefPrompt(brief, timeZone: india)
