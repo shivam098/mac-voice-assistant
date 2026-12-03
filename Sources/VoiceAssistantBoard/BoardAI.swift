@@ -33,28 +33,47 @@ public enum BoardAI {
         let listed = others.filter { $0.id != entry.id && !$0.isClosed }
             .sorted { $0.item.created > $1.item.created }
             .prefix(duplicateCandidates)
+        // Tried on Qwen3 4B and 8B (BoardBrainRealModelTests): the existing notes go first and the new note last, or
+        // the models rarely see a duplicate, and "today" before the note pulls every note's stage to Today. The
+        // examples keep them from filling every key.
         let system = """
             You sort notes for a personal to-do and idea board. Reply with one JSON object and nothing else.
-            Keys, all optional; leave out any you aren't sure of:
-            "title": a short, clear title (only if the note's own words are unclear or too long),
-            "kind": "task", "idea" or "brainstorm",
-            "stage": "today", "anytime" or "someday",
-            "due": when it's due, as said ("tomorrow 5 pm", "Friday 9 am"), only if the note names a time,
-            "split": a list of 2 to 6 short titles, only if the note is clearly several separate tasks,
-            "duplicateOf": the number of an existing note that says the same thing.
-            Reply {} when the note is fine as it is.
+            First, compare the new note with each existing note. If one is the same task or idea, even in other \
+            words, reply only {"duplicateOf": its number}. A note on a related topic is not a duplicate.
+            Otherwise, these keys, in this order; leave out any that isn't needed:
+            "kind": "task" (something to do), "idea" or "brainstorm" (something to think through).
+            "due": only if the note says when (a day, a time or both): those words, copied from the note ("at 9 pm", \
+            "monday 10 am", "tomorrow"). Never make up a day or time.
+            "stage": "today" only if the note's own words say "today", "tonight" or "now"; "someday" if it's vague \
+            or a maybe; otherwise "anytime" (a note for tomorrow or later is "anytime").
+            "title": only if the note is messy (filler words, "remind me to", the time in it). A cleaner wording \
+            that keeps every name, place and item in it; never a vaguer summary.
+            "split": only if the note asks for two or more separate actions ("do this and do that"): each action as \
+            a short title, in the note's own words. Never split one action on several things (a shopping list, \
+            "flights and hotel"), and never add things the note doesn't say.
+            Examples:
+            Note: get the car serviced, with existing note 4. Car service -> {"duplicateOf": 4}
+            Note: remind me to renew passport on monday 10 am -> {"kind": "task", "due": "monday 10 am", \
+            "stage": "anytime", "title": "Renew passport"}
+            Note: email the landlord tomorrow -> {"kind": "task", "due": "tomorrow", "stage": "anytime"}
+            Note: app for tracking house plants maybe -> {"kind": "idea", "stage": "someday"}
+            Note: fix the sink and pick up the laundry -> {"kind": "task", "stage": "anytime", \
+            "split": ["Fix the sink", "Pick up the laundry"]}
+            Note: get bread, butter and jam -> {"kind": "task", "stage": "anytime"}
+            Note: call dad tonight -> {"kind": "task", "due": "tonight", "stage": "today"}
             """
-        var user = "Today is \(BoardBrief.day(now, timeZone)), \(BoardBrief.time(now, timeZone)).\n"
-        user += "New note: \(oneLine(entry.item.text, 300))\n"
-        if let notes = entry.extras.notes {
-            user += "Its notes: \(oneLine(notes, 300))\n"
-        }
-
+        var user = ""
         if !listed.isEmpty {
             user += "Existing notes:\n"
             for (index, other) in listed.enumerated() {
                 user += "\(index + 1). \(oneLine(other.item.text, 100))\n"
             }
+        }
+
+        user += "Today is \(BoardBrief.day(now, timeZone)), \(BoardBrief.time(now, timeZone)).\n"
+        user += "New note: \(oneLine(entry.item.text, 300))\n"
+        if let notes = entry.extras.notes {
+            user += "Its notes: \(oneLine(notes, 300))\n"
         }
 
         return (Prompt(system: system, user: user, maxTokens: 200), listed.map(\.id))
@@ -117,7 +136,7 @@ public enum BoardAI {
         let system = """
             You summarize notes from a personal idea board. Write plain text, no headings or JSON: one or two \
             sentences on the main thread, then up to 5 short lines starting with "- " for the key points or next \
-            steps. Use only what the notes say.
+            steps. Use only what the notes say: no steps, names or numbers they don't have.
             """
         var user: String
         if entries.count == 1, let entry = entries.first {
@@ -147,7 +166,7 @@ public enum BoardAI {
     /// The brain's summary, tidied: code fences, a "Summary:" label and blank lines dropped, at most `maxSummary`
     /// characters (cut at a line or sentence). Nil for nothing, or for something that isn't prose (JSON).
     public static func parseSummary(_ reply: String) -> String? {
-        var text = stripFences(reply)
+        var text = stripFences(withoutThinking(reply))
         text = DotNet.trim(text)
         for label in ["summary:", "**summary:**", "**summary**:"]
         where fold(String(text.prefix(label.count))) == label {
@@ -171,9 +190,18 @@ public enum BoardAI {
     /// What to ask for the daily brief's wording: the template's facts, to say in 2 to 4 warm sentences.
     public static func briefPrompt(_ brief: BoardBrief, timeZone: TimeZone) -> Prompt {
         let system = """
-            You write a short morning brief for one person from their to-do board. Write 2 to 4 plain sentences \
-            addressed to them ("you"), mentioning only the facts given, most urgent first. No greeting, no lists, no \
-            advice, no emoji.
+            You write a short morning brief for one person from their to-do board: 2 to 4 flowing sentences \
+            addressed to them ("you"), from only the facts given. Say what's overdue first, then the must-dos, then \
+            what's due with its time, then the rest of today's list (it may be grouped), then how many notes the \
+            Inbox has. Keep every title, time and count as given. No greeting, no lists, no labels like \
+            "Overdue:", no advice, no emoji.
+            Example facts:
+            - Overdue: “Renew the car insurance”, was due Mon 30 Nov 5:00 PM
+            - Due today: “Team call” at 11:00 AM
+            - On today's list: “Water the plants”
+            - Inbox: 2 notes to sort
+            Example brief: “Renew the car insurance” is overdue since Mon 30 Nov, so start there. You have the \
+            “Team call” at 11:00 AM, and “Water the plants” is on today's list. Your Inbox has 2 notes to sort.
             """
         let noon = brief.day.start(in: timeZone).addingTimeInterval(12 * 3600)
         let user = "Facts for \(BoardBrief.day(noon, timeZone)):\n"
@@ -182,13 +210,24 @@ public enum BoardAI {
     }
 
     /// The brain's wording of the brief, or nil when it can't be trusted: not 1 to 5 sentences of plain text of at most
-    /// 500 characters, or it names a number the facts don't have (a count or a time it made up).
+    /// 500 characters (lines that don't end a sentence are the facts listed back, not a wording), or it names a number
+    /// the facts don't have (a count or a time it made up).
     public static func parseBrief(_ reply: String, _ brief: BoardBrief, timeZone: TimeZone) -> String? {
-        var text = DotNet.trim(stripFences(reply))
-        text = DotNet.trim(text, ["\"", "“", "”", " "])
+        var text = DotNet.trim(stripFences(withoutThinking(reply)))
+        // Quotes around the whole reply go; the quotes of a title it starts or ends with ("“Pay rent” is overdue.")
+        // stay.
+        if let first = text.first, let last = text.last, first == "\"" || first == "“", last == "\"" || last == "”",
+           first == last ? text.filter({ $0 == first }).count == 2
+               : (text.filter({ $0 == first }).count == 1 && text.filter({ $0 == last }).count == 1) {
+            text = DotNet.trim(String(text.dropFirst().dropLast()))
+        }
+
         let flat = text.split(whereSeparator: { $0.isNewline }).map { DotNet.trim(String($0)) }.filter { !$0.isEmpty }
+        let listed = flat.count > 1
+            && flat.contains { !".!?".contains(DotNet.trim($0, ["\"", "”", "’"]).last ?? " ") }
         text = flat.joined(separator: " ")
-        guard !text.isEmpty, text.count <= 500, !text.contains("{"), !text.hasPrefix("-"), !text.hasPrefix("*")
+        guard !text.isEmpty, !listed, text.count <= 500, !text.contains("{"), !text.hasPrefix("-"),
+              !text.hasPrefix("*")
         else { return nil }
 
         let sentences = text.split(whereSeparator: { ".!?".contains($0) }).filter { !DotNet.trim(String($0)).isEmpty }
@@ -201,9 +240,31 @@ public enum BoardAI {
 
     // MARK: Reading replies
 
-    /// The first JSON object in `reply` (a model may put a sentence or a code fence around it), as a dictionary.
+    /// The reply without the model thinking aloud: Qwen3 can write `<think>…</think>` before its answer (the app
+    /// turns that off, but a model chosen in settings may not obey), or only the end of it when its template opened
+    /// the block. A block left unfinished (cut off at the reply's limit) leaves nothing after it.
+    static func withoutThinking(_ reply: String) -> String {
+        var text = reply
+        if let close = text.range(of: "</think>"),
+           text.range(of: "<think>", range: text.startIndex..<close.lowerBound) == nil {
+            text.removeSubrange(text.startIndex..<close.upperBound)
+        }
+
+        while let open = text.range(of: "<think>") {
+            guard let close = text.range(of: "</think>", range: open.upperBound..<text.endIndex) else {
+                return String(text[..<open.lowerBound])
+            }
+
+            text.removeSubrange(open.lowerBound..<close.upperBound)
+        }
+
+        return text
+    }
+
+    /// The first JSON object in `reply` (a model may put a sentence, a code fence or its thinking around it), as a
+    /// dictionary.
     static func jsonObject(in reply: String) -> [String: Any]? {
-        let units = Array(reply.utf8)
+        let units = Array(withoutThinking(reply).utf8)
         var start = units.firstIndex(of: UInt8(ascii: "{"))
         while let open = start {
             var depth = 0
