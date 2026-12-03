@@ -43,10 +43,27 @@ public protocol BrainModel: AnyObject, Sendable {
     /// A request is probably coming ("Hey Jarvis" on its own): if the model is sleeping, it starts loading in the
     /// background so the request waits less. Never throws. Default: nothing.
     func prepare()
+
+    /// `text` rewritten as `instruction` asks ("make this more formal"), in free text rather than a plan
+    /// (`RewritePrompt`). Loads the model first when it is sleeping. Throws `CancellationError` when its task is
+    /// cancelled. Default: throws `BrainRewriteUnsupported`.
+    func rewrite(_ text: String, as instruction: String) async throws -> String
+
+    /// A free-text reply to the conversation (no plan grammar), at most `maxTokens` long: Live Avatar's everyday chat.
+    /// Loads the model first when it is sleeping. Default: throws `BrainRewriteUnsupported`.
+    func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String
 }
 
 extension BrainModel {
     public func prepare() {}
+
+    public func rewrite(_ text: String, as instruction: String) async throws -> String {
+        throw BrainRewriteUnsupported()
+    }
+
+    public func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        throw BrainRewriteUnsupported()
+    }
 }
 
 /// The tools the brain may use. Each one is an ability the assistant already has.

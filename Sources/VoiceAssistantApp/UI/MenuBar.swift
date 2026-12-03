@@ -10,12 +10,17 @@ public struct MenuHotkeys: Equatable, Sendable {
     public var pasteLast: String
     /// Switches the dictation language (`dictationLanguageHotkey`).
     public var language: String
+    /// Opens Quick Entry (`quickCaptureHotkey`).
+    public var quickCapture: String
 
-    /// The Mac's defaults: ⌃⇧Space, ⌃⇧Z and ⌃⇧H.
-    public init(pause: String = "⌃⇧Space", pasteLast: String = "⌃⇧Z", language: String = "⌃⇧H") {
+    /// The Mac's defaults: ⌃⇧Space, ⌃⇧Z, ⌃⇧H and ⌃⇧N.
+    public init(
+        pause: String = "⌃⇧Space", pasteLast: String = "⌃⇧Z", language: String = "⌃⇧H", quickCapture: String = "⌃⇧N"
+    ) {
         self.pause = pause
         self.pasteLast = pasteLast
         self.language = language
+        self.quickCapture = quickCapture
     }
 }
 
@@ -24,7 +29,7 @@ public struct MenuState: Equatable, Sendable {
     /// Dictation is in Hindi + English, with the fast model or, when `accurate`, the larger one.
     public var hinglish: Bool
     public var accurate: Bool
-    /// The pill is always on screen: it isn't minimized.
+    /// Full details for the active glass; always shown for the plain panel.
     public var pillAlwaysShown: Bool
     /// "Start when I log in" is on.
     public var startsAtLogin: Bool
@@ -32,16 +37,23 @@ public struct MenuState: Equatable, Sendable {
     /// host's `untypedTextChanged` last said: "Copy text that wasn't typed" shows only then. The menu never holds the
     /// text itself.
     public var hasUntypedText: Bool
+    /// The menu offers compact/expanded details, never a permanent idle bubble.
+    public var glassEnabled: Bool
+    /// The words of the note captured in the last `BoardStore.undoWindow` seconds (by voice, dictation or Quick
+    /// Entry): "Undo last capture" shows only then.
+    public var lastCapture: String?
 
     public init(
         hinglish: Bool = false, accurate: Bool = false, pillAlwaysShown: Bool = true, startsAtLogin: Bool = false,
-        hasUntypedText: Bool = false
+        hasUntypedText: Bool = false, glassEnabled: Bool = false, lastCapture: String? = nil
     ) {
         self.hinglish = hinglish
         self.accurate = accurate
         self.pillAlwaysShown = pillAlwaysShown
         self.startsAtLogin = startsAtLogin
         self.hasUntypedText = hasUntypedText
+        self.glassEnabled = glassEnabled
+        self.lastCapture = lastCapture
     }
 }
 
@@ -61,6 +73,14 @@ public struct MenuActions {
     public var setPillAlwaysShown: @MainActor (Bool) -> Void
     /// "Start when I log in" on or off.
     public var setStartsAtLogin: @MainActor (Bool) -> Void
+    /// Opens the first-run guide.
+    public var showGuide: @MainActor () -> Void
+    /// Ends the live avatar session.
+    public var endAvatarSession: @MainActor () -> Void
+    /// Opens Quick Entry.
+    public var quickCapture: @MainActor () -> Void
+    /// Removes the note captured last (`MenuState.lastCapture`).
+    public var undoCapture: @MainActor () -> Void
     public var quit: @MainActor () -> Void
     /// The ticks, now.
     public var state: @MainActor () -> MenuState
@@ -73,6 +93,10 @@ public struct MenuActions {
         copyUntyped: @escaping @MainActor () -> Void,
         setPillAlwaysShown: @escaping @MainActor (Bool) -> Void,
         setStartsAtLogin: @escaping @MainActor (Bool) -> Void,
+        showGuide: @escaping @MainActor () -> Void = {},
+        endAvatarSession: @escaping @MainActor () -> Void = {},
+        quickCapture: @escaping @MainActor () -> Void = {},
+        undoCapture: @escaping @MainActor () -> Void = {},
         quit: @escaping @MainActor () -> Void,
         state: @escaping @MainActor () -> MenuState
     ) {
@@ -83,6 +107,10 @@ public struct MenuActions {
         self.copyUntyped = copyUntyped
         self.setPillAlwaysShown = setPillAlwaysShown
         self.setStartsAtLogin = setStartsAtLogin
+        self.showGuide = showGuide
+        self.endAvatarSession = endAvatarSession
+        self.quickCapture = quickCapture
+        self.undoCapture = undoCapture
         self.quit = quit
         self.state = state
     }
@@ -98,6 +126,9 @@ public final class MenuBar {
     private let item: NSStatusItem
     private let balloon = Balloon()
     private var images: [InteractionMode: NSImage] = [:]
+    private var mode: InteractionMode?
+    private var avatar: AvatarSessionStatus?
+    private lazy var liveImage = AppLogo.menuBarImage(dot: StatusPill.Colours.live)
 
     public init(hotkeys: MenuHotkeys, actions: MenuActions) {
         menu = StatusMenu(hotkeys: hotkeys, actions: actions)
@@ -110,13 +141,32 @@ public final class MenuBar {
 
     /// The mode in the icon's dot, the tooltip and the menu's status line (Windows' `TrayIcon.Update`).
     public func update(_ mode: InteractionMode) {
+        self.mode = mode
+        menu.showMode(mode)
+        refreshIcon()
+    }
+
+    /// The live avatar session (nil once it ends): a purple dot, the tooltip and the menu say so while it runs.
+    public func showAvatarSession(_ status: AvatarSessionStatus?) {
+        avatar = status
+        menu.showAvatarSession(status)
+        refreshIcon()
+    }
+
+    private func refreshIcon() {
+        if let avatar {
+            item.button?.image = liveImage
+            item.button?.toolTip = "Voice Assistant — Live avatar session · \(avatar.label)"
+            return
+        }
+
+        guard let mode else { return }
         if images[mode] == nil {
             images[mode] = AppLogo.menuBarImage(dot: Self.dot(mode))
         }
 
         item.button?.image = images[mode]
         item.button?.toolTip = "Voice Assistant — \(StatusMenu.label(mode))"
-        menu.showMode(mode)
     }
 
     /// A short message by the icon for 4 seconds (Windows' `ShowBalloon`), with a warning sign unless `warning` is
@@ -144,7 +194,8 @@ public final class MenuBar {
     }
 }
 
-/// The menu (Windows' tray menu, `TrayIcon`): open the window or the idea board; the status (with a warning under it
+/// The menu (Windows' tray menu, `TrayIcon`): open the window or the idea board, Quick capture… and, for 10 seconds
+/// after a capture, Undo last capture; the status (with a warning under it
 /// while ThumbFree runs too) and pausing or starting listening; pasting the last dictation; the dictation language;
 /// copying the text that wasn't typed, while there's some; what you can say, Settings, the pill and starting at login;
 /// and Quit. The hotkeys show as macOS shows shortcuts; ⌘, and ⌘Q are the Mac's for Settings and Quit. Built apart
@@ -154,8 +205,13 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     public let menu = NSMenu()
 
     let openApp = NSMenuItem()
+    let liveAvatar = NSMenuItem()
     let ideaBoard = NSMenuItem()
+    let quickCapture = NSMenuItem()
+    let undoCapture = NSMenuItem()
     let statusLine = NSMenuItem()
+    let liveLine = NSMenuItem()
+    let endSession = NSMenuItem()
     let noteLine = NSMenuItem()
     let toggle = NSMenuItem()
     let pasteLast = NSMenuItem()
@@ -165,6 +221,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     let hinglishAccurate = NSMenuItem()
     let copyUntyped = NSMenuItem()
     let whatYouCanSay = NSMenuItem()
+    let guide = NSMenuItem()
     let settings = NSMenuItem()
     let showPill = NSMenuItem()
     let startAtLogin = NSMenuItem()
@@ -183,8 +240,17 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         openApp.attributedTitle = NSAttributedString(
             string: openApp.title,
             attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)])
+        set(liveAvatar, "Live avatar") { [weak self] in self?.actions.open(.avatar) }
         set(ideaBoard, "Idea board") { [weak self] in self?.actions.open(.ideas) }
+        set(quickCapture, "Quick capture…") { [weak self] in self?.actions.quickCapture() }
+        quickCapture.title += Self.show(hotkeys.quickCapture, on: quickCapture)
+        set(undoCapture, "Undo last capture") { [weak self] in self?.actions.undoCapture() }
+        undoCapture.isHidden = true
         set(statusLine, "Starting…")
+        set(liveLine, "")
+        liveLine.isHidden = true
+        set(endSession, "End live session") { [weak self] in self?.actions.endAvatarSession() }
+        endSession.isHidden = true
         set(noteLine, "")
         noteLine.isHidden = true
         set(toggle, "Start listening") { [weak self] in self?.actions.toggleListening() }
@@ -213,6 +279,7 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         language.isEnabled = true
         set(copyUntyped, "Copy text that wasn't typed") { [weak self] in self?.actions.copyUntyped() }
         set(whatYouCanSay, "What you can say") { [weak self] in self?.actions.open(.help) }
+        set(guide, "Show the guide again") { [weak self] in self?.actions.showGuide() }
         set(settings, "Settings…") { [weak self] in self?.actions.open(.settings) }
         settings.keyEquivalent = ","
         settings.keyEquivalentModifierMask = [.command]
@@ -230,8 +297,10 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         for item in [
-            openApp, ideaBoard, NSMenuItem.separator(), statusLine, noteLine, toggle, pasteLast, language, copyUntyped,
-            NSMenuItem.separator(), whatYouCanSay, settings, showPill, startAtLogin, NSMenuItem.separator(), quit,
+            openApp, liveAvatar, ideaBoard, quickCapture, undoCapture, NSMenuItem.separator(), liveLine, endSession, statusLine, noteLine, toggle,
+            pasteLast, language,
+            copyUntyped, NSMenuItem.separator(), whatYouCanSay, guide, settings, showPill, startAtLogin,
+            NSMenuItem.separator(), quit,
         ] {
             menu.addItem(item)
         }
@@ -246,6 +315,14 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
         toggle.title = action + toggleSuffix
     }
 
+    /// The live avatar session above the status line, with "End live session", while it runs; nil hides both.
+    public func showAvatarSession(_ status: AvatarSessionStatus?) {
+        liveLine.title = status.map { "Live avatar session · \($0.label)" } ?? ""
+        liveLine.isHidden = status == nil
+        endSession.isHidden = status == nil
+        liveAvatar.state = status == nil ? .off : .on
+    }
+
     /// A warning under the status line while it holds, as ThumbFree's menu shows that Jarvis runs too: that ThumbFree
     /// runs too, with the same key. Nil hides it.
     public func showNote(_ note: String?) {
@@ -256,12 +333,20 @@ public final class StatusMenu: NSObject, NSMenuDelegate {
     /// Brings the menu up to date before it opens (Windows' `menu.Opening`): the ticks, and the text that wasn't typed.
     public func prepare() {
         let state = actions.state()
+        showPill.title = state.glassEnabled ? StatusPill.expandedGlassTitle : "Always show status pill"
         showPill.state = state.pillAlwaysShown ? .on : .off
         startAtLogin.state = state.startsAtLogin ? .on : .off
         english.state = state.hinglish ? .off : .on
         hinglish.state = state.hinglish && !state.accurate ? .on : .off
         hinglishAccurate.state = state.hinglish && state.accurate ? .on : .off
         copyUntyped.isHidden = !state.hasUntypedText
+        undoCapture.isHidden = state.lastCapture == nil
+        undoCapture.title = state.lastCapture.map { "Undo last capture (“\(Self.short($0))”)" } ?? "Undo last capture"
+    }
+
+    /// A capture's words, cut to fit a menu item.
+    private static func short(_ text: String) -> String {
+        text.count <= 32 ? text : String(text.prefix(31)) + "…"
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {

@@ -12,15 +12,34 @@ public protocol AssistantControls {
     var hinglishAccurate: Bool { get }
     /// Pauses listening, or starts it.
     func toggleListening()
+    /// Suspends background wake-word listening while a full-duplex Live Avatar session owns the microphone.
+    func suspendForAvatar() async
+    /// Restores background wake-word listening if `suspendForAvatar()` paused it.
+    func resumeAfterAvatar() async
+    /// Whether the dictation key is recording right now, readable from any thread.
+    func dictationGate() -> @Sendable () -> Bool
+    /// Runs a request said to the live avatar as a Jarvis command (`AssistantHost.runAvatarRequest`).
+    func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome?
+    /// Jarvis waits for an answer to a question asked during an avatar request.
+    func avatarAwaitingAnswer() -> Bool
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     /// Forgets the rephrasings and favourite apps it learned.
     func forgetLearned()
+}
+
+public extension AssistantControls {
+    func suspendForAvatar() async {}
+    func resumeAfterAvatar() async {}
+    func dictationGate() -> @Sendable () -> Bool { { false } }
+    func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome? { nil }
+    func avatarAwaitingAnswer() -> Bool { false }
 }
 
 /// The AI brain as Settings shows and drives it: members of the same names as the assistant's brain (`LlamaBrain`,
 /// with its files' `folder` and `missingBytes`). `MainWindow.brainChanged()` tells the window when its status changes.
 public protocol BrainControls {
     var status: BrainStatus { get }
+    var modelName: String { get }
     /// The download can start: this Mac can run the brain, something is missing, and no download is running.
     var canDownload: Bool { get }
     /// Where its files go.
@@ -32,6 +51,10 @@ public protocol BrainControls {
     func startDownload() -> Task<Void, Never>
     /// Stops the download; the next one carries on where it stopped.
     func cancelDownload()
+}
+
+extension BrainControls {
+    public var modelName: String { BrainFiles.modelName }
 }
 
 /// "Start when I log in" (Windows' `StartupRegistration`): Voice Assistant as a login item, switched on or off at once.

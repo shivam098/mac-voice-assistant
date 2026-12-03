@@ -147,6 +147,16 @@ public enum ReminderTime {
         return (task, dayOffset == nil && result <= now ? result.addingTimeInterval(86_400) : result)
     }
 
+    /// A reminder's time as Jarvis reads it back: "Thu 4 Dec, 5:00 PM", in English, on `timeZone`'s wall clock. Said
+    /// in full, never "tomorrow", so a misheard day shows at once.
+    public static func describe(_ date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "EEE d MMM, h:mm a"
+        return formatter.string(from: date)
+    }
+
     /// A wall-clock time on a day (days since 1970-01-01) in `zone`. The offset is the one in force then, so a reminder
     /// past a daylight-saving change still fires at the time said.
     private static func at(_ day: Int64, _ hour: Int, _ minute: Int, in zone: TimeZone) -> Date {

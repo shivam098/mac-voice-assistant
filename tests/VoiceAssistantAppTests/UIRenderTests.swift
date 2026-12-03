@@ -15,6 +15,10 @@ final class UIRenderTests: XCTestCase {
         var states: [(String, StatusPill.Model)] = [("pill-01-starting", pill)]
         pill.showMode(.standby)
         states.append(("pill-02-waiting-for-hey-jarvis", pill))
+        var bilingual = pill
+        bilingual.keyName = "Right Option"
+        bilingual.setDictationLanguage(hinglish: true, accurate: true)
+        states.append(("pill-02b-standby-hi-en-accurate", bilingual))
         pill.showMode(.standby, activity: "Hearing you…")
         states.append(("pill-03-hearing-you", pill))
         pill.showMode(.command)
@@ -70,10 +74,100 @@ final class UIRenderTests: XCTestCase {
     }
 
     @MainActor
+    func testGlassIsAbsentInStandbyAndAttachedWhileActive() async throws {
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        for (name, cutout, awake, recording, scheme) in [
+            ("glass-standby", true, false, false, ColorScheme.light), ("glass-listening", true, true, false, .light),
+            ("glass-listening-dark", true, true, false, .dark), ("glass-dictation", true, false, true, .dark),
+            ("glass-no-cutout", false, true, false, .light),
+        ] {
+            var model = StatusPill.Model(keyName: "Right Option", minimized: true)
+            model.showMode(.standby)
+            if awake { model.woke() }
+            if recording {
+                model.showMode(.standby, activity: StatusPill.listening)
+                model.showInputLevel(0.7) { 0.5 }
+                model.showPreview("A few words from the microphone.")
+            }
+            let layout = WakeNotchLayout(screen: CGRect(x: 0, y: 0, width: 400, height: 200), visibleTop: 168,
+                                         topInset: cutout ? 32 : 0,
+                                         left: CGRect(x: 0, y: 168, width: 107.5, height: 32),
+                                         right: CGRect(x: 292.5, y: 168, width: 107.5, height: 32))
+            let sample = VStack(spacing: 0) {
+                if cutout {
+                    RoundedRectangle(cornerRadius: 8).fill(.black).frame(width: layout.neckWidth, height: 40)
+                        .frame(height: 32, alignment: .bottom).clipped()
+                } else {
+                    Rectangle().fill(.white.opacity(0.20)).frame(height: 22)
+                }
+                StatusPill.Content(model: model, surface: model.surface(glassEnabled: true, canWake: true),
+                                   neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                                   languageHelp: "", wake: {}, minimize: {}, pause: {})
+            }
+            .environment(\.colorScheme, scheme)
+            .frame(width: 400, height: 150, alignment: .top)
+            .background(LinearGradient(colors: [Color(red: 0.18, green: 0.28, blue: 0.48),
+                                                Color(red: 0.69, green: 0.53, blue: 0.57)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(sample, name, scheme: scheme)
+            } else {
+                Renderer.render(sample, name)
+            }
+        }
+    }
+
+    /// The notch during a live avatar session: listening with the meter, thinking with the words heard and who's
+    /// answering, speaking with the reply's start, and waiting for "Hey Jarvis"; each with the stop button.
+    @MainActor
+    func testTheNotchDuringALiveAvatarSession() async throws {
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        let statuses: [(String, AvatarSessionStatus)] = [
+            ("glass-live-1-listening", AvatarSessionStatus(phase: .listening, level: 0.6)),
+            ("glass-live-2-thinking", AvatarSessionStatus(
+                phase: .thinking, detail: "Can you open VS Code for me?", source: "Local brain")),
+            ("glass-live-3-speaking", AvatarSessionStatus(
+                phase: .speaking, detail: "Sure, opening Visual Studio Code now.", level: 0.7)),
+            ("glass-live-4-waiting-for-hey-jarvis", AvatarSessionStatus(phase: .waitingForWake)),
+        ]
+        for (name, status) in statuses {
+            var model = StatusPill.Model(keyName: "Right Option", minimized: true)
+            model.showMode(.paused)
+            model.showAvatarSession(status) { 0.5 }
+            let layout = WakeNotchLayout(screen: CGRect(x: 0, y: 0, width: 440, height: 200), visibleTop: 168,
+                                         topInset: 32,
+                                         left: CGRect(x: 0, y: 168, width: 127.5, height: 32),
+                                         right: CGRect(x: 312.5, y: 168, width: 127.5, height: 32))
+            let sample = VStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 8).fill(.black).frame(width: layout.neckWidth, height: 40)
+                    .frame(height: 32, alignment: .bottom).clipped()
+                StatusPill.Content(model: model, surface: model.surface(glassEnabled: true, canWake: true),
+                                   neckWidth: layout.neckWidth, widthLimit: layout.widthLimit,
+                                   languageHelp: "", wake: {}, minimize: {}, pause: {}, endAvatar: {})
+            }
+            .environment(\.colorScheme, .dark)
+            .frame(width: 440, height: 150, alignment: .top)
+            .background(LinearGradient(colors: [Color(red: 0.18, green: 0.28, blue: 0.48),
+                                                Color(red: 0.69, green: 0.53, blue: 0.57)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(sample, name, scheme: .dark)
+            } else {
+                Renderer.render(sample, name)
+            }
+        }
+    }
+
+    @MainActor
     func testTheMenuAndTheMenuBarIcon() {
         let recorder = MenuRecorder()
         recorder.state = MenuState(
-            hinglish: true, accurate: false, pillAlwaysShown: true, startsAtLogin: true, hasUntypedText: true)
+            hinglish: true, accurate: false, pillAlwaysShown: true, startsAtLogin: true, hasUntypedText: true,
+            lastCapture: "Book Goa flights")
         let menu = StatusMenu(hotkeys: MenuHotkeys(), actions: recorder.actions)
         menu.showMode(.standby)
         menu.prepare()
@@ -103,6 +197,49 @@ final class UIRenderTests: XCTestCase {
             "reminders-3-cards")
     }
 
+    /// Quick Entry over a desktop: empty, filled in with a time it read ("Fri 4 Dec, 5:00 PM"), with words that
+    /// aren't a time, and in Dark appearance. On macOS 26 and later its Liquid Glass is captured as the screen shows it.
+    @MainActor
+    func testQuickEntry() async throws {
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let drafts: [(String, QuickEntryDraft, ColorScheme)] = [
+            ("quick-entry-1-empty", QuickEntryDraft(), .light),
+            ("quick-entry-2-reminder",
+             QuickEntryDraft(
+                 title: "Book Goa flights", notes: "Window seats, back on Sunday evening", when: "tomorrow 5 pm",
+                 kind: .task), .light),
+            ("quick-entry-3-not-a-time", QuickEntryDraft(title: "Pricing ideas", when: "whenever", kind: .brainstorm),
+             .light),
+            ("quick-entry-4-dark", QuickEntryDraft(title: "A voice game for kids", kind: .idea), .dark),
+        ]
+        for (name, draft, scheme) in drafts {
+            let model = QuickEntryModel(clock: { now }, timeZone: india)
+            model.draft = draft
+            let scene = QuickEntryView(model: model)
+                .padding(40)
+                .background(LinearGradient(
+                    colors: [Color(red: 0.18, green: 0.28, blue: 0.48), Color(red: 0.69, green: 0.53, blue: 0.57)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .environment(\.colorScheme, scheme)
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(scene, name, scheme: scheme)
+            } else {
+                Renderer.render(scene, name)
+            }
+        }
+    }
+
+    /// Learning from corrections: the card asking to add a word fixed by hand, on a light backdrop.
+    @MainActor
+    func testTheCardAskingToAddAWordFixedByHand() {
+        let suggestion = WordSuggestion(heard: "kubernetis", word: "Kubernetes")
+        Renderer.render(
+            Self.backdrop(WordSuggestionCard(suggestion: suggestion, answer: { _ in })), "word-suggestion-card")
+    }
+
     @MainActor
     func testTheBalloonTheThemeAndTheLogo() {
         Renderer.render(
@@ -123,15 +260,17 @@ final class UIRenderTests: XCTestCase {
             "logo")
     }
 
-    /// The pill over a light backdrop, as on a desktop.
+    /// The real panel directly beneath a 185-point camera cutout, on a contrasting desktop.
     @MainActor
     private static func pillScene(_ model: StatusPill.Model) -> some View {
-        StatusPill.Content(display: model.display, languageHelp: "", minimize: {})
-            .padding(20)
-            .background(
-                LinearGradient(
-                    colors: [Color(white: 0.93), Color(white: 0.62)], startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
+        VStack(spacing: 0) {
+            Rectangle().fill(.black).frame(width: 185, height: 30)
+            StatusPill.Content(model: model, surface: .plain, neckWidth: 185, widthLimit: 560,
+                               languageHelp: "", wake: nil, minimize: {})
+        }
+        .frame(width: 600, height: 160, alignment: .top)
+        .background(LinearGradient(colors: [Color(white: 0.82), Color(white: 0.52)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 
     @MainActor

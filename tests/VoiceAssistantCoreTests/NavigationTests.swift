@@ -347,6 +347,19 @@ final class NavigationTests: XCTestCase {
         }
     }
 
+    func testNamedBrowserIsNotPartOfTheAppOrPageName() {
+        let phrase = "Hey Jarvis, open Instagram in Brave browser."
+        let parsed = CommandParser(keys: .mac).parse(phrase, .standby)
+        XCTAssertTrue(parsed.wokeUp)
+        XCTAssertEqual([VoiceCommand(.openInNewTab, "instagram", browser: .brave)], parsed.commands)
+        XCTAssertEqual(VoiceCommand(.openInNewTab, "github.com/MyProject", browser: .chrome),
+                       one("Open github.com/MyProject in a new tab using Google Chrome."))
+        XCTAssertEqual(VoiceCommand(.openInNewTab, "github.com", browser: .safari),
+                       one("Please go to github dot com in Safari."))
+        XCTAssertEqual(phrase.replacingOccurrences(of: "Hey Jarvis, ", with: ""),
+                       CommandParser().parse("open Instagram in Brave browser.", .dictation).dictationText)
+    }
+
     func testTypingInTheSecondTabSelectsTheTabThatIsOpen() {
         let phrases =
             ["Start typing in the second tab.", "Open the second tab and start typing.", "Open the second tab to type."]
@@ -641,11 +654,15 @@ final class NavigationTests: XCTestCase {
 
     func testDestructiveClickWaitsForYes() async throws {
         addDeleteSession()
+        let clicked = Recorder<ScreenRect>()
+        controller.onClicked = clicked.add
         try await say("Click delete session.")
         XCTAssertEqual([], desktop.actions)
+        XCTAssertEqual(clicked.all, [], "a confirmation outline is not a click")
         XCTAssertTrue(NetText.containsOrdinalIgnoreCase(statuses.last?.message ?? "", "say “yes”"))
         try await say("Yes.")
         XCTAssertEqual(["click:50"], desktop.actions)
+        XCTAssertEqual(clicked.all, [rect(900, 400)])
     }
 
     func testDestructiveClickIsDroppedOnNoOrAnotherCommand() async throws {
@@ -658,10 +675,13 @@ final class NavigationTests: XCTestCase {
 
     func testClickRefusesWhenFocusMovedBeforeConfirmation() async throws {
         addDeleteSession()
+        let clicked = Recorder<ScreenRect>()
+        controller.onClicked = clicked.add
         try await say("Click delete session.")
         desktop.foreground = chrome
         try await say("Yes.")
         XCTAssertEqual([], desktop.actions)
+        XCTAssertTrue(clicked.all.isEmpty)
     }
 
     func testGoToAButtonNameClicksItWhenNoAppOrTabMatches() async throws {

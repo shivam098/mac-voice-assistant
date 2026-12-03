@@ -90,6 +90,83 @@ final class StatusPillTests: XCTestCase {
         XCTAssertFalse(pill.isShown)
     }
 
+    /// A live avatar session keeps the glass on screen, even with the wake word paused and the pill minimized, and says
+    /// what it's doing; a dictation still takes the pill over while it records; the glass goes with the session.
+    func testALiveAvatarSessionShowsInTheNotchUntilItEnds() {
+        var pill = StatusPill.Model(minimized: true)
+        pill.showMode(.paused)
+        func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
+        XCTAssertEqual(surface(), .hidden)
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .listening, level: 0.6), jitter: { 0.5 })
+        XCTAssertEqual(surface(), .glass)
+        XCTAssertTrue(pill.isShown)
+        XCTAssertEqual(pill.display.mode, "Live · Listening")
+        XCTAssertNotNil(pill.display.bars, "the level meter moves with your voice")
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .thinking, detail: "open VS Code", source: "Local brain"))
+        XCTAssertEqual(pill.display.mode, "Live · Thinking · Local brain")
+        XCTAssertEqual(pill.display.preview, "open VS Code")
+        XCTAssertTrue(pill.display.dotPulses)
+
+        pill.showAvatarSession(AvatarSessionStatus(phase: .waitingForWake))
+        XCTAssertEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk")
+
+        pill.showMode(.paused, activity: StatusPill.listening)
+        pill.showInputLevel(0.9) { 0.5 }
+        let dictationBars = pill.display.bars
+        pill.showAvatarSession(AvatarSessionStatus(phase: .listening, level: 0))
+        XCTAssertEqual(pill.display.bars, dictationBars, "the session's meter doesn't overwrite a dictation's")
+        pill.showAvatarSession(AvatarSessionStatus(phase: .waitingForWake))
+        XCTAssertNotEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk", "a dictation takes the pill over")
+        pill.showMode(.paused)
+        XCTAssertEqual(pill.display.mode, "Live · Say “Hey Jarvis” to talk")
+
+        pill.showAvatarSession(nil)
+        XCTAssertEqual(surface(), .hidden)
+        XCTAssertFalse(pill.isShown)
+    }
+
+    func testGlassRequiresAnInteractionNotBackgroundSpeechOrAStatusMessage() {
+        var pill = StatusPill.Model(keyName: "Right Option")
+        func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
+        XCTAssertEqual(surface(), .hidden)
+        pill.showMode(.standby, activity: "Hearing you…")
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showMode(.standby, activity: StatusPill.transcribing)
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showStatus(AssistantStatus(mode: .standby, kind: .warning, message: "Say the wake word first."))
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.woke()
+        XCTAssertEqual(surface(), .glass)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .info, message: "Thinking…"))
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.dictation)
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.standby)
+        XCTAssertEqual(surface(), .wakeTarget)
+        pill.showMode(.paused, activity: StatusPill.listening)
+        XCTAssertEqual(surface(), .glass, "a deliberate key recording works even with the wake word paused")
+        pill.showMode(.paused, activity: StatusPill.transcribing)
+        XCTAssertEqual(surface(), .glass)
+        pill.showMode(.paused)
+        XCTAssertEqual(surface(), .hidden)
+
+        var alwaysListening = StatusPill.Model(commandModeIsIdle: true)
+        alwaysListening.showMode(.command)
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden)
+        alwaysListening.showMode(.command, activity: "Hearing you…")
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .glass)
+        alwaysListening.showMode(.command)
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden)
+        alwaysListening.woke()
+        alwaysListening.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened Notes.", heard: "open Notes"))
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .glass)
+        alwaysListening.fadeStatus()
+        XCTAssertEqual(alwaysListening.surface(glassEnabled: true, canWake: false), .hidden,
+                       "an optional wake phrase must not pin the glass in always-listening mode")
+    }
+
     func testADictationShowsTheLevelMeterAndHowToFinish() throws {
         var pill = StatusPill.Model()
         pill.showMode(.standby, activity: StatusPill.listening)
@@ -97,7 +174,7 @@ final class StatusPillTests: XCTestCase {
         XCTAssertEqual(display.mode, "Listening…")
         XCTAssertNil(display.dot, "the meter takes the dot's place")
         XCTAssertEqual(display.bars, [4, 4, 4, 4, 4])
-        XCTAssertEqual(display.hint, "Fn to finish · Esc to cancel")
+        XCTAssertEqual(display.hint, "0:00 · Fn to finish · Esc to cancel")
 
         pill.showInputLevel(0.5) { 0.5 }
         XCTAssertEqual(pill.level, 0.5, accuracy: 1e-9)
@@ -117,6 +194,30 @@ final class StatusPillTests: XCTestCase {
         XCTAssertEqual(pill.level, 1, accuracy: 1e-9)
         pill.showMode(.standby, activity: StatusPill.listening)
         XCTAssertEqual(pill.level, 0)
+    }
+
+    /// The recording's time counts up only while it records, and starts again at 0 with the next recording.
+    func testTheRecordingsTimeShowsWhileItRecords() {
+        var pill = StatusPill.Model(keyName: "Right Option")
+        pill.showMode(.standby, activity: StatusPill.listening)
+        for _ in 0..<7 {
+            pill.advanceListeningTime()
+        }
+
+        XCTAssertEqual(pill.display.hint, "0:07 · Right Option to finish · Esc to cancel")
+        for _ in 0..<58 {
+            pill.advanceListeningTime()
+        }
+
+        XCTAssertEqual(pill.display.hint, "1:05 · Right Option to finish · Esc to cancel")
+        pill.showMode(.standby, activity: StatusPill.transcribing)
+        pill.advanceListeningTime()
+        XCTAssertNil(pill.display.hint)
+        XCTAssertEqual(pill.listeningSeconds, 65)
+
+        pill.showMode(.standby, activity: StatusPill.listening)
+        XCTAssertEqual(pill.display.hint, "0:00 · Right Option to finish · Esc to cancel")
+        XCTAssertEqual(StatusPill.Model.elapsed(600), "10:00")
     }
 
     func testTranscribingAnimatesAndKeepsTheWordsHeardDimmedUntilTheTextIsTyped() {

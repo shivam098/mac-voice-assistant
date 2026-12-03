@@ -55,7 +55,8 @@ lines starting `#` are skipped.
 |---|---|
 | `listen` | Starts listening: standby, or command mode when the wake word is off. |
 | `say: <transcript>` | As if Whisper heard it, with confidence 0.9, through the host's work queue as speech goes. |
-| `ptt: <transcript>` | As if dictated with the dictation key (Fn): typed where the cursor is. |
+| `avatar: <request>` | As if said to the live avatar's local voice: run as a Jarvis command (planned by the AI brain when it sounds like an action); records `done(…)`, `failed(…)` or `notACommand`. |
+| `ptt: <transcript>` | As if dictated with the dictation key (Fn): typed where the cursor is, or, when it asks to rewrite the selected text and some is selected, the selection rewritten by the AI brain. |
 | `wait <ms>` | Waits. |
 | `fg` | Records the bundle identifier of the app with the keyboard focus. |
 | `read` | Records the focused element's Accessibility role, its text's length and a hash of it, never the text. |
@@ -64,6 +65,10 @@ lines starting `#` are skipped.
 | `expecttitle: <text>` | PASS when the front window's title contains `<text>`; the title isn't written. |
 | `expectfocus: <name>` | PASS when the focused control's accessible name contains `<name>` (`describeFocus`). |
 | `expectboard: <list> <text>` | PASS when the self-test's own idea board has that note in that list (Ideas, Todo…). |
+| `expectnote: <text> \| <key>=<value> …` | PASS when the board's newest note with exactly that text has every property given, each after a `\|`: `list` (Ideas, Todo…), `stage` (inbox, today, anytime, someday, archived), `due` (`none`, or a board time, below), `source` (voice, dictation, typed, quickEntry), `transcript` and `done` (yes or no). A FAIL names each property that differs with the note's value (`FAIL: board note differs: stage=today, due=none (notes=3)`), or says there's no such note. |
+| `expectnotes: <n>` | PASS when the board has exactly `<n>` notes: what an undo removed is checked this way. |
+| `quickentry: <title> [\| when=<words>] [\| kind=idea\|brainstorm\|task] [\| notes=<text>] [\| today]` | Saves on the board as Quick Entry's ⏎ does (⌘⏎ with `today`), with its status line; `quick entry: not saved` when it can't be (no title, a "When?" that isn't a time or has passed). The panel itself isn't shown. |
+| `clockat: <time>` or `clockat: real` | Sets the board's clock, which its notes and the reminder times voice commands read use, to a board time; it runs on from there. `real` puts the Mac's clock back. Awake and listening times keep the Mac's clock. |
 | `expectchoices: <n>` | PASS when exactly `<n>` numbers show (0: none). The Mac's own. |
 | `expectchoice: <name>` | PASS when a number shows on something whose name contains `<name>`; the names aren't written. The Mac's own. |
 | `insert Paste` or `insert Type` | Switches how text goes in: pasted, or typed with key events (`insertMethod`). |
@@ -72,6 +77,11 @@ lines starting `#` are skipped.
 | `brainwait <seconds>` | Loads the AI brain if needed and waits until it's ready; records its state. |
 | `stoponfail` | From here, stops at the first FAIL, so nothing is typed into the wrong window. |
 | `typing <chunk> <delay>` | Windows' key typing speed: read, and ignored on the Mac. |
+
+A board time is `HH:mm` (that time on the board's day), `+<days> HH:mm` (`-1` is the day before) or
+`yyyy-MM-dd HH:mm`, on the Mac's time zone. `clockat: 2026-12-07 19:00` makes a script's reminder read-backs and due
+times the same whenever it runs; `clockat: 07:00` after it is that Monday morning. The board's lines take their key
+words and values in any case; one they can't read ends the script (`!! FormatException: …`).
 
 `expect` and `expectvalue` compare exactly, case and all; `expecttitle`, `expectfocus` and `expectchoice` ignore case,
 as on Windows. Typed text goes through the dictation formatter as it would when spoken, so `say: hello there.` types
@@ -95,6 +105,9 @@ leaves what it did, and once more whole at the end.
 | `   PASS: …` and `   FAIL: …` | A check, with lengths but never the text. |
 | `   clipboard fingerprint: formats=[…] textHash=<hex> len=<n>` | `clipboard`. |
 | `   brain download: ok` or `failed`, `   brain: <state>` | `braindownload` and `brainwait`. |
+| `   board: weekly review requested`, `   board: show <list or board> requested` | A command asked to open the weekly review or the board (no UI opens in a self-test). |
+| `   board clock: <time>` | `clockat`. |
+| `   quick entry: not saved` | `quickentry` couldn't save. |
 | `!! stopped after a failed check` | `stoponfail` stopped the run. |
 | `!! <error>: <message>` | The script stopped on an error, such as a number that isn't one. |
 | `!! missing permissions: …` | Accessibility isn't allowed; nothing ran. |

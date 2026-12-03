@@ -40,6 +40,11 @@ final class FloatingPanel: NSPanel {
     /// A panel showing `content`, whose buttons work on the first click. The panel is sized by its owner (`size(of:)`),
     /// not by the content.
     static func make<Content: View>(_ content: FirstClickHostingView<Content>) -> FloatingPanel {
+        content.sizingOptions = []
+        return make(view: content)
+    }
+
+    static func make(view: NSView) -> FloatingPanel {
         let panel = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered, defer: true)
@@ -57,8 +62,7 @@ final class FloatingPanel: NSPanel {
         panel.hasShadow = false
         panel.animationBehavior = .none
         panel.appearance = Theme.appearance
-        content.sizingOptions = []
-        panel.contentView = content
+        panel.contentView = view
         return panel
     }
 

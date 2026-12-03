@@ -79,11 +79,22 @@ public enum CommandKind: Sendable {
 
     /// "open Notepad in a new window": a new window of the app, else the page as for `openInNewTab`.
     case openInNewWindow
+
+    /// "make this more formal", "fix the grammar": the AI brain rewrites the selected text as `argument` says
+    /// (`RewriteGrammar`). The Mac's addition.
+    case rewrite
+}
+
+public enum WebBrowser: String, CaseIterable, Sendable {
+    case brave = "Brave", chrome = "Chrome", edge = "Edge", firefox = "Firefox", safari = "Safari"
 }
 
 public struct VoiceCommand: Hashable, Sendable {
     public var kind: CommandKind
     public var argument: String?
+
+    /// An explicitly requested destination for a web page; nil preserves foreground/default browser selection.
+    public var browser: WebBrowser?
 
     /// For `selectTab`, `click` and `focusField`.
     public var target: ElementTarget?
@@ -99,13 +110,15 @@ public struct VoiceCommand: Hashable, Sendable {
         _ argument: String? = nil,
         target: ElementTarget? = nil,
         edit: TextEdit? = nil,
-        board: BoardIntent? = nil
+        board: BoardIntent? = nil,
+        browser: WebBrowser? = nil
     ) {
         self.kind = kind
         self.argument = argument
         self.target = target
         self.edit = edit
         self.board = board
+        self.browser = browser
     }
 }
 
@@ -460,6 +473,19 @@ public final class CommandParser {
         }
     }
 
+    /// What was said after the wake word or the command prefix, as transcribed (capitals and punctuation kept); all
+    /// of it when neither starts it. For follow-ups the controller reads itself ("no, 6 pm" after a reminder).
+    public func addressedText(_ transcript: String?) -> String {
+        let cleaned = TranscriptText.clean(transcript)
+        var normalized = TranscriptText.normalize(cleaned)
+        let before = normalized
+        if !tryStripWakeWord(&normalized) {
+            _ = tryStripPrefix(&normalized)
+        }
+
+        return Self.dropLeadingWords(cleaned, Self.wordCount(before) - Self.wordCount(normalized))
+    }
+
     /// A cheap check in standby: could this rough transcript hold the wake word? Lenient on purpose (a false yes only
     /// costs a full transcription; a false no ignores the user): any word, or two neighbouring words joined, within a
     /// small edit distance of a wake word's name ("jarvis", "jervis", "jar vis", "jarvi").
@@ -611,6 +637,10 @@ public final class CommandParser {
             return [edit]
         }
 
+        if let instruction = RewriteGrammar.match(n) {
+            return [VoiceCommand(.rewrite, instruction)]
+        }
+
         for prefix in ["search for ", "search the web for ", "search google for ", "google ", "look up ", "search "]
         where DotNet.startsWith(n, prefix) && n.utf16.count > prefix.utf16.count {
             var query = DotNet.trim(DotNet.dropPrefix(n, prefix))
@@ -645,8 +675,8 @@ public final class CommandParser {
         return nil
     }
 
-    /// "up a new notepad window" is "notepad".
-    static func cleanAppName(_ app: String) -> String {
+    /// "up a new notepad window" is "notepad" (`app` normalized: `TranscriptText.normalize`).
+    public static func cleanAppName(_ app: String) -> String {
         var app = app
         for article in ["up ", "the ", "my ", "a ", "an ", "new ", "a new ", "another "]
         where DotNet.startsWith(app, article) {
@@ -658,6 +688,74 @@ public final class CommandParser {
         }
 
         return simplify(DotNet.trim(app))
+    }
+
+    /// Applies only the *trailing* normalization that `parse` + `matchApp` apply to the tail of an app argument,
+    /// returning `(tailNormalized, strippedChainedStartTyping)` without stripping leading articles or prefixes.
+    static func normalizeAppTail(_ text: String, expectsChainedStartTyping: Bool) -> String {
+        func dropPoliteTail(_ s: String) -> String {
+            var current = s
+            var changed: Bool
+            repeat {
+                changed = false
+                for suffix in politeSuffixes where DotNet.endsWith(current, " " + suffix) {
+                    current = DotNet.trimEnd(NetText.dropSuffix(current, " " + suffix))
+                    changed = true
+                }
+            } while changed && !current.isEmpty
+            return current
+        }
+
+        var tail = dropPoliteTail(TranscriptText.normalize(text))
+        if expectsChainedStartTyping {
+            for suffix in chainedStartTyping where DotNet.endsWith(tail, suffix) {
+                tail = DotNet.trim(NetText.dropSuffix(tail, suffix))
+                break
+            }
+        }
+
+        for noise in appNameNoise where DotNet.endsWith(tail, " " + noise) && tail.utf16.count > noise.utf16.count + 1 {
+            tail = NetText.dropSuffix(tail, " " + noise)
+        }
+
+        return dropPoliteTail(DotNet.trim(tail))
+    }
+
+    /// Drops a trailing polite suffix and `chainedStartTyping` phrase from raw text (by normalized word count, like
+    /// `dropLeadingWords`) when `matchApp` already split `.startTyping` into a second command.
+    static func dropTrailingStartTyping(_ raw: String) -> String {
+        var norm = TranscriptText.normalize(raw)
+        let originalWords = wordCount(norm)
+        var changed: Bool
+        repeat {
+            changed = false
+            for suffix in politeSuffixes where DotNet.endsWith(norm, " " + suffix) {
+                norm = DotNet.trimEnd(NetText.dropSuffix(norm, " " + suffix))
+                changed = true
+            }
+        } while changed && !norm.isEmpty
+
+        var matchedTyping = false
+        for suffix in chainedStartTyping where DotNet.endsWith(norm, suffix) {
+            norm = DotNet.trim(NetText.dropSuffix(norm, suffix))
+            matchedTyping = true
+            break
+        }
+
+        guard matchedTyping else { return raw }
+        let dropNormalizedWords = originalWords - wordCount(norm)
+        guard dropNormalizedWords > 0 else { return raw }
+        let tokens = NetText.words(raw)
+        var dropped = 0
+        var keep = tokens.count
+        while keep > 0 && dropped < dropNormalizedWords {
+            keep -= 1
+            dropped += wordCount(TranscriptText.normalize(tokens[keep]))
+        }
+
+        return DotNet.trimEnd(
+            tokens[..<keep].joined(separator: " "),
+            [",", ";", ":", ".", "!", "?", "-", "\u{2013}", "\u{2014}", "\u{2026}", " "])
     }
 
     /// "go to the search box", "click on the search bar", "search box", "focus search" …

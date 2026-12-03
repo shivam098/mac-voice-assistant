@@ -13,6 +13,8 @@ import VoiceAssistantCore
 public final class LlamaBrain: BrainModel, @unchecked Sendable {
     public let files: BrainFiles
 
+    public var modelName: String { files.displayName }
+
     /// Seconds unused before the model is unloaded, to load again on the next request (settings.json's
     /// `brainKeepLoadedMinutes` × 60, an hour by default). 0 keeps it loaded.
     public let keepLoaded: TimeInterval
@@ -192,6 +194,59 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         return try await send(messages)
     }
 
+    /// The text rewritten as the instruction asks (`BrainModel`): the same model, server and queue as a plan, in free
+    /// text (`RewritePrompt`, no grammar) and with room for a few paragraphs.
+    public func rewrite(_ text: String, as instruction: String) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        let reply: LlamaReply
+        do {
+            reply = try await sendReply(
+                RewritePrompt.messages(text, instruction), grammar: nil, maxTokens: LlamaServerClient.rewriteMaxTokens)
+        } catch LlamaServerError.answered(400) {
+            // llama-server refuses a prompt longer than its context.
+            throw BrainRewriteTooLong()
+        }
+
+        if reply.finishReason == "length" {
+            log(.info, "brain: rewrite cut off at its limit")
+            throw BrainRewriteTooLong()
+        }
+
+        return reply.content
+    }
+
+    /// A free-text reply (`BrainModel`): the same model, server and queue as a plan, without the plan grammar.
+    public func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        return try await sendReply(messages, grammar: nil, maxTokens: maxTokens).content
+    }
+
     /// "Hey Jarvis" on its own (`BrainModel`): a sleeping model starts loading, and fills its prompt cache, while the
     /// request is said instead of after it.
     public func prepare() {
@@ -337,7 +392,7 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             let elapsed = Int(((now() - started) * 1000).rounded())
             log(
                 .info,
-                "brain: \(BrainFiles.modelName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
+                "brain: \(files.displayName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
                     + "\(Self.architecture))")
         } catch is CancellationError {
             stopServer()
@@ -352,11 +407,17 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
     }
 
     private func send(_ messages: [ChatTurn]) async throws -> String {
+        try await sendReply(messages).content
+    }
+
+    private func sendReply(
+        _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens
+    ) async throws -> LlamaReply {
         let (client, server) = lock.withLock { (self.client, self.server) }
         guard let client else { throw BrainError("The AI brain isn't running.") }
         let reply: LlamaReply
         do {
-            reply = try await client.complete(messages)
+            reply = try await client.complete(messages, grammar: grammar, maxTokens: maxTokens)
         } catch let error as LlamaServerError {
             if case .answered(let status) = error {
                 log(.warning, "brain: server answered \(status)")
@@ -381,7 +442,7 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             log(.info, timings.logLine)
         }
 
-        return reply.content
+        return reply
     }
 
     private func warmUpNow() async {

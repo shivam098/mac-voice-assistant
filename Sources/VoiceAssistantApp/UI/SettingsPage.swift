@@ -67,6 +67,9 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var loginProblem: String?
     @Published public private(set) var brainCard: BrainCard
 
+    /// "Show the guide again".
+    public var showGuide: @MainActor () -> Void = {}
+
     private let launch: AppSettings
     private let paths: AppPaths
     private let assistant: AssistantControls
@@ -111,6 +114,20 @@ public final class SettingsModel: ObservableObject {
         }
 
         return index
+    }
+
+    /// A word added to "Words I use often" elsewhere (a correction's Add): the box and what it was last saved as both
+    /// gain it, so a later save of the box keeps it, along with what was edited there.
+    public func addedToWordList(_ word: String) {
+        let index = index("dictationVocabulary")
+        let has = { (text: String) in Self.rows(text).contains { DotNet.equalsOrdinalIgnoreCase($0, word) } }
+        if !has(fields[index].text) {
+            fields[index].text = (Self.rows(fields[index].text) + [word]).joined(separator: "\n")
+        }
+
+        if !has(fields[index].saved) {
+            fields[index].saved = (Self.rows(fields[index].saved) + [word]).joined(separator: "\n")
+        }
     }
 
     /// Reads again what isn't kept in settings.json, as Windows does each time the page shows: "Start when I log in"
@@ -164,6 +181,13 @@ public final class SettingsModel: ObservableObject {
 
         for index in changed {
             fields[index].saved = fields[index].value
+        }
+
+        if changed.contains(index("profession")) {
+            // The role's words went into the word list: the box shows the list as saved.
+            let words = index("dictationVocabulary")
+            fields[words].text = file.dictationVocabulary.joined(separator: "\n")
+            fields[words].saved = fields[words].value
         }
 
         let time = HomeModel.time(clock(), timeZone)
@@ -267,6 +291,32 @@ public final class SettingsModel: ObservableObject {
     /// How text is inserted.
     nonisolated static let insertMethods = ["Paste", "Type"]
 
+    /// Under the English dictation model: what each choice is.
+    nonisolated static let englishDictationHint =
+        "Standard is NVIDIA Parakeet 110M (a \(EnglishDictationModel.standard.downloadSize) download); Accurate is "
+        + "Parakeet 0.6B (\(EnglishDictationModel.accurate.downloadSize); slower, and needs 6 GB+ of memory); Live is "
+        + "Kroko (\(EnglishDictationModel.live.downloadSize)), which hears words as you say them; Whisper small.en is "
+        + "what voice commands use. A model downloads once, in the background, and dictation uses Whisper small.en "
+        + "until it's ready."
+
+    /// What the English dictation model's menu shows for `model`.
+    nonisolated static func englishDictationChoice(_ model: EnglishDictationModel) -> String {
+        model == .whisper ? "Whisper small.en" : model.settingsName
+    }
+
+    /// The English dictation models offered, in the menu's order.
+    nonisolated static let englishDictationChoices = [
+        EnglishDictationModel.standard, .accurate, .live, .whisper,
+    ].map(englishDictationChoice)
+
+    /// The AI brain model tiers offered in Settings.
+    nonisolated static let brainModelChoices = BrainModelTier.allCases.map(\.settingsName)
+
+    /// Under the AI brain model choice: size and memory of each model.
+    nonisolated static let brainModelHint =
+        "Standard is Qwen3 4B (2.2 GB download, ~3 GB memory); Large is Qwen3 8B (4.7 GB download, ~6 GB memory, "
+        + "stronger on unfamiliar apps and pages). Save and restart after switching, then download if needed."
+
     /// Under the hotkeys: how settings.json writes the Mac's keys, and that Windows' three default chords, which a
     /// settings.json copied from Windows holds, mean the Mac's defaults (`AppSettings.macHotkey`), Alt or not.
     nonisolated static let hotkeyHint =
@@ -282,6 +332,8 @@ public final class SettingsModel: ObservableObject {
                 "listenOnStartup", "Start listening for “Hey Jarvis” when the app starts", \.listenOnStartup,
                 settings))
         fields.append(check("soundFeedback", "Short sounds when listening starts and stops", \.soundFeedback, settings))
+        fields.append(check("wakeAndClickEffects", "Show glass notch while active, click to wake, and click ripples",
+                            \.wakeAndClickEffects, settings))
         fields.append(check("learnFromUsage", "Learn my rephrasings and favourite apps", \.learnFromUsage, settings))
 
         fields.append(
@@ -297,11 +349,26 @@ public final class SettingsModel: ObservableObject {
                     settings.dictationKey = rightOption ? FnTapKeys.TapKey.rightOption : FnTapKeys.TapKey.fn
                 }))
         fields.append(
+            Field(
+                "englishDictationModel", "English dictation model", hint: englishDictationHint,
+                .choice(englishDictationChoices),
+                text: englishDictationChoice(settings.englishDictationModel),
+                write: { (settings: inout AppSettings, text: String) in
+                    if let model = EnglishDictationModel.allCases.first(where: { englishDictationChoice($0) == text }) {
+                        settings.englishDictationModel = model
+                    }
+                }))
+        fields.append(
             number(
                 "maxDictationSeconds", "Stop a \(key) dictation by itself after (seconds, 0 = never)",
                 \.maxDictationSeconds, 0...3600, settings,
                 hint: "If you forget to tap \(key) again, the recording is typed after this long so the microphone "
                     + "doesn't stay on (default 600 = 10 minutes)."))
+        fields.append(
+            check(
+                "liveTyping", "Type as I speak: each phrase is typed when I pause", \.liveTyping, settings,
+                hint: "Lists, emails, and dictations into code editors or over selected text are typed when you "
+                    + "finish. Esc stops the dictation; what's typed stays."))
         fields.append(check("livePreview", "Show my words in the status pill while I speak", \.livePreview, settings))
         fields.append(
             check(
@@ -309,6 +376,14 @@ public final class SettingsModel: ObservableObject {
                 \.removeFillerWords, settings))
         fields.append(
             check("spokenPunctuation", "Say punctuation (“comma”, “new line”)", \.spokenPunctuation, settings))
+        fields.append(
+            check(
+                "smartFormatting", "Smart formatting: lay out emails and lists, and “3 pm… actually 4 pm” types “4 pm”",
+                \.smartFormatting, settings))
+        fields.append(
+            check(
+                "casualChatStyle", "Casual style in chat apps: no full stop at the end of a message",
+                \.casualChatStyle, settings))
         let insertMethod = insertMethods.first { DotNet.equalsOrdinalIgnoreCase($0, settings.insertMethod) }
         fields.append(
             Field(
@@ -324,9 +399,13 @@ public final class SettingsModel: ObservableObject {
         fields.append(
             Field(
                 "dictationVocabulary", "Words I use often (one per line)",
-                hint: "Helps the accurate Hindi + English model spell names and jargon.", .lines,
+                hint: "Typed the way you list them when heard nearly right, and a spelling hint for the accurate "
+                    + "Hindi + English model.", .lines,
                 text: settings.dictationVocabulary.joined(separator: "\n"), read: { rows($0).joined(separator: "\n") },
                 write: { settings, text in settings.dictationVocabulary = rows(text) }))
+
+        // After the word list, so a save adds the role's words to the list as it's saved.
+        fields.append(profession(settings))
         fields.append(
             pairs(
                 "replacements", "Personal dictionary (heard = typed, one per line)", \.replacements, settings,
@@ -344,6 +423,8 @@ public final class SettingsModel: ObservableObject {
         fields.append(text("hotkey", "Pause / resume listening hotkey", \.hotkey, settings))
         fields.append(text("pasteLastHotkey", "Paste last dictation hotkey", \.pasteLastHotkey, settings))
         fields.append(
+            text("quickCaptureHotkey", "Quick capture hotkey (opens Quick Entry)", \.quickCaptureHotkey, settings))
+        fields.append(
             text(
                 "dictationLanguageHotkey", "Switch dictation language hotkey", \.dictationLanguageHotkey, settings,
                 hint: hotkeyHint))
@@ -353,19 +434,47 @@ public final class SettingsModel: ObservableObject {
                 "brainEnabled", "Use the AI brain for requests the fixed commands don't know", \.brainEnabled,
                 settings))
         fields.append(
+            Field(
+                "brainModel", "AI brain model", hint: brainModelHint,
+                .choice(brainModelChoices), text: settings.brainModel.settingsName,
+                write: { (settings: inout AppSettings, text: String) in
+                    if let tier = BrainModelTier.parse(text) {
+                        settings.brainModel = tier
+                    }
+                }))
+        fields.append(
             number(
                 "brainKeepLoadedMinutes", "Unload the AI model after this many minutes unused (0 = keep it loaded)",
                 \.brainKeepLoadedMinutes, 0...1440, settings,
                 hint: "While loaded it uses about 3 GB of memory; after unloading, the next request takes about 10 "
                     + "seconds longer."))
+
+        fields.append(
+            check(
+                "weeklyReviewReminder", "Remind me to do the weekly review", \.weeklyReviewReminder, settings,
+                hint: "A card asks once a week; Open board starts the review. You can also say “Hey Jarvis, weekly "
+                    + "review”."))
+        fields.append(
+            Field(
+                "weeklyReviewTime", "When (a day and a time)", hint: "For example Friday 5 PM or Sunday 9:30 AM.", .text,
+                text: settings.weeklyReviewTime, read: { DotNet.trim($0) },
+                write: { (settings: inout AppSettings, text: String) in
+                    guard let time = WeeklyReviewTime.parse(text) else {
+                        throw SettingsProblem(
+                            message: "“When” for the weekly review needs a day and a time, like Friday 5 PM.")
+                    }
+
+                    settings.weeklyReviewTime = time.label
+                }))
         return fields
     }
 
     private nonisolated static func check(
-        _ key: String, _ label: String, _ path: WritableKeyPath<AppSettings, Bool>, _ settings: AppSettings
+        _ key: String, _ label: String, _ path: WritableKeyPath<AppSettings, Bool>, _ settings: AppSettings,
+        hint: String? = nil
     ) -> Field {
         Field(
-            key, label, .check, text: settings[keyPath: path] ? "True" : "False",
+            key, label, hint: hint, .check, text: settings[keyPath: path] ? "True" : "False",
             write: { settings, text in settings[keyPath: path] = text == "True" })
     }
 
@@ -416,6 +525,31 @@ public final class SettingsModel: ObservableObject {
                 }
 
                 settings[keyPath: path] = pairs
+            })
+    }
+
+    /// "What do you do?" (ThumbFreeCore's `Professions`): saving a role adds its field's names and terms to "Words I
+    /// use often", case aside and nothing removed; "Not set" adds none.
+    nonisolated static let professions = ["Not set"] + Professions.all.map(\.role)
+
+    private nonisolated static func profession(_ settings: AppSettings) -> Field {
+        let chosen = settings.profession.flatMap { role in
+            professions.dropFirst().first { DotNet.equalsOrdinalIgnoreCase($0, role) }
+        }
+
+        return Field(
+            "profession", "What do you do?",
+            hint: "Saving adds your field's names and terms to Words I use often, so they're spelled right.",
+            .choice(professions), text: chosen ?? professions[0],
+            write: { settings, text in
+                guard text != professions[0] else {
+                    settings.profession = nil
+                    return
+                }
+
+                settings.profession = text
+                let words = settings.dictationVocabulary.joined(separator: "\n")
+                settings.dictationVocabulary = rows(Professions.addTo(words, text))
             })
     }
 
@@ -470,7 +604,7 @@ public struct BrainCard: Equatable, Sendable {
     /// The card for `brain`, nil while it's switched off.
     static func describe(_ brain: BrainControls?) -> BrainCard {
         guard let brain else { return BrainCard(text: "Off. Switch it on and restart to use it.") }
-        let model = BrainFiles.modelName
+        let model = brain.modelName
         var card = BrainCard(text: "", showsDownload: brain.canDownload, showsFolder: true)
         switch brain.status {
         case .downloading(let received, let total):
@@ -536,6 +670,8 @@ struct SettingsContent: View {
         "Saving changes only the fields you edited here; other entries in the file (such as apps) are kept. "
         + "Comments in the file are removed."
 
+    static let guideNote = "The first-run guide: practise an email and a list again, or change the choices you made."
+
     static let brainIntro =
         "Ask for anything the fixed commands don't cover, like “open the MrBeast video on YouTube” or “reply thanks to "
         + "Rahul on WhatsApp”. An AI model on this Mac reads the window names and buttons on screen and plans the "
@@ -556,23 +692,30 @@ struct SettingsContent: View {
                     Theme.label(problem, size: 12, colour: Theme.danger).padding(.bottom, 10)
                 }
 
-                rows("listenOnStartup", "soundFeedback", "learnFromUsage")
+                rows("listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage")
+                Theme.label(Self.guideNote, size: 12, colour: Theme.muted).padding(.bottom, 6)
+                Button("Show the guide again") { model.showGuide() }
+                    .buttonStyle(.bordered)
+                    .padding(.bottom, 10)
             }
 
             section("Dictation") {
                 rows(
-                    "pushToTalk", "dictationKey", "maxDictationSeconds", "livePreview", "removeFillerWords",
-                    "spokenPunctuation", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "replacements",
+                    "pushToTalk", "dictationKey", "englishDictationModel", "maxDictationSeconds", "liveTyping",
+                    "livePreview", "removeFillerWords", "spokenPunctuation", "smartFormatting", "casualChatStyle",
+                    "insertMethod", "dictationEndSilenceMs", "profession", "dictationVocabulary", "replacements",
                     "snippets")
             }
 
             section("Voice commands") {
-                rows("wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey")
+                rows(
+                    "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "quickCaptureHotkey",
+                    "dictationLanguageHotkey")
             }
 
             section("AI brain (runs on this Mac)") {
                 Theme.label(Self.brainIntro, size: 12, colour: Theme.muted).padding(.bottom, 10)
-                rows("brainEnabled")
+                rows("brainEnabled", "brainModel")
                 BrainCardView(
                     card: model.brainCard, download: { model.downloadBrain() }, stop: { model.stopBrainDownload() },
                     openFolder: { model.openBrainFolder() })
@@ -580,20 +723,24 @@ struct SettingsContent: View {
                 rows("brainKeepLoadedMinutes")
             }
 
+            section("Idea board") {
+                rows("weeklyReviewReminder", "weeklyReviewTime")
+            }
+
             section("Microphone") {
                 Theme.label("Voice Assistant listens with the input chosen in System Settings › Sound.")
                     .padding(.bottom, 6)
                 Button("Open Sound settings") { model.openSoundSettings() }
-                    .buttonStyle(ThemeButtonStyle.standard)
+                    .buttonStyle(.bordered)
                     .padding(.bottom, 10)
             }
 
             WrapStack(spacing: 8, lineSpacing: 8) {
-                Button("Save and restart") { model.saveAndRestart() }.buttonStyle(ThemeButtonStyle.primary)
-                Button("Save") { model.save() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Open settings file") { model.openSettingsFile() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Open logs folder") { model.openLogsFolder() }.buttonStyle(ThemeButtonStyle.standard)
-                Button("Forget what I've learned") { model.forgetLearned() }.buttonStyle(ThemeButtonStyle.standard)
+                Button("Save and restart") { model.saveAndRestart() }.buttonStyle(.borderedProminent)
+                Button("Save") { model.save() }.buttonStyle(.bordered)
+                Button("Open settings file") { model.openSettingsFile() }.buttonStyle(.bordered)
+                Button("Open logs folder") { model.openLogsFolder() }.buttonStyle(.bordered)
+                Button("Forget what I've learned") { model.forgetLearned() }.buttonStyle(.bordered)
             }
             .padding(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
             Theme.label(Self.savingNote, size: 12, colour: Theme.muted)
@@ -604,13 +751,10 @@ struct SettingsContent: View {
         .frame(maxWidth: 760, alignment: .leading)
     }
 
-    /// A card with its title, 15 points and semibold, and its rows.
+    /// A card with its title in the system's title 3 style, and its rows.
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color(Theme.text))
-                .padding(.bottom, 10)
+            Theme.title(title).padding(.bottom, 10)
             content()
         }
         .themeCard()
@@ -645,10 +789,16 @@ struct SettingsFieldView: View {
     var body: some View {
         switch field.input {
         case .check:
-            Toggle(isOn: checked) {
-                Text(verbatim: field.label).font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(isOn: checked) {
+                    Text(verbatim: field.label).font(.system(size: 13))
+                }
+                .toggleStyle(.checkbox)
+                if let hint = field.hint {
+                    // Under the label, past the box.
+                    Theme.label(hint, size: 12, colour: Theme.muted).padding(.leading, 20)
+                }
             }
-            .toggleStyle(.checkbox)
         case .number:
             labelled(box(width: 100))
         case .text:
@@ -668,7 +818,11 @@ struct SettingsFieldView: View {
                 PlainTextBox(text: $field.text, label: field.label)
                     .padding(4)
                     .frame(width: 460, height: Self.height(field.text))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color(Theme.border), lineWidth: 1)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)))
         }
     }
 
@@ -723,15 +877,15 @@ struct BrainCardView: View {
             Theme.label(card.text, colour: card.isError ? Theme.danger : Theme.text)
             WrapStack(spacing: 8, lineSpacing: 8) {
                 if card.showsDownload {
-                    Button("Download (one time)", action: download).buttonStyle(ThemeButtonStyle.primary)
+                    Button("Download (one time)", action: download).buttonStyle(.borderedProminent)
                 }
 
                 if card.showsStop {
-                    Button("Stop download", action: stop).buttonStyle(ThemeButtonStyle.standard)
+                    Button("Stop download", action: stop).buttonStyle(.bordered)
                 }
 
                 if card.showsFolder {
-                    Button("Open its folder", action: openFolder).buttonStyle(ThemeButtonStyle.standard)
+                    Button("Open its folder", action: openFolder).buttonStyle(.bordered)
                 }
             }
             .padding(.top, 6)

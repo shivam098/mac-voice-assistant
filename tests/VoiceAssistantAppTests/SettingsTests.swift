@@ -1,6 +1,7 @@
 import XCTest
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 @testable import VoiceAssistantApp
 
 /// settings.json as Windows reads and writes it. Windows has no tests of AppSettings; these hold the Mac to what the C#
@@ -167,14 +168,31 @@ final class SettingsTests: XCTestCase {
           "addressBarKeys": "Cmd\u002BL"
         }
       ],
-      "dictationKey": "Fn"
+      "wakeAndClickEffects": true,
+      "dictationKey": "Fn",
+      "smartFormatting": true,
+      "casualChatStyle": true,
+      "keepHistory": true,
+      "guideDone": false,
+      "englishDictationModel": "Standard",
+      "liveTyping": true,
+      "brainModel": "Standard",
+      "quickCaptureHotkey": "Ctrl\u002BShift\u002BN",
+      "weeklyReviewReminder": false,
+      "weeklyReviewTime": "Friday 5:00 PM"
     }
     """#
 
-    /// Windows' file as the Mac writes it back: the same, with the Mac's dictation key added at the end.
+    /// Windows' file as the Mac writes it back: the same, with the Mac's settings (its display effects, the dictation
+    /// key, smart formatting, English dictation's model, quick capture, the weekly review's reminder) added at the end.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
-        return String(windowsFile.dropLast(2)) + ",\n  \"dictationKey\": \"\(key)\"\n}"
+        return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
+            + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
+            + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
+            + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\","
+            + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -380,7 +398,14 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(try AppSettings.loadForEdit(from: path), settings)
         XCTAssertEqual(AppSettings.loadOrCreate(from: path).dictationKey, .rightOption)
-        XCTAssertTrue(TestFiles.text(path).hasSuffix(",\n  \"dictationKey\": \"RightOption\"\n}"))
+        XCTAssertTrue(
+            TestFiles.text(path).hasSuffix(
+                ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
+                    + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
+                    + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -429,6 +454,47 @@ final class SettingsTests: XCTestCase {
                 XCTAssertThrowsError(try AppSettings.parse(file), file)
             }
         }
+    }
+
+    func testTheEnglishDictationModelIsOneOfFourInAnyCase() throws {
+        let cases: [(String, EnglishDictationModel?)] = [
+            (#"{}"#, .standard),
+            (#"{"englishDictationModel": "Accurate"}"#, .accurate),
+            (#"{"englishDictationModel": " live "}"#, .live),
+            (#"{"englishDictationModel": "WHISPER"}"#, .whisper),
+            (#"{"englishDictationModel": null}"#, .standard),
+            (#"{"englishDictationModel": "Parakeet"}"#, nil),
+            (#"{"englishDictationModel": 2}"#, nil),
+        ]
+        for (file, expected) in cases {
+            if let expected {
+                XCTAssertEqual(try AppSettings.parse(file)?.englishDictationModel, expected, file)
+            } else {
+                XCTAssertThrowsError(try AppSettings.parse(file), file)
+            }
+        }
+
+        var settings = AppSettings()
+        settings.englishDictationModel = .accurate
+        XCTAssertTrue(
+            try settings.fileText().hasSuffix(
+                ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
+
+        var largeBrain = AppSettings()
+        largeBrain.brainModel = .large
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "Large"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "qwen3-8b"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": null}"#)?.brainModel, .standard)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"brainModel": "Unknown"}"#))
+        XCTAssertTrue(
+            try largeBrain.fileText().hasSuffix(
+                ",\n  \"brainModel\": \"Large\",\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
+        XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
+        XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

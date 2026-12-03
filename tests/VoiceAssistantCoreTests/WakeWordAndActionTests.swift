@@ -151,6 +151,33 @@ final class WakeWordAndActionTests: XCTestCase {
         XCTAssertEqual(["open:Google Chrome"], desktop.actions)
     }
 
+    func testGlowRequiresAnAcceptedWakeNotChatterOrAnUnprefixedFollowup() async throws {
+        var wakes = 0
+        controller.onWake = { wakes += 1 }
+        try await say("What's for lunch?")
+        try await controller.handleTranscript("Hey Jarvis", 0.1)
+        try await controller.handleTranscript("Hey Jarvis, tell me a joke", 0.1)
+        XCTAssertEqual(wakes, 0)
+        try await say("Hey Jarvis.")
+        try await say("Open Chrome.")
+        XCTAssertEqual(wakes, 1)
+        try await say("Hey Jarvis, open Notepad.")
+        XCTAssertEqual(wakes, 2)
+    }
+
+    func testButtonAddressesTheNextRequestWithoutPretendingItHeardSpeech() async throws {
+        controller.wakeFromStandby()
+        XCTAssertEqual(controller.mode, .command)
+        XCTAssertNil(statuses.last?.heard)
+        XCTAssertTrue(controller.brainAddressed)
+        try await say("Open Chrome.")
+        XCTAssertEqual(desktop.actions, ["open:Google Chrome"])
+        XCTAssertFalse(controller.brainAddressed)
+        controller.setListening(false)
+        controller.wakeFromStandby()
+        XCTAssertEqual(controller.mode, .paused)
+    }
+
     func testCommandWindowExpiresBackToStandby() async throws {
         try await say("Hey Jarvis.")
         clock.advance(9)

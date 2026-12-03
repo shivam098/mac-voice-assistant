@@ -31,6 +31,7 @@ public struct SelfTestPlatform: Sendable {
 
     /// Outlines what was just clicked, selected or focused, as the app does; nil outlines nothing.
     public var flash: (@Sendable (ScreenRect) -> Void)?
+    public var ripple: (@Sendable (ScreenRect) -> Void)?
 
     public init(
         focusedText: @escaping @Sendable () -> (kind: String, text: String),
@@ -38,7 +39,8 @@ public struct SelfTestPlatform: Sendable {
         setInsertMethod: @escaping @Sendable (String) -> Void,
         missingPermissions: @escaping @Sendable () -> [String] = { [] },
         showBadges: (@Sendable ([ChoiceBadge]?) -> Void)? = nil,
-        flash: (@Sendable (ScreenRect) -> Void)? = nil
+        flash: (@Sendable (ScreenRect) -> Void)? = nil,
+        ripple: (@Sendable (ScreenRect) -> Void)? = nil
     ) {
         self.focusedText = focusedText
         self.clipboardFingerprint = clipboardFingerprint
@@ -46,6 +48,7 @@ public struct SelfTestPlatform: Sendable {
         self.missingPermissions = missingPermissions
         self.showBadges = showBadges
         self.flash = flash
+        self.ripple = ripple
     }
 
     /// This Mac: the Accessibility API, the general pasteboard, the insertion method the desktop reads, the
@@ -57,12 +60,16 @@ public struct SelfTestPlatform: Sendable {
         let missing = desktop.missingPermissions
         var showBadges: (@Sendable ([ChoiceBadge]?) -> Void)?
         var flash: (@Sendable (ScreenRect) -> Void)?
+        var ripple: (@Sendable (ScreenRect) -> Void)?
         if let overlay {
             showBadges = { badges in
                 DispatchQueue.main.async { MainActor.assumeIsolated { overlay.showBadges(badges) } }
             }
             flash = { rect in
                 DispatchQueue.main.async { MainActor.assumeIsolated { overlay.flash(rect) } }
+            }
+            ripple = { rect in
+                DispatchQueue.main.async { MainActor.assumeIsolated { overlay.ripple(rect) } }
             }
         }
 
@@ -76,7 +83,8 @@ public struct SelfTestPlatform: Sendable {
             setInsertMethod: { insertMethod.value = $0 },
             missingPermissions: { missing?().map(\.rawValue) ?? [] },
             showBadges: showBadges,
-            flash: flash)
+            flash: flash,
+            ripple: ripple)
     }
 }
 
@@ -87,8 +95,9 @@ public struct SelfTestPlatform: Sendable {
 ///
 ///     listen                 start listening (standby, or command mode without the wake word)
 ///     say: <transcript>      as if Whisper heard it (confidence 0.9)
-///     ptt: <transcript>      as if dictated with the dictation key
+///     ptt: <transcript>      as if dictated with the dictation key (an instruction rewrites selected text)
 ///     wait <ms>
+///     avatar: <request>      run a request as the live avatar's local voice does (records done, failed or chat)
 ///     fg                     record the bundle identifier of the app with the keyboard focus
 ///     read                   record the focused element's role, text length and hash (not its text)
 ///     expect: <text>         PASS/FAIL: the focused element's text contains the phrase (\n = line break)
@@ -96,6 +105,14 @@ public struct SelfTestPlatform: Sendable {
 ///     expecttitle: <text>    PASS/FAIL: the front window's title contains the phrase (the title isn't written)
 ///     expectfocus: <name>    PASS/FAIL: the focused control's accessible name contains the phrase
 ///     expectboard: <list> <text>  PASS/FAIL: the self-test's own idea board has that note in that list
+///     expectnote: <text> | <key>=<value> …  PASS/FAIL: the board's newest note with that text has those properties:
+///                            list, stage, due (none, HH:mm, +<days> HH:mm or yyyy-MM-dd HH:mm), source,
+///                            transcript (yes/no), done (yes/no); a FAIL names what differs, with its value
+///     expectnotes: <n>       PASS/FAIL: the board has exactly n notes
+///     quickentry: <title> [| when=<words>] [| kind=idea|brainstorm|task] [| notes=<text>] [| today]
+///                            save on the board as Quick Entry does (⏎, or ⌘⏎ with today); "not saved" if it can't
+///     clockat: <time>|real   set the board's clock (its notes' and the reminder times voice commands read) to HH:mm
+///                            on its day, +<days> HH:mm or yyyy-MM-dd HH:mm; real puts it back. It runs on from there
 ///     expectchoices: <n>     PASS/FAIL: exactly n numbers show (0: none); the Mac's own
 ///     expectchoice: <name>   PASS/FAIL: a number shows on something whose name contains the phrase; the Mac's own
 ///     braindownload          download the AI brain's missing files and wait (records ok or failed only)
@@ -112,7 +129,8 @@ public struct SelfTestPlatform: Sendable {
 /// titles or clipboard contents: text in “quotes” in status lines is left out. Windows' `typing <chunk> <delay>` tunes
 /// its own key typing; the Mac reads it and does nothing. The number badges and the click outline show over the app in
 /// front as in the app, when the platform draws them (`SelfTestPlatform.showBadges`, the app's `MarkerOverlay`), so a
-/// run's real clicks go through them as a user's do; the pill isn't shown.
+/// run's real clicks go through them as a user's do; the pill isn't shown. Requests to open the board or the weekly
+/// review are recorded ("board: weekly review requested"), as no UI opens.
 public enum SelfTest {
     /// C#'s `FormatException`, for a number the script doesn't give as one.
     struct FormatException: Error, LocalizedError {
@@ -142,14 +160,18 @@ public enum SelfTest {
             return
         }
 
-        // An idea board in memory: self-tests never touch the user's notes.
-        guard let board = try? BoardStore(path: nil) else {
+        // An idea board in memory: self-tests never touch the user's notes. Its clock, which voice commands read
+        // reminder times against too, is the Mac's until `clockat` moves it.
+        let clockOffset = Locked<TimeInterval>(0)
+        let boardClock = { Date().addingTimeInterval(clockOffset.value) }
+        guard let board = try? BoardStore(path: nil, clock: boardClock) else {
             output.finish()
             return
         }
 
         let host = AssistantHost(
-            settings: settings, paths: paths, parts: parts, board: board, persistMemory: false, post: post)
+            settings: settings, paths: paths, parts: parts, board: board, persistMemory: false, post: post,
+            boardClock: boardClock)
         host.status.subscribe { status in
             output.add("   [\(name(status.mode))] \(name(status.kind)): \(redact(status.message))")
         }
@@ -162,6 +184,13 @@ public enum SelfTest {
             platform.showBadges?(badges)
         }
         host.highlight.subscribe { rect in platform.flash?(rect) }
+        host.showBoardRequested.subscribe { list in
+            output.add("   board: show \(list.map(\.rawValue) ?? "board") requested")
+        }
+        host.weeklyReviewRequested.subscribe { _ in output.add("   board: weekly review requested") }
+        if settings.wakeAndClickEffects {
+            host.clicked.subscribe { rect in platform.ripple?(rect) }
+        }
         await host.startForSelfTest()
         do {
             var stopOnFail = false
@@ -181,7 +210,7 @@ public enum SelfTest {
                 if line == "stoponfail" {
                     stopOnFail = true
                 } else {
-                    try await step(line, host, board, platform, choices, output)
+                    try await step(line, host, board, clockOffset, platform, choices, output)
                 }
 
                 try await Task.sleep(nanoseconds: 400_000_000)
@@ -197,19 +226,25 @@ public enum SelfTest {
         await host.shutdown()
     }
 
-    /// One script line other than `stoponfail`; `choices` are the numbers shown now.
+    /// One script line other than `stoponfail`; `clockOffset` is how far the board's clock is from the Mac's, and
+    /// `choices` are the numbers shown now.
     private static func step(
-        _ line: String, _ host: AssistantHost, _ board: BoardStore, _ platform: SelfTestPlatform,
-        _ choices: Locked<[ChoiceBadge]>, _ output: Output
+        _ line: String, _ host: AssistantHost, _ board: BoardStore, _ clockOffset: Locked<TimeInterval>,
+        _ platform: SelfTestPlatform, _ choices: Locked<[ChoiceBadge]>, _ output: Output
     ) async throws {
         if line == "listen" {
             try await host.runOnQueue { _ = host.controller.setListening(true) }
         } else if line.hasPrefix("say:") {
             let text = rest(line, "say:")
             try await host.runOnQueue { try await host.controller.handleTranscript(text, 0.9) }
+        } else if line.hasPrefix("avatar:") {
+            // A request said to the live avatar, through the same path its local voice uses.
+            let command = AvatarToolBridge.command(from: rest(line, "avatar:"))
+            let outcome = await host.runAvatarRequest(command, plan: AvatarSpeech.looksLikeAction(command))
+            output.add("   avatar: \(outcome.map { "\($0)" } ?? "didn't run")")
         } else if line.hasPrefix("ptt:") {
             let text = rest(line, "ptt:")
-            try await host.runOnQueue { try host.controller.insertDictation(text) }
+            try await host.runOnQueue { try await host.typeOrRewrite(text) }
         } else if line.hasPrefix("wait ") {
             let milliseconds = try number(rest(line, "wait "))
             try await Task.sleep(nanoseconds: UInt64(max(0, milliseconds)) * 1_000_000)
@@ -276,6 +311,26 @@ public enum SelfTest {
             output.add(
                 "   \(pass ? "PASS" : "FAIL"): board \(pass ? "has" : "does not have") the expected note "
                     + "(notes=\(board.items.count))")
+        } else if line.hasPrefix("expectnotes:") {
+            let expected = try number(rest(line, "expectnotes:"))
+            let count = board.items.count
+            output.add("   \(count == expected ? "PASS" : "FAIL"): \(count) notes on the board, \(expected) expected")
+        } else if line.hasPrefix("expectnote:") {
+            output.add(try NoteCheck(rest(line, "expectnote:")).result(on: board))
+        } else if line.hasPrefix("quickentry:") {
+            // As Quick Entry's ⏎ (⌘⏎ with "today"): the status line says where it went, as in the app.
+            let entry = try quickEntry(rest(line, "quickentry:"))
+            if let saved = try QuickEntry.save(
+                entry.draft, today: entry.today, on: board, now: board.now, timeZone: board.timeZone) {
+                host.report(.success, saved.message)
+            } else {
+                output.add("   quick entry: not saved")
+            }
+        } else if line.hasPrefix("clockat:") {
+            let spec = rest(line, "clockat:")
+            clockOffset.value = try boardClockOffset(
+                spec, boardNow: board.now, realNow: Date(), timeZone: board.timeZone)
+            output.add("   board clock: \(spec)")
         } else if line.hasPrefix("expectchoices:") {
             // How many numbers show now (0: none), never what they're on.
             let expected = try number(rest(line, "expectchoices:"))
@@ -342,7 +397,7 @@ public enum SelfTest {
     }
 
     /// A list by its name in any case, or its number, as C#'s `Enum.TryParse` takes it.
-    private static func boardList(_ name: String) -> BoardList? {
+    static func boardList(_ name: String) -> BoardList? {
         if let number = Int(name) {
             return BoardList.allCases.indices.contains(number) ? BoardList.allCases[number] : nil
         }

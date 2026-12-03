@@ -46,7 +46,17 @@ extension InteractionController {
             return tabResult
         }
 
-        if apps.resolve(spokenName) != .notFound {
+        // Exact app or alias first ("Google Chrome", "Mail", "GitHub Copilot"), then exact known websites ("Google",
+        // "Gmail", "GitHub", "Wikipedia") before fuzzy app matching can turn "Google" into Chrome or "Gmail" into Mail.
+        if apps.resolve(spokenName, fuzzy: false) != .notFound {
+            return try await open(spokenName, newWindow: newWindow, heard)
+        }
+
+        if let page = BrainSafety.namedBrowserPage(spokenName) {
+            return try await openWebPage(page, "Opened \(page.host).", heard)
+        }
+
+        if apps.resolve(spokenName, fuzzy: true) != .notFound {
             return try await open(spokenName, newWindow: newWindow, heard)
         }
 
@@ -62,6 +72,46 @@ extension InteractionController {
             }
         }
 
+        if let chained = splitChainedAppOpen(spokenName) {
+            let allowBrain = takeBrainRequest() != nil
+            guard try await open(chained.appName, newWindow: newWindow, heard) else { return false }
+            let nextParsed = parser.parse(chained.followUp, .command)
+            if !nextParsed.commands.isEmpty {
+                let previousSpoken = currentSpoken
+                let previousChainedTyping = currentHasChainedStartTyping
+                currentSpoken = nextParsed.fromLearnedPhrase ? nil : (nextParsed.spoken ?? chained.followUp)
+                currentHasChainedStartTyping =
+                    nextParsed.commands.count == 2 && nextParsed.commands[1].kind == .startTyping
+                brainRequest = nextParsed.commands.count == 1 && allowBrain ? chained.followUp : nil
+                defer {
+                    brainRequest = nil
+                    currentSpoken = previousSpoken
+                    currentHasChainedStartTyping = previousChainedTyping
+                }
+
+                for nextCommand in nextParsed.commands {
+                    if !(try await execute(nextCommand, heard)) {
+                        return false
+                    }
+                }
+
+                return true
+            }
+
+            if allowBrain {
+                return try await askBrain(chained.followUp, heard) ?? false
+            }
+
+            report(
+                .warning,
+                brainTakes
+                    ? "Not a command I know. Start with “\(options.wakeWordLabel)” to ask the AI brain, or say it "
+                        + "another way."
+                    : "Not a command I know. Say it another way.",
+                heard)
+            return false
+        }
+
         if let request = takeBrainRequest() {
             // "Open the MrBeast video on YouTube" isn't an app, tab or button name: the AI brain works it out.
             return try await askBrain(request, heard) ?? false
@@ -74,9 +124,37 @@ extension InteractionController {
     /// "open Instagram in a new tab": a web address opens directly; anything else goes to the AI brain, which may only
     /// open a page (it knows the site's address); else the app called that opens, else a web search for the name,
     /// never for something on screen ("the first link"). "… in a new window" opens a new window of an app first.
-    func openInNewPlace(_ name: String, window: Bool, _ heard: String) async throws -> Bool {
+    func openInNewPlace(_ name: String, window: Bool, browser: WebBrowser?, _ heard: String) async throws -> Bool {
         if name.isEmpty {
             report(.warning, "I didn't catch what to open.", heard)
+            return false
+        }
+
+        if let browser {
+            if let page = BrainSafety.namedBrowserPage(name) {
+                return try await openWebPage(page, "Opened \(page.host) in \(browser.rawValue).", heard, in: browser)
+            }
+            if !CommandParser.namesSomethingOnScreen(name) {
+                var askedBrain = false
+                if takeBrainRequest() != nil {
+                    askedBrain = true
+                    // The destination browser is already chosen: ask for the page in a new tab so the model plans
+                    // open_url or web_search rather than focusing the browser window and typing into its bar.
+                    if let done = try await askBrain(
+                        "open \(name) in a new tab", heard, onlyPages: true, in: browser) {
+                        return done
+                    }
+                }
+
+                if brainTakes {
+                    let search = BrainSafety.searchUrl(nil, name).url
+                    let found = "Searched the web for “\(Self.short(name, 40))” in \(browser.rawValue)."
+                    let hint =
+                        "\(found) Start with “\(options.wakeWordLabel)” and the AI brain opens the site itself."
+                    return try await openWebPage(search, askedBrain ? found : hint, heard, in: browser)
+                }
+            }
+            report(.warning, "Say the website's address to open it in \(browser.rawValue).", heard)
             return false
         }
 
@@ -120,17 +198,22 @@ extension InteractionController {
         return try await openWebPage(search, brainTakes && !askedBrain ? hint : found, heard)
     }
 
-    /// Opens the page in a new tab (of the browser in front, else the default browser).
-    func openWebPage(_ link: WebLink, _ message: String, _ heard: String) async throws -> Bool {
-        let result = try await desktop.openURL(link)
+    /// Opens the page in the named browser, or in the browser in front / default browser when none was named.
+    func openWebPage(
+        _ link: WebLink, _ message: String, _ heard: String, in browser: WebBrowser? = nil
+    ) async throws -> Bool {
+        let result = try await desktop.openURL(link, in: browser)
         trace("page \(result.success ? "opened" : "not opened")")
         if !result.success {
             report(.warning, result.message, heard)
             return false
         }
 
-        if let browser = result.window {
-            setPlace(browser, appLabel(browser, apps.findProfileForProcess(browser.processName, browser.title)))
+        if let window = result.window {
+            setPlace(window, appLabel(window, apps.findProfileForProcess(window.processName, window.title)))
+        } else if browser != nil {
+            report(.info, result.message, heard)
+            return true
         }
 
         report(.success, message, heard, place: result.window == nil ? nil : place)
@@ -213,10 +296,7 @@ extension InteractionController {
         case .single(let element):
             return try await actOnElement(element, window, heard)
         case .ambiguous(let elements):
-            let numbered = elements.enumerated().map {
-                Choice(number: $0.offset + 1, kind: .element, window: window, element: $0.element)
-            }
-            offer(numbered, "Which “\(target.name)”? Say the number.", heard)
+            offerAmbiguousElements(elements, window, target.name, heard)
             return false
         case .noMatch:
             if quietIfMissing {
@@ -240,9 +320,54 @@ extension InteractionController {
         try await click(target, heard, minScore: minScore, quietIfMissing: false) ?? false
     }
 
-    /// The element named in the window; browsers are read again briefly while a just-shown page builds.
-    func resolveClickable(_ window: WindowInfo, _ target: ElementTarget, minScore: Int) async throws
-        -> Resolution<UiElement> {
+    /// Splits "Photo Booth and then capture the photo" into the exact app to open first and the un-normalized
+    /// follow-up text (preserving URLs, times, trailing "window" / "please", and casing from `currentSpoken`); nil for
+    /// websites or non-apps.
+    func splitChainedAppOpen(_ spokenName: String) -> (appName: String, followUp: String)? {
+        for separator in [" and then ", " then ", " and "] {
+            guard let range = spokenName.range(of: separator, options: .caseInsensitive) else { continue }
+            let rawPlace = CommandParser.cleanAppName(DotNet.trim(String(spokenName[..<range.lowerBound])))
+            let normalizedRest = DotNet.trim(String(spokenName[range.upperBound...]))
+            guard !rawPlace.isEmpty, !normalizedRest.isEmpty,
+                  apps.resolve(rawPlace, fuzzy: false) != .notFound else {
+                continue
+            }
+
+            let followUp = Self.verbatimSuffix(
+                in: currentSpoken, separator: separator, matchingRest: normalizedRest,
+                chainedStartTyping: currentHasChainedStartTyping) ?? normalizedRest
+            return (rawPlace, followUp)
+        }
+
+        return nil
+    }
+
+    private static func verbatimSuffix(
+        in spoken: String?, separator: String, matchingRest: String, chainedStartTyping: Bool
+    ) -> String? {
+        guard let spoken else { return nil }
+        var searchStart = spoken.startIndex
+        while let found = spoken.range(of: separator, options: .caseInsensitive, range: searchStart..<spoken.endIndex) {
+            let candidate = DotNet.trim(String(spoken[found.upperBound...]))
+            let tailNorm = CommandParser.normalizeAppTail(candidate, expectsChainedStartTyping: chainedStartTyping)
+            if !candidate.isEmpty
+                && (DotNet.ordinalEquals(TranscriptText.normalize(candidate), matchingRest)
+                    || DotNet.ordinalEquals(tailNorm, matchingRest)) {
+                return chainedStartTyping ? CommandParser.dropTrailingStartTyping(candidate) : candidate
+            }
+
+            searchStart = found.upperBound
+        }
+
+        return nil
+    }
+
+    /// The element named in the window; browsers are read again briefly while a just-shown page builds, and (when
+    /// `includeMenus` is true) the app's menu bar is checked when no control in the window matches and a non-empty name
+    /// without a screen region was asked for.
+    func resolveClickable(
+        _ window: WindowInfo, _ target: ElementTarget, minScore: Int, includeMenus: Bool = true
+    ) async throws -> Resolution<UiElement> {
         var elements = try await desktop.listClickable(window)
         var resolution = TargetResolver.resolveElement(elements, target, desktop.windowRect(window), minScore: minScore)
 
@@ -263,6 +388,13 @@ extension InteractionController {
             }
         }
 
+        if includeMenus, case .noMatch = resolution, target.region == nil, !target.name.isEmpty {
+            let menus = try await desktop.listMenuItems(window)
+            if !menus.isEmpty {
+                resolution = TargetResolver.resolveElement(menus, target, nil, minScore: minScore)
+            }
+        }
+
         return resolution
     }
 
@@ -270,7 +402,10 @@ extension InteractionController {
         let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
         if TargetResolver.isDestructive(element.name) {
             pendingClick = (element, window, options.clock())
-            onHighlight?(element.rect)
+            if !element.rect.isEmpty {
+                onHighlight?(element.rect)
+            }
+
             trace("click needs confirmation")
             report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard)
             return false
@@ -293,7 +428,11 @@ extension InteractionController {
             return false
         }
 
-        onHighlight?(element.rect)
+        let bounds = result.clickedRect ?? element.rect
+        if !bounds.isEmpty {
+            onHighlight?(bounds)
+            onClicked?(bounds)
+        }
         setPlace(window, appLabel(window, apps.findProfileForProcess(window.processName, window.title)))
         report(.success, "Clicked “\(label)”.", heard, place: place)
         return true
@@ -484,7 +623,7 @@ extension InteractionController {
     func unbind() {
         target = nil
         targetProfile = nil
-        segments.removeAll()
+        forgetPhrases()
         if mode == .dictation {
             awake()
         }
@@ -496,6 +635,21 @@ extension InteractionController {
         }
         let list = numbered.map { "\($0.number) “\(Self.short(NameMatcher.cleanTabTitle($0.tab?.title), 24))”" }
         offer(numbered, "Which tab? \(list.joined(separator: " · "))", heard)
+    }
+
+    func offerAmbiguousElements(_ elements: [UiElement], _ window: WindowInfo, _ name: String, _ heard: String) {
+        let numbered = elements.prefix(9).enumerated().map {
+            Choice(number: $0.offset + 1, kind: .element, window: window, element: $0.element)
+        }
+        let shownName = Self.short(name, 30)
+        if numbered.contains(where: { $0.element?.rect.isEmpty == true }) {
+            let list = numbered.map {
+                "\($0.number) “\(Self.short(NameMatcher.cleanElementName($0.element?.name), 24))”"
+            }
+            offer(numbered, "Which “\(shownName)”? \(list.joined(separator: " · "))", heard)
+        } else {
+            offer(numbered, "Which “\(shownName)”? Say the number.", heard)
+        }
     }
 
     func offer(_ offered: [Choice], _ message: String, _ heard: String) {

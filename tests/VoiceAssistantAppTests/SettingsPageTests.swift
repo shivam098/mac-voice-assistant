@@ -23,20 +23,34 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(
             model.fields.map(\.id),
             [
-                "listenOnStartup", "soundFeedback", "learnFromUsage", "pushToTalk", "dictationKey",
-                "maxDictationSeconds", "livePreview", "removeFillerWords", "spokenPunctuation", "insertMethod",
-                "dictationEndSilenceMs", "dictationVocabulary", "replacements", "snippets", "wakeWordEnabled",
-                "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey", "brainEnabled",
-                "brainKeepLoadedMinutes",
+                "listenOnStartup", "soundFeedback", "wakeAndClickEffects", "learnFromUsage", "pushToTalk", "dictationKey",
+                "englishDictationModel", "maxDictationSeconds", "liveTyping", "livePreview", "removeFillerWords",
+                "spokenPunctuation", "smartFormatting",
+                "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
+                "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
+                "quickCaptureHotkey", "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
+                "weeklyReviewReminder", "weeklyReviewTime",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")
         XCTAssertEqual(field("pushToTalk").text, "True")
         XCTAssertEqual(field("dictationKey").input, .choice(["Fn (🌐)", "Right Option"]))
         XCTAssertEqual(field("dictationKey").text, "Right Option")
+        XCTAssertEqual(
+            field("englishDictationModel").input, .choice(["Standard", "Accurate", "Live", "Whisper small.en"]))
+        XCTAssertEqual(field("englishDictationModel").text, "Standard")
+        XCTAssertEqual(
+            field("englishDictationModel").hint,
+            "Standard is NVIDIA Parakeet 110M (a 136 MB download); Accurate is Parakeet 0.6B (661 MB; slower, and "
+                + "needs 6 GB+ of memory); Live is Kroko (79 MB), which hears words as you say them; Whisper small.en "
+                + "is what voice commands use. A model downloads once, in the background, and dictation uses Whisper "
+                + "small.en until it's ready.")
+        XCTAssertEqual(field("liveTyping").text, "True")
         XCTAssertEqual(field("insertMethod").text, "Type", "chosen case aside, as Windows' combo box")
         XCTAssertEqual(field("awakeSeconds").text, "45")
         XCTAssertEqual(field("hotkey").text, "Ctrl+Shift+Space", "as settings.json writes it")
+        XCTAssertEqual(field("quickCaptureHotkey").text, "Ctrl+Shift+N")
+        XCTAssertEqual(field("quickCaptureHotkey").label, "Quick capture hotkey (opens Quick Entry)")
         XCTAssertEqual(field("replacements").text, "git hub = GitHub\nsign off = Thanks,\\nShivam \\\\o/")
         XCTAssertFalse(model.fields.contains { $0.isChanged })
 
@@ -53,6 +67,25 @@ final class SettingsPageTests: XCTestCase {
             fromWindows.macHotkey, fromWindows.macPasteLastHotkey, fromWindows.macDictationLanguageHotkey,
         ]
         XCTAssertEqual(registered.map { AppSettings.hotkeyLabel($0) }, ["⌃⇧Space", "⌃⇧Z", "⌃⇧H"], "as the hint says")
+    }
+
+    @MainActor
+    func testTheEnglishDictationModelSavesItsName() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        model.fields[model.index("englishDictationModel")].text = "Whisper small.en"
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).englishDictationModel, .whisper)
+        XCTAssertTrue(TestFiles.text(rig.paths.settingsFile).contains(#""englishDictationModel": "Whisper""#))
+
+        var live = AppSettings()
+        live.englishDictationModel = .live
+        XCTAssertEqual(rig.settings(live).fields.first { $0.id == "englishDictationModel" }?.text, "Live")
+
+        model.fields[model.index("brainModel")].text = "Large"
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).brainModel, .large)
     }
 
     @MainActor
@@ -75,13 +108,18 @@ final class SettingsPageTests: XCTestCase {
 
         rig.now.update { $0 = PageRig.date("2026-11-26 17:05") }
         model.fields[model.index("soundFeedback")].text = "False"
+        model.fields[model.index("wakeAndClickEffects")].text = "False"
         model.fields[model.index("pasteLastHotkey")].text = "  Ctrl+Alt+V "
+        model.fields[model.index("quickCaptureHotkey")].text = "Ctrl+Alt+N"
         XCTAssertTrue(model.save())
         XCTAssertEqual(model.message, "Saved at 17:05. Restart to apply dictation and hotkey changes.")
         XCTAssertEqual(model.messageColour, Theme.muted)
         let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
         XCTAssertFalse(saved.soundFeedback)
+        XCTAssertFalse(saved.wakeAndClickEffects)
         XCTAssertEqual(saved.pasteLastHotkey, "Ctrl+Alt+V")
+        XCTAssertEqual(saved.quickCaptureHotkey, "Ctrl+Alt+N")
+        XCTAssertEqual(AppUI.keyNames(saved).hotkeys.quickCapture, "⌃⌥N", "as the menu and Help show it")
         XCTAssertEqual(saved.awakeSeconds, 45, "the page showed 30, but the file's 45 wasn't edited here")
         XCTAssertEqual(saved.threads, 3)
         XCTAssertEqual(saved.commandPrefix, "jarvis", "a setting the page doesn't have")
@@ -157,6 +195,58 @@ final class SettingsPageTests: XCTestCase {
 
         XCTAssertEqual(SettingsModel.escape("a\\b\r\nc\nd"), "a\\\\b\\nc\\nd")
         XCTAssertEqual(SettingsModel.unescape("a\\\\b\\nc\\td\\"), "a\\b\nc\\td\\")
+    }
+
+    /// "What do you do?": saving a role adds its field's names and terms to the word list after the words there (an
+    /// edit made at the same time included), case aside and nothing removed, and the box shows the list as saved.
+    @MainActor
+    func testChoosingWhatYouDoAddsYourFieldsWordsToTheWordList() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        XCTAssertEqual(model.fields[model.index("profession")].text, "Not set")
+        XCTAssertEqual(model.fields[model.index("profession")].input, .choice(SettingsModel.professions))
+
+        model.fields[model.index("dictationVocabulary")].text = "github\nvibe coding"
+        model.fields[model.index("profession")].text = "Developer"
+        XCTAssertTrue(model.save())
+        let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        let developer = [
+            "pull request", "Kubernetes", "Docker", "API", "JSON", "TypeScript", "JavaScript", "Python", "PostgreSQL",
+            "VS Code",
+        ]
+        XCTAssertEqual(saved.profession, "Developer")
+        XCTAssertEqual(saved.dictationVocabulary, ["github", "vibe coding", "GitHub Copilot"] + developer)
+        XCTAssertEqual(
+            model.fields[model.index("dictationVocabulary")].text, saved.dictationVocabulary.joined(separator: "\n"))
+        XCTAssertFalse(model.fields[model.index("dictationVocabulary")].isChanged)
+
+        model.fields[model.index("profession")].text = "Not set"
+        XCTAssertTrue(model.save())
+        let unset = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        XCTAssertNil(unset.profession)
+        XCTAssertEqual(unset.dictationVocabulary, saved.dictationVocabulary, "nothing removed")
+    }
+
+    /// A word added elsewhere (a correction's Add) shows in the box and counts as saved, so saving an edit of the box
+    /// keeps it.
+    @MainActor
+    func testAWordAddedElsewhereStaysInTheWordListWhenTheBoxIsSaved() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        let words = model.index("dictationVocabulary")
+        model.fields[words].text = "GitHub Copilot\nvibe coding\nJarvis"
+        model.addedToWordList("Kubernetes")
+        model.addedToWordList("kubernetes")
+        XCTAssertEqual(model.fields[words].text, "GitHub Copilot\nvibe coding\nJarvis\nKubernetes")
+        XCTAssertEqual(
+            model.fields[words].saved, "GitHub Copilot\nvibe coding\niterate\npull request\ncommit\nKubernetes")
+
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(
+            AppSettings.loadOrCreate(from: rig.paths.settingsFile).dictationVocabulary,
+            ["GitHub Copilot", "vibe coding", "Jarvis", "Kubernetes"])
     }
 
     @MainActor

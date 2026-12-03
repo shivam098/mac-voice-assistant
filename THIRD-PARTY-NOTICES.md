@@ -82,3 +82,47 @@ whisper.cpp can run them; the models themselves were not retrained. The steps ar
 [tools/ModelConvert/README.md](https://github.com/shivam098/windows-voice-assistant/blob/main/tools/ModelConvert/README.md)
 in the Windows Voice Assistant repository. The models are distributed "AS IS", without warranties or conditions of any
 kind.
+
+## Optional local Live Avatar speech synthesis (not bundled)
+
+| Component | Used for | License |
+|---|---|---|
+| [microsoft/VibeVoice-Realtime-0.5B](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B) and [microsoft/VibeVoice](https://github.com/microsoft/VibeVoice) | Optional local streaming text-to-speech sidecar (`vibevoice_sidecar.py`) for Live avatar mode when present in a local Python environment | MIT |
+
+Neither the VibeVoice package nor its weights are bundled in the app; when a compatible Python environment is installed
+locally on the Mac, the supervised `vibevoice_sidecar.py` script runs it unchanged on `127.0.0.1`, and otherwise Live
+avatar falls back to macOS neural speech synthesis (`AVSpeechSynthesizer`).
+
+## Live avatar lip-sync rules (ported)
+
+The Live avatar's English text-to-viseme rules (`Sources/VoiceAssistantApp/Avatar/AvatarTextVisemes.swift`) are ported
+from `lipsync-en.mjs` in [met4citizen/TalkingHead](https://github.com/met4citizen/TalkingHead) (Copyright (c) 2023-2024
+Mika Suominen, MIT License), whose rules are adapted from NRL Report 7948, "Automatic Translation of English Text to
+Phonetics by Means of Letter-to-Sound Rules" (Elovitz, Johnson, McHugh and Shore, 1976). Changes: rewritten in Swift,
+two typos in the rules fixed, an H before a vowel left to that vowel, and different pause lengths.
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Live avatar face (bundled)
+
+| Component | Used for | License |
+|---|---|---|
+| Emma's portrait (`avatar-emma.png`), an AI-generated image of a person who doesn't exist, from the owner's copilot-cli-avatar project | The built-in Photorealistic Face | Used with the owner's permission |
+| Emma's viseme atlas (`avatar-emma-visemes.webp`) and optical-flow atlas (`avatar-emma-flow.png`), rendered from the portrait with [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait) | Her 16 mouth, blink and smile states, and how they blend | MIT (LivePortrait) |
+
+The app carries the three images in `Voice Assistant.app/Contents/Resources` and blends them on the GPU; no neural model
+runs in the app. LivePortrait is Copyright (c) 2024 Kuaishou Visual Generation and Interaction Center, MIT License; it
+was used offline to render the atlas and isn't part of the app. LivePortrait's license adds that InsightFace's
+face-detection models, which it uses by default, are for non-commercial research only: check how the atlas was rendered
+before any commercial release.

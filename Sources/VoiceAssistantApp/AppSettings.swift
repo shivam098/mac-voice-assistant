@@ -2,14 +2,16 @@ import Foundation
 import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 
 /// Voice Assistant's settings, kept in settings.json in the Windows app's format (windows-voice-assistant
 /// `AppSettings`): the same keys, values and defaults, so the file can move between the two, read and written as .NET's
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, which Windows ignores. Settings only Windows uses (`microphoneDevice`)
-/// are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
+/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel` and `quickCaptureHotkey`, which Windows ignores. Settings only Windows
+/// uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -50,7 +52,9 @@ public struct AppSettings: Equatable, Sendable {
     public var dictationEndSilenceMs = 1100
 
     /// Words and names you use often (product names, jargon), given to the accurate Hindi + English model as a hint so
-    /// it spells them right ("vibe coding", not "wife coding"). Keep it short; the fast model ignores it.
+    /// it spells them right ("vibe coding", not "wife coding"), and in any dictation written the way they're listed
+    /// when they're heard nearly right ("git hub co-pilot" → "GitHub Copilot"; ThumbFree's `Vocabulary.correct`, up
+    /// to 40 of them). Keep it short.
     public var dictationVocabulary = ["GitHub Copilot", "vibe coding", "iterate", "pull request", "commit"]
 
     /// While waiting for a command, longer phrases (including about 0.9 s of padding) aren't transcribed. Saves work
@@ -148,6 +152,53 @@ public struct AppSettings: Equatable, Sendable {
     /// Windows ignores it (and leaves it out when it saves the file).
     public var dictationKey = FnTapKeys.TapKey.fn
 
+    public var wakeAndClickEffects = true
+
+    /// Smart formatting for dictation, as ThumbFree does it: a corrected time or day keeps only the correction ("Friday
+    /// at 3 PM… actually 4 PM" types "Friday at 4 PM"), and where the box takes line breaks an email gets its greeting
+    /// and sign-off on lines of their own and a spoken list becomes a list. Mac only: Windows ignores it.
+    public var smartFormatting = true
+
+    /// "What do you do?" (Settings): the role whose names and terms were added to `dictationVocabulary`, from
+    /// ThumbFreeCore's `Professions`, as ThumbFree's first-run guide asks it. Mac only: Windows ignores it.
+    public var profession: String?
+
+    /// Casual style in chat apps (Messages, Slack, WhatsApp, Teams, Discord, Telegram, Signal and their web versions):
+    /// a dictated message ends without its full stop. Mac only: Windows ignores it.
+    public var casualChatStyle = true
+
+    /// History: the text of each dictation is kept on this Mac for 30 days (`HistoryStore`), to copy again. Turning it
+    /// off deletes History. Mac only: Windows ignores it.
+    public var keepHistory = true
+
+    /// The first-run guide was finished, skipped or closed: it no longer opens at launch (Home, Settings and the menu
+    /// offer it again). Mac only: Windows ignores it.
+    public var guideDone = false
+
+    /// What English dictation (the dictation key's) is heard with: one of ThumbFree's English models, downloaded once
+    /// in the background (Whisper small.en meanwhile), or Whisper small.en itself, as voice commands always are. Mac
+    /// only: Windows ignores it.
+    public var englishDictationModel = EnglishDictationModel.standard
+
+    /// Type as I speak: each finished phrase of a dictation is typed at a pause while you go on speaking (ThumbFree's
+    /// live typing, `LiveTyping`), rather than all of it at the end. Mac only: Windows ignores it.
+    public var liveTyping = true
+
+    /// Which on-device model the AI brain runs (`Standard` = Qwen3 4B, `Large` = Qwen3 8B). Mac only: Windows ignores
+    /// it.
+    public var brainModel = BrainModelTier.standard
+
+    /// Opens Quick Entry, the small panel that saves a note to the board's Inbox from any app (⌃⇧N, as the other
+    /// hotkeys use Control+Shift). Mac only: Windows ignores it.
+    public var quickCaptureHotkey = AppSettings.defaultQuickCaptureHotkey
+
+    /// A card reminds you of the board's weekly review at `weeklyReviewTime` each week. Off until switched on. Mac
+    /// only.
+    public var weeklyReviewReminder = false
+
+    /// When the weekly review's reminder comes: a day and a time, "Friday 5:00 PM" (`WeeklyReviewTime`). Mac only.
+    public var weeklyReviewTime = WeeklyReviewTime.standard.label
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -204,6 +255,7 @@ extension AppSettings {
     public static let defaultHotkey = "Ctrl+Shift+Space"
     public static let defaultPasteLastHotkey = "Ctrl+Shift+Z"
     public static let defaultDictationLanguageHotkey = "Ctrl+Shift+H"
+    public static let defaultQuickCaptureHotkey = "Ctrl+Shift+N"
 
     /// Windows' default hotkeys, which a settings.json copied from Windows holds.
     public static let windowsHotkey = "Ctrl+Alt+Space"
@@ -230,6 +282,9 @@ extension AppSettings {
             dictationLanguageHotkey, windowsDefault: Self.windowsDictationLanguageHotkey,
             macDefault: Self.defaultDictationLanguageHotkey)
     }
+
+    /// The quick-capture hotkey as the Mac registers it: as written (Windows has none); empty turns it off.
+    public var macQuickCaptureHotkey: String { DotNet.trim(quickCaptureHotkey) }
 
     /// A hotkey as macOS shows shortcuts ("⌃⇧Space"); as written when it can't be read.
     public static func hotkeyLabel(_ chord: String) -> String {
@@ -440,7 +495,19 @@ extension AppSettings {
         pairs("replacements", \.replacements),
         pairs("snippets", \.snippets),
         appsField,
+        flag("wakeAndClickEffects", \.wakeAndClickEffects),
         dictationKeyField,
+        flag("smartFormatting", \.smartFormatting),
+        optionalText("profession", \.profession),
+        flag("casualChatStyle", \.casualChatStyle),
+        flag("keepHistory", \.keepHistory),
+        flag("guideDone", \.guideDone),
+        englishDictationModelField,
+        flag("liveTyping", \.liveTyping),
+        brainModelField,
+        text("quickCaptureHotkey", \.quickCaptureHotkey),
+        flag("weeklyReviewReminder", \.weeklyReviewReminder),
+        text("weeklyReviewTime", \.weeklyReviewTime),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -532,6 +599,41 @@ extension AppSettings {
     private static let appsField = Field(key: "apps", read: { settings, reader in
         settings.apps = try AppSettings.readApps(&reader)
     }, value: { settings in NetJSON.Value.array(settings.apps.map(AppSettings.appValue)) })
+
+    private static let englishDictationModelField = Field(key: "englishDictationModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let model = EnglishDictationModel.allCases.first(where: {
+                DotNet.equalsOrdinalIgnoreCase($0.settingsName, name)
+            }) else {
+                throw reader.mistake(
+                    "The English dictation model must be \"Standard\", \"Accurate\", \"Live\" or \"Whisper\".")
+            }
+
+            settings.englishDictationModel = model
+        case .null:
+            settings.englishDictationModel = Self.defaults.englishDictationModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.englishDictationModel.settingsName) })
+
+    private static let brainModelField = Field(key: "brainModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let tier = BrainModelTier.parse(name) else {
+                throw reader.mistake("The AI brain model must be \"Standard\" or \"Large\".")
+            }
+
+            settings.brainModel = tier
+        case .null:
+            settings.brainModel = Self.defaults.brainModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.brainModel.settingsName) })
 
     private static let dictationKeyField = Field(key: "dictationKey", read: { settings, reader in
         settings.dictationKey = try AppSettings.readDictationKey(&reader)

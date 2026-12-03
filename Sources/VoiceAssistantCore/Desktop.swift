@@ -20,14 +20,18 @@ public struct DesktopResult: Equatable, Sendable {
     /// The window it acted on, when known.
     public var window: WindowInfo?
 
-    public init(success: Bool, message: String, window: WindowInfo? = nil) {
+    /// Bounds at the time of a successful click; a row may have scrolled since it was listed.
+    public var clickedRect: ScreenRect?
+
+    public init(success: Bool, message: String, window: WindowInfo? = nil, clickedRect: ScreenRect? = nil) {
         self.success = success
         self.message = message
         self.window = window
+        self.clickedRect = clickedRect
     }
 
-    public static func ok(_ message: String, window: WindowInfo? = nil) -> DesktopResult {
-        DesktopResult(success: true, message: message, window: window)
+    public static func ok(_ message: String, window: WindowInfo? = nil, clickedRect: ScreenRect? = nil) -> DesktopResult {
+        DesktopResult(success: true, message: message, window: window, clickedRect: clickedRect)
     }
 
     public static func fail(_ message: String) -> DesktopResult { DesktopResult(success: false, message: message) }
@@ -181,6 +185,22 @@ public protocol JarvisDesktop: AnyObject {
     /// find words and sentences. Nil if the field's text can't be read. Default: nil.
     func readTextBeforeCaret() -> CaretText?
 
+    /// The focused box as dictation's smart formatting sees it (`DictationTarget`); nil when it can't be read. Default:
+    /// nil. Without it, dictation is shaped as for a box that takes line breaks, with unknown text before the cursor:
+    /// only smart formatting, when it's on, changes what's typed.
+    func dictationTarget() -> DictationTarget?
+
+    /// The text selected in the focused box, which "make this more formal" rewrites; nil when nothing is selected, in
+    /// a password box, or when it can't be read. Default: nil.
+    func selectedText() -> String?
+
+    /// The focused element, to tell later whether it still has the focus (`isStillFocused`): live typing types into
+    /// one box only. Nil when it can't be read. Default: nil, and then only the window is compared.
+    func focusedBox() -> AnyObject?
+
+    /// Whether `box` (from `focusedBox`) has the focus now; nil when that can't be told in time. Default: nil.
+    func isStillFocused(_ box: AnyObject) -> Bool?
+
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.
     func pressKeysRepeated(_ chord: String, _ count: Int) throws
 
@@ -191,6 +211,10 @@ public protocol JarvisDesktop: AnyObject {
 
     /// Named, enabled, visible elements the user could click (buttons, links, tabs, list, tree and menu items).
     func listClickable(_ window: WindowInfo) async throws -> [UiElement]
+
+    /// Enabled leaf menu items in the app's menu bar (`File › Take Photo`, etc.), for clicking by name and for the AI
+    /// brain when no button in the window matches; never numbered by "Show numbers". Default: `[]`.
+    func listMenuItems(_ window: WindowInfo) async throws -> [UiElement]
 
     /// Visible, enabled text boxes in the window that aren't password fields.
     func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement]
@@ -224,6 +248,9 @@ public protocol JarvisDesktop: AnyObject {
     /// Opens an http(s) page in a new tab of the browser in front, else the default browser; the result's window is the
     /// browser when it came to the front. It opens `link.url`, never `absoluteUri`, which keeps .NET's Unicode host.
     func openURL(_ link: WebLink) async throws -> DesktopResult
+
+    /// An explicit browser must be honored or reported unavailable, never replaced by the default.
+    func openURL(_ link: WebLink, in browser: WebBrowser?) async throws -> DesktopResult
 
     /// What has the keyboard focus in the front window, for the brain's typing and Enter checks; nil if unknown.
     func describeFocus() -> FocusInfo?
@@ -263,6 +290,14 @@ extension JarvisDesktop {
 
     public func readTextBeforeCaret() -> CaretText? { nil }
 
+    public func dictationTarget() -> DictationTarget? { nil }
+
+    public func selectedText() -> String? { nil }
+
+    public func focusedBox() -> AnyObject? { nil }
+
+    public func isStillFocused(_ box: AnyObject) -> Bool? { nil }
+
     public func pressKeysRepeated(_ chord: String, _ count: Int) throws {
         for _ in 0..<max(0, count) {
             try pressKeys(chord)
@@ -272,6 +307,8 @@ extension JarvisDesktop {
     public func windowRect(_ window: WindowInfo) -> ScreenRect? { nil }
 
     public func listClickable(_ window: WindowInfo) async throws -> [UiElement] { [] }
+
+    public func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] { [] }
 
     public func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] { [] }
 
@@ -299,6 +336,11 @@ extension JarvisDesktop {
 
     public func openURL(_ link: WebLink) async throws -> DesktopResult {
         .fail("Opening web pages isn't supported here.")
+    }
+
+    public func openURL(_ link: WebLink, in browser: WebBrowser?) async throws -> DesktopResult {
+        if let browser { return .fail("Opening pages in \(browser.rawValue) isn't supported here.") }
+        return try await openURL(link)
     }
 
     public func describeFocus() -> FocusInfo? { nil }

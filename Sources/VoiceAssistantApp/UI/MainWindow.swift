@@ -17,27 +17,41 @@ public final class WindowModel: ObservableObject {
     public let help: HelpModel
     /// The idea board's page.
     public let board: BoardModel
+    /// History's page; nil: the window has none.
+    public let history: HistoryModel?
+    /// Live human avatar mode (3D Human w/ Gestures + Photorealistic Face + Option C Hybrid Voice).
+    public let avatar: AvatarModel
 
-    public init(home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel) {
+    public init(
+        home: HomeModel, settings: SettingsModel, help: HelpModel, board: BoardModel, history: HistoryModel? = nil,
+        avatar: AvatarModel? = nil
+    ) {
         self.home = home
         self.settings = settings
         self.help = help
         self.board = board
+        self.history = history
+        self.avatar = avatar ?? AvatarModel(
+            paths: AppPaths(data: NSTemporaryDirectory(), logs: NSTemporaryDirectory()),
+            assistant: IdleAssistantControls(),
+            secrets: MemoryAvatarSecretStore(),
+            autoAnimate: false)
     }
 
     /// Opens `page`, as its button in the sidebar does (Windows' `ShowPage`): the board opens whole.
     public func show(_ page: AppPage) {
         boardList = nil
         self.page = page
+        avatar.setMainPageVisible(page == .avatar)
     }
 
-    /// Opens the board, lighting up `list` for a moment (Windows' `ShowBoard`).
+    /// Opens the board at the smart list that answers `list` ("show my reminders": Today or Upcoming; "show my board":
+    /// the Inbox while it has notes), lighting it up for a moment (Windows' `ShowBoard`).
     public func showBoard(_ list: BoardList?) {
         boardList = list
         page = .ideas
-        if let list {
-            board.highlight(list)
-        }
+        avatar.setMainPageVisible(false)
+        board.open(list)
     }
 
     /// Reads again what may have changed while the window was away, as it shows or comes forward: what macOS allows,
@@ -47,11 +61,12 @@ public final class WindowModel: ObservableObject {
         home.refreshReminders()
         board.refresh()
         settings.refresh()
+        history?.refresh()
     }
 }
 
 /// The app's window (windows-voice-assistant `MainWindow`): Home, the idea board, Settings and "What you can say",
-/// with the sidebar to move between them. Light, as on Windows, whatever the Mac's appearance. Closing it hides it and
+/// with the sidebar to move between them. It follows the Mac's appearance, Light or Dark. Closing it hides it and
 /// the assistant keeps running in the menu bar, as it says the first time; Quit Voice Assistant (⌘Q) quits. While it's
 /// in front, the app's menu gives it the Mac's keys: ⌘, for Settings, ⌘W, ⌘M, ⌘H and ⌘Q, and the Edit menu's for its
 /// text boxes (macOS doesn't show the menus of an app that lives in the menu bar, but their keys work).
@@ -67,8 +82,13 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
     public let model: WindowModel
 
+    /// The app is in the Dock and ⌘-Tab while the window is open, and only in the menu bar otherwise. The app turns
+    /// it on; tests leave it off.
+    public static var managesDockPresence = false
+
     private let window: NSWindow
     private let content: NSHostingView<MainWindowView>
+    private let companionPanel: AvatarCompanionPanel
     private let notice: @MainActor (_ message: String, _ warning: Bool) -> Void
     private var toldAboutMenuBar = false
 
@@ -91,12 +111,29 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         brain: BrainControls?, keys: KeyNames, startAtLogin: StartAtLogin,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
-        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener()
+        permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil,
+        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil, boardAI: BoardAssistant? = nil
     ) {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
-        let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
+        let window = Self.makeWindow()
+        let ideas = BoardModel(
+            board: board, keys: keys, report: { (problem: String) in notice(problem, true) }, ai: boardAI)
+        let avatar = AvatarModel(
+            paths: paths,
+            assistant: assistant,
+            desktop: desktop?.desktop,
+            apps: settings.apps,
+            board: board,
+            replies: AvatarReplyService.standard(
+                brain: settings.brainEnabled ? chatBrain : nil, once: AvatarToolBridge.defaultCopilotCLIRunner))
+        if settings.discoverStartMenuApps, let discover = desktop?.discoverApps {
+            let configuredApps = settings.apps
+            Task.detached(priority: .utility) { [weak avatar] in
+                let discovered = discover()
+                await MainActor.run { [weak avatar] in
+                    avatar?.updateDiscoveredApps(configuredApps + discovered)
+                }
+            }
+        }
         let model = WindowModel(
             home: HomeModel(
                 assistant: assistant, board: board, keys: keys, permissions: permissions,
@@ -105,25 +142,47 @@ public final class MainWindow: NSObject, NSWindowDelegate {
                 settings: settings, paths: paths, assistant: assistant, brain: brain, keys: keys,
                 startAtLogin: startAtLogin, restart: { [weak window] in restart(window?.isVisible ?? false) },
                 opener: opener),
-            help: HelpModel(keys: keys), board: ideas)
+            help: HelpModel(keys: keys), board: ideas, history: history, avatar: avatar)
         let content = NSHostingView(rootView: MainWindowView(model: model))
         content.sizingOptions = [.minSize]
+        let companion = AvatarCompanionPanel(model: avatar)
         self.model = model
         self.window = window
         self.content = content
+        self.companionPanel = companion
         self.notice = notice
         super.init()
+        companion.onExpandWindow = { [weak self] in self?.open(.avatar) }
         model.home.openBoard = { [weak self] list in self?.showBoard(list) }
-        window.title = "Voice Assistant"
-        window.contentMinSize = Self.minimumSize
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.appearance = Theme.appearance
-        window.backgroundColor = NSColor(Color(Theme.background))
+        avatar.onOpenBoard = { [weak self] list in self?.showBoard(list) }
+        avatar.onToggleFloatingCompanion = { [weak companion] visible in
+            companion?.setVisible(visible)
+        }
+        if avatar.settings.floatingCompanionVisible {
+            companion.setVisible(true)
+        }
         window.contentView = content
         window.delegate = self
         window.center()
         NSApplication.shared.mainMenu = mainMenu()
+    }
+
+    /// The window as a modern Mac app's: the sidebar reaching up under the title bar, which has no title text (the
+    /// sidebar names the app; Mission Control and VoiceOver still read "Voice Assistant"), and the Mac's appearance,
+    /// Light or Dark.
+    static func makeWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: true)
+        window.title = "Voice Assistant"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentMinSize = minimumSize
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.backgroundColor = .windowBackgroundColor
+        return window
     }
 
     /// The window is on the screen (so a restart opens it again).
@@ -147,6 +206,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
             window.deminiaturize(nil)
         }
 
+        setDockPresence(true)
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -155,6 +215,7 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        model.avatar.setMainPageVisible(model.page == .avatar)
         if !wasVisible {
             fadeIn()
         }
@@ -176,6 +237,16 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     public func showBoard(_ list: BoardList?) {
         bring()
         model.showBoard(list)
+    }
+
+    /// Opens the window at the board with the weekly review's sheet ("Hey Jarvis, weekly review", its reminder card).
+    public func showWeeklyReview() {
+        bring()
+        if model.page != .ideas {
+            model.show(.ideas)
+        }
+
+        model.board.startWeeklyReview()
     }
 
     /// A status from the assistant: Home's mode and recent activity.
@@ -205,9 +276,36 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     /// Another app (or the app hidden, or the window minimized) took the keyboard: a note being edited is saved, as
-    /// Windows' editor saves when its window loses the keyboard.
+    /// Windows' editor saves when its window loses the keyboard. Not when the keyboard went to one of this window's own
+    /// child windows: the board's editor popover. While the app stays active the window taking the keyboard may not be
+    /// key yet, so that's looked at once it is.
     public func windowDidResignKey(_ notification: Notification) {
-        finishEditing()
+        guard !Self.belongs(NSApp.keyWindow, to: window) else { return }
+        guard NSApp.isActive else {
+            finishEditing()
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !Self.belongs(NSApp.keyWindow, to: self.window) else { return }
+                self.finishEditing()
+            }
+        }
+    }
+
+    /// `key` is `window` or one of its child windows (a popover's) or sheets, however deep.
+    static func belongs(_ key: NSWindow?, to window: NSWindow) -> Bool {
+        var next = key
+        while let shown = next {
+            if shown === window {
+                return true
+            }
+
+            next = shown.parent ?? shown.sheetParent
+        }
+
+        return false
     }
 
     /// Saves and closes a note being edited on the board: as the window closes, stops being the key window, or the
@@ -216,11 +314,46 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         model.board.finishEdit(save: true)
     }
 
+    /// Stops live avatar audio/sidecars and closes the floating companion panel on app exit.
+    public func closeAvatar() {
+        companionPanel.close()
+        let avatar = model.avatar
+        Task { @MainActor in
+            await avatar.shutdown()
+        }
+    }
+
+    public func shutdownAvatar() async {
+        companionPanel.close()
+        await model.avatar.shutdown()
+    }
+
+    public func observeAvatarSession(_ handler: @escaping @MainActor (AvatarSessionStatus?) -> Void) {
+        model.avatar.onSessionStatus = handler
+    }
+
+    public func endAvatarSession() {
+        let avatar = model.avatar
+        Task { @MainActor in
+            await avatar.stopSession()
+        }
+    }
+
+    private func setDockPresence(_ shown: Bool) {
+        guard Self.managesDockPresence else { return }
+        let policy: NSApplication.ActivationPolicy = shown ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+
     /// Hides the window and gives the keyboard back to the app before (the floating panels stay: they can't hide);
     /// the first time, says the app is still running. A note being edited is saved first.
     func hide() {
         finishEditing()
+        model.avatar.setMainPageVisible(false)
         window.orderOut(nil)
+        setDockPresence(false)
         if NSApp.isActive {
             NSApp.hide(nil)
         }
@@ -266,6 +399,9 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "Weekly Review…", action: #selector(openWeeklyReview(_:)), keyEquivalent: "")
+            .target = self
+        windows.addItem(.separator())
         windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         for menu in [app, edit, windows] {
@@ -278,22 +414,27 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     @objc private func openSettings(_ sender: Any?) {
         open(.settings)
     }
+
+    @objc private func openWeeklyReview(_ sender: Any?) {
+        showWeeklyReview()
+    }
 }
 
-/// The window's contents (MainWindow.cs): the sidebar, with the logo, the pages and where everything stays, and the
-/// open page.
+/// The window's contents (MainWindow.cs): the system's sidebar (a floating glass panel on macOS 26 and later) with the
+/// pages, and the open page.
 struct MainWindowView: View {
     @ObservedObject var model: WindowModel
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             Sidebar(model: model)
-                .frame(width: 230)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .background(Color(Theme.sidebar))
-            page
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Color(Theme.background))
+                .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
+        } detail: {
+            // Exactly the column's size: the board has no scroll of its own (its lists scroll), so without this the
+            // split view would size the column to the board's whole height.
+            GeometryReader { (proxy: GeometryProxy) in
+                page.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            }
         }
         .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
     }
@@ -303,20 +444,26 @@ struct MainWindowView: View {
         switch model.page {
         case .home:
             HomePage(model: model.home).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+        case .avatar:
+            AvatarPage(model: model.avatar).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .ideas:
-            IdeasPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+            BoardPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .settings:
             SettingsPage(model: model.settings).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .help:
             HelpPage(model: model.help).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+        case .history:
+            if let history = model.history {
+                HistoryPage(model: history).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+            }
         }
     }
 }
 
-/// The sidebar (MainWindow.cs): the logo and the name, a button for each page (the open one tinted and in semibold),
-/// and where everything stays.
+/// The sidebar (MainWindow.cs): the logo and the name, the system's sidebar list with a symbol for each page (the
+/// open one selected in the Mac's accent colour), and where everything stays.
 struct Sidebar: View {
-    /// A page's button: Windows' label, whose emoji WPF draws in the text's colour, as the symbol is here.
+    /// A page's row: its SF Symbol and label.
     struct Item {
         let page: AppPage
         let symbol: String
@@ -325,55 +472,57 @@ struct Sidebar: View {
 
     static let items = [
         Item(page: .home, symbol: "house", label: "Home"),
+        Item(page: .avatar, symbol: "person.wave.2", label: "Live avatar"),
         Item(page: .ideas, symbol: "lightbulb", label: "Idea board"),
+        Item(page: .history, symbol: "clock.arrow.circlepath", label: "History"),
         Item(page: .settings, symbol: "gearshape", label: "Settings"),
-        Item(page: .help, symbol: "questionmark.circle", label: "What you can say"),
+        Item(page: .help, symbol: "text.bubble", label: "What you can say"),
     ]
+
+    /// The rows the window has: History only with its page.
+    static func items(history: Bool) -> [Item] { items.filter { history || $0.page != .history } }
 
     static let privacy = "Runs on this Mac. Speech, notes and settings never leave it."
 
     @ObservedObject var model: WindowModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                AppLogo.Mark(size: 28).padding(.trailing, 10)
-                Text(verbatim: "Voice Assistant")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(Theme.text))
-            }
-            .padding(EdgeInsets(top: 0, leading: 8, bottom: 20, trailing: 0))
-            ForEach(Self.items, id: \.page) { (item: Item) in
-                let selected: Bool = model.page == item.page
-                let traits: AccessibilityTraits = selected ? .isSelected : []
-                Button {
-                    model.show(item.page)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: item.symbol).frame(width: 18).accessibilityHidden(true)
-                        Text(verbatim: item.label)
+        let selection = Binding<AppPage?>(
+            get: { model.page },
+            set: { (page: AppPage?) in
+                if let page, page != model.page {
+                    model.show(page)
+                }
+            })
+        // Exactly the column's height, as the detail is, so the note under the list stays on the screen.
+        GeometryReader { (proxy: GeometryProxy) in
+            VStack(alignment: .leading, spacing: 0) {
+                List(selection: selection) {
+                    ForEach(Self.items(history: model.history != nil), id: \.page) { (item: Item) in
+                        Label(item.label, systemImage: item.symbol).tag(item.page)
                     }
                 }
-                .buttonStyle(Self.style(selected: selected))
-                .accessibilityAddTraits(traits)
-                .padding(.bottom, 4)
+                .listStyle(.sidebar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(spacing: 9) {
+                        AppLogo.Mark(size: 26).accessibilityHidden(true)
+                        Text(verbatim: "Voice Assistant").font(.headline)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(EdgeInsets(top: 4, leading: 18, bottom: 10, trailing: 12))
+                }
+
+                Label {
+                    Text(verbatim: Self.privacy)
+                } icon: {
+                    Image(systemName: "lock.shield")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(EdgeInsets(top: 8, leading: 18, bottom: 16, trailing: 14))
             }
-
-            Theme.label(Self.privacy, size: 11, colour: Theme.muted)
-                .padding(EdgeInsets(top: 24, leading: 8, bottom: 0, trailing: 8))
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .padding(EdgeInsets(top: 16, leading: 12, bottom: 12, trailing: 12))
-    }
-
-    /// A page's button (Windows' nav buttons): clear at rest, or the soft accent while its page is open.
-    static func style(selected: Bool) -> ThemeButtonStyle {
-        var style = ThemeButtonStyle(
-            normal: selected ? Theme.accentSoft : Colour(0xEBEBEB, alpha: 0), hover: Colour(0xE0E0E0),
-            pressed: Colour(0xD6D6D6), foreground: Theme.text, border: nil)
-        style.fontSize = 14
-        style.weight = selected ? .semibold : .regular
-        style.padding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
-        style.fillsWidth = true
-        return style
     }
 }

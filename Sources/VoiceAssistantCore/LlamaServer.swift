@@ -124,9 +124,14 @@ public struct LlamaReply: Hashable, Sendable {
     public var content: String
     public var timings: LlamaTimings?
 
-    public init(content: String, timings: LlamaTimings? = nil) {
+    /// Why the model stopped (`choices[0].finish_reason`): "stop", or "length" when the reply was cut off at its
+    /// token limit or the context's end. Nil when the server didn't say.
+    public var finishReason: String?
+
+    public init(content: String, timings: LlamaTimings? = nil, finishReason: String? = nil) {
         self.content = content
         self.timings = timings
+        self.finishReason = finishReason
     }
 }
 
@@ -149,6 +154,10 @@ public struct LlamaServerClient: Sendable {
 
     /// The longest reply asked for, in tokens.
     public static let maxTokens = 300
+
+    /// The longest rewrite asked for, in tokens: a few paragraphs (`InteractionController.rewriteLimit`), within the
+    /// context with its prompt. A longer reply is cut off, and then never typed.
+    public static let rewriteMaxTokens = 2048
 
     /// The environment variable that gives the server its key (it keeps the key off the command line).
     public static let keyVariable = "LLAMA_API_KEY"
@@ -179,19 +188,25 @@ public struct LlamaServerClient: Sendable {
 
     /// The chat completion for these messages: `POST /v1/chat/completions` with the key, temperature 0, at most
     /// `maxTokens`, the prompt cache, the plan grammar, and the model's thinking off (Qwen3 and Gemma 4 templates think
-    /// aloud before answering unless it is).
-    public func chatRequest(_ messages: [ChatTurn]) -> BrainHTTPRequest {
+    /// aloud before answering unless it is). A rewrite asks for free text: no grammar, and more tokens.
+    public func chatRequest(
+        _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens
+    ) -> BrainHTTPRequest {
         let turns = messages.map {
             JSONText.Value.object([("role", .string($0.role)), ("content", .string($0.content))])
         }
-        let body = JSONText.write(.object([
+        var fields: [(String, JSONText.Value)] = [
             ("messages", .array(turns)),
             ("temperature", .int(0)),
-            ("max_tokens", .int(Self.maxTokens)),
+            ("max_tokens", .int(maxTokens)),
             ("cache_prompt", .bool(true)),
-            ("grammar", .string(BrainPrompt.grammar)),
-            ("chat_template_kwargs", .object([("enable_thinking", .bool(false))])),
-        ]))
+        ]
+        if let grammar {
+            fields.append(("grammar", .string(grammar)))
+        }
+
+        fields.append(("chat_template_kwargs", .object([("enable_thinking", .bool(false))])))
+        let body = JSONText.write(.object(fields))
         return BrainHTTPRequest(
             method: "POST", url: url("v1/chat/completions"),
             headers: ["Authorization": "Bearer \(key)", "Content-Type": "application/json; charset=utf-8"],
@@ -203,9 +218,10 @@ public struct LlamaServerClient: Sendable {
 
     /// The model's reply to the messages. Throws `LlamaServerError`, the transport's error, or `CancellationError`.
     public func complete(
-        _ messages: [ChatTurn], timeout: TimeInterval = LlamaServerClient.requestTimeout
+        _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens,
+        timeout: TimeInterval = LlamaServerClient.requestTimeout
     ) async throws -> LlamaReply {
-        let response = try await send(chatRequest(messages), timeout)
+        let response = try await send(chatRequest(messages, grammar: grammar, maxTokens: maxTokens), timeout)
         return try Self.readReply(status: response.status, body: response.body)
     }
 
@@ -266,10 +282,20 @@ public struct LlamaServerClient: Sendable {
                 replyMs: try value(property(t, "predicted_ms")))
         }
 
-        let content = try property(property(item(property(json, "choices"), 0), "message"), "content")
-        guard let found = content else { return LlamaReply(content: "", timings: timings) }
+        let choice = try item(property(json, "choices"), 0)
+        // The finish reason, which the C# doesn't read, never makes a reply unreadable.
+        var finishReason: String?
+        if case .string(let reason?)? = try? property(choice, "finish_reason") {
+            finishReason = reason
+        }
+
+        let content = try property(property(choice, "message"), "content")
+        guard let found = content else {
+            return LlamaReply(content: "", timings: timings, finishReason: finishReason)
+        }
+
         guard case .string(let text?) = found else { throw LlamaServerError.unreadableReply }
-        return LlamaReply(content: text, timings: timings)
+        return LlamaReply(content: text, timings: timings, finishReason: finishReason)
     }
 
     /// `node?[name]` on a JsonNode: nil for a missing node or JSON null; throws unless it's an object without a name

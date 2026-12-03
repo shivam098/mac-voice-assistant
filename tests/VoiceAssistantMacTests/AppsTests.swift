@@ -291,6 +291,31 @@ final class AppsTests: XCTestCase {
         XCTAssertEqual(DesktopResult.ok("Asked the browser to open the page."), result)
     }
 
+    func testExplicitBraveNeverFallsBackToChromeOrTheDefaultBrowser() async throws {
+        let rig = Rig()
+        let chrome = rig.front(9, "com.google.Chrome", "Chrome", window: .window(pid: 9, title: "Work", number: 90))
+        let instagram = link("instagram.com")
+        var result = try await rig.desktop.openURL(instagram, in: .brave)
+        XCTAssertFalse(result.success)
+        XCTAssertTrue(result.message.contains("Brave"))
+        XCTAssertTrue(rig.workspace.opened.isEmpty)
+
+        let brave = URL(fileURLWithPath: "/Applications/Brave Browser.app")
+        rig.workspace.installed["com.brave.Browser"] = brave
+        rig.workspace.openError = NSError(domain: NSCocoaErrorDomain, code: 1)
+        result = try await rig.desktop.openURL(instagram, in: .brave)
+        XCTAssertFalse(result.success)
+        XCTAssertEqual([brave], rig.workspace.opened.map(\.app))
+
+        rig.workspace.openError = nil
+        rig.workspace.onOpen = { _, _ in chrome[kAXTitleAttribute] = "An unrelated page changed" }
+        result = try await rig.desktop.openURL(instagram, in: .brave)
+        XCTAssertNil(result.window, "a changing Chrome tab is not evidence that Brave opened the page")
+        XCTAssertEqual("Asked Brave to open the page.", result.message)
+        XCTAssertEqual([brave, brave], rig.workspace.opened.map(\.app))
+        XCTAssertEqual(instagram.url, rig.workspace.opened.last?.url)
+    }
+
     // MARK: Installed apps
 
     /// The bundles in the three folders and the folders in them, then running apps found nowhere else; named as Finder

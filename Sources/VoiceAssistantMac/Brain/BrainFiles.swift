@@ -3,8 +3,50 @@ import Foundation
 import ThumbFreeCore
 import ThumbFreeSpeech
 
+/// Which on-device language model the AI brain downloads and runs (`AppSettings.brainModel`).
+public enum BrainModelTier: CaseIterable, Equatable, Sendable {
+    /// Qwen3 4B Instruct (2.2 GB): fast, ~3 GB of memory while loaded (the default).
+    case standard
+
+    /// Qwen3 8B Q4_K_M (4.7 GB): stronger reasoning on complex pages and apps, ~6 GB of memory while loaded.
+    case large
+
+    /// Its name in settings.json ("Standard" or "Large").
+    public var settingsName: String {
+        switch self {
+        case .standard: return "Standard"
+        case .large: return "Large"
+        }
+    }
+
+    /// What Settings and logs call it ("Qwen3 4B" or "Qwen3 8B").
+    public var displayName: String {
+        switch self {
+        case .standard: return "Qwen3 4B"
+        case .large: return "Qwen3 8B"
+        }
+    }
+
+    /// Parses a settings.json value case-insensitively ("Standard", "Large", or the model names themselves).
+    public static func parse(_ name: String) -> BrainModelTier? {
+        if DotNet.equalsOrdinalIgnoreCase(name, "Standard")
+            || DotNet.equalsOrdinalIgnoreCase(name, "Qwen3 4B")
+            || DotNet.equalsOrdinalIgnoreCase(name, "Qwen3-4B") {
+            return .standard
+        }
+
+        if DotNet.equalsOrdinalIgnoreCase(name, "Large")
+            || DotNet.equalsOrdinalIgnoreCase(name, "Qwen3 8B")
+            || DotNet.equalsOrdinalIgnoreCase(name, "Qwen3-8B") {
+            return .large
+        }
+
+        return nil
+    }
+}
+
 /// The AI brain's files (windows-voice-assistant src/VoiceAssistant.App/Brain/BrainFiles.cs): llama.cpp's server for
-/// Apple silicon, which runs the model on the graphics chip with Metal, and the Qwen3 4B Instruct model. Downloaded
+/// Apple silicon, which runs the model on the graphics chip with Metal, and the Qwen3 4B or Qwen3 8B model. Downloaded
 /// once, on request, from their official releases by ThumbFree's model store, which resumes a download that stopped and
 /// checks each file's SHA-256 before giving it its name. Paths in settings override the downloaded ones; files there
 /// are never downloaded over or deleted.
@@ -38,6 +80,14 @@ public struct BrainFiles: Sendable {
             + "Qwen3-4B-Instruct-2507-Q4_0.gguf",
         "e0ba675d86ab277c61701c6793659b2ae801d95e3be791464c321e6fbf613be2", 2_375_773_280)
 
+    /// Larger 8B option for Macs with plenty of unified memory, pinned by commit and SHA-256 (`enable_thinking: false`
+    /// is sent on every chat completion).
+    static let pinnedLargeModel = ModelFile(
+        "Qwen3-8B-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/a6adef130ffb23ddaf1a62fec9dced968c9bc482/"
+            + "Qwen3-8B-Q4_K_M.gguf",
+        "120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4", 5_027_784_512)
+
     static let chosenFileMissing = "A file chosen in settings.json (brainServerPath or brainModelPath) doesn't exist."
 
     /// What a download fetches: llama.cpp's archive and the model. The integration test uses a small model instead.
@@ -45,12 +95,14 @@ public struct BrainFiles: Sendable {
         var server: ModelFile
         var model: ModelFile
 
-        /// This Mac's llama.cpp build (by its processor, even when this app runs under Rosetta) and the model.
-        static var pinned: Downloads {
+        /// This Mac's llama.cpp build (by its processor, even when this app runs under Rosetta) and the chosen model.
+        static func pinned(_ tier: BrainModelTier = .standard) -> Downloads {
             Downloads(
                 server: BrainFiles.isAppleSilicon ? BrainFiles.pinnedServer : BrainFiles.pinnedIntelServer,
-                model: BrainFiles.pinnedModel)
+                model: tier == .large ? BrainFiles.pinnedLargeModel : BrainFiles.pinnedModel)
         }
+
+        static var pinned: Downloads { pinned(.standard) }
     }
 
     /// Where downloads go: ~/Library/Application Support/VoiceAssistant/brain, or settings.json's `brainFolder`.
@@ -62,6 +114,10 @@ public struct BrainFiles: Sendable {
     /// The model: the downloaded one, or settings.json's `brainModelPath` (the prompt is measured with Qwen3 4B).
     public let modelPath: String
 
+    public let tier: BrainModelTier
+
+    public var displayName: String { tier.displayName }
+
     let serverChosen: Bool
     let modelChosen: Bool
     let downloads: Downloads
@@ -69,17 +125,24 @@ public struct BrainFiles: Sendable {
     /// The downloads' session (tests); nil uses the model store's.
     let session: URLSession?
 
-    /// Settings' `brainFolder`, `brainServerPath` and `brainModelPath`: nil or blank for the defaults. A "~" at the
-    /// start is the home folder (Windows expands %VARIABLES% instead).
-    public init(folder: String? = nil, serverPath: String? = nil, modelPath: String? = nil) {
-        self.init(folder: folder, serverPath: serverPath, modelPath: modelPath, downloads: .pinned)
+    /// Settings' `brainFolder`, `brainServerPath`, `brainModelPath` and `brainModel`: nil or blank for the defaults.
+    /// A "~" at the start is the home folder (Windows expands %VARIABLES% instead).
+    public init(
+        folder: String? = nil, serverPath: String? = nil, modelPath: String? = nil, tier: BrainModelTier = .standard
+    ) {
+        self.init(
+            folder: folder, serverPath: serverPath, modelPath: modelPath, tier: tier, downloads: .pinned(tier))
     }
 
-    init(folder: String?, serverPath: String?, modelPath: String?, downloads: Downloads, session: URLSession? = nil) {
+    init(
+        folder: String?, serverPath: String?, modelPath: String?, tier: BrainModelTier = .standard,
+        downloads: Downloads, session: URLSession? = nil
+    ) {
         let place = Self.setting(folder) ?? Self.defaultFolder
         let server = Self.setting(serverPath)
         let model = Self.setting(modelPath)
         self.folder = place
+        self.tier = tier
         serverChosen = server != nil
         modelChosen = model != nil
         self.serverPath = server ?? Self.combine(place, "llama.cpp-\(Self.llamaBuild)/llama-server")

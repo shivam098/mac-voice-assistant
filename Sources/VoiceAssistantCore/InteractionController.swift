@@ -41,6 +41,23 @@ public struct ControllerOptions {
     /// The most the AI brain may take to answer, in seconds (C#'s `BrainPlanLimit`). At most a day: more, or
     /// `.infinity`, waits a day.
     public var brainPlanLimit: TimeInterval
+
+    /// How long right after a command another request in command mode still reaches the AI brain without repeating
+    /// the wake word, in seconds (`0` disables it).
+    public var brainFollowUpTimeout: TimeInterval
+
+    /// Smart formatting for dictation, as ThumbFree does it (on in the app unless Settings turns it off): a corrected
+    /// time or day keeps only the correction, and where the box takes line breaks emails and spoken lists are laid out
+    /// (`layOutDictation`).
+    public var smartFormatting: Bool
+
+    /// "Words I use often" (`Vocabulary.parse`d): exact and near-miss matches in dictation take their spelling, before
+    /// the formatter runs.
+    public var vocabulary: [String]
+
+    /// Casual style in chat apps (on in the app unless Settings turns it off): a message ends without its full stop
+    /// (`ChatStyle`).
+    public var casualChat: Bool
     public var clock: () -> Date
 
     public init(
@@ -51,6 +68,10 @@ public struct ControllerOptions {
         learnWindow: TimeInterval = 30,
         wakeWordLabel: String = "Hey Jarvis",
         brainPlanLimit: TimeInterval = 60,
+        brainFollowUpTimeout: TimeInterval = 0,
+        smartFormatting: Bool = false,
+        vocabulary: [String] = [],
+        casualChat: Bool = false,
         clock: @escaping () -> Date = { Date() }
     ) {
         self.returnToCommandModeAfterSend = returnToCommandModeAfterSend
@@ -60,6 +81,10 @@ public struct ControllerOptions {
         self.learnWindow = learnWindow
         self.wakeWordLabel = wakeWordLabel
         self.brainPlanLimit = brainPlanLimit
+        self.brainFollowUpTimeout = brainFollowUpTimeout
+        self.smartFormatting = smartFormatting
+        self.vocabulary = vocabulary
+        self.casualChat = casualChat
         self.clock = clock
     }
 }
@@ -105,6 +130,35 @@ public final class InteractionController {
     var needsLeadingSpace = false
     var endsSentence = true
     var searchField = false
+
+    /// Voice typing's box, read when typing starts: whether it takes line breaks (nil when it doesn't say, or couldn't
+    /// be read) and whether it's an email. Where the cursor is, for smart formatting: at a line's start (a list there
+    /// needs no line break first) and at the box's start, only white space before it (where an email may begin).
+    var targetMultiLine: Bool?
+    var targetEmail = false
+
+    /// Voice typing's box is in a chat app (casual style) or a developer app (`CodeCasing`). In casual style a phrase's
+    /// full stop is typed only when another phrase follows it (`periodPending`), so a sent message ends without one.
+    var targetChat = false
+    var targetCode = false
+    var periodPending = false
+
+    /// The end of the phrase whose full stop is held (as `typedTail`): the full stop is typed only while the box still
+    /// ends this way.
+    var heldTail: [UInt16]?
+
+    /// The dictation key's last chat message, typed without its full stop, and its window: a dictation that follows it
+    /// there types the full stop first (`resumesChatMessage`).
+    var heldFullStop: (window: Int, typed: String)?
+    var atLineStart = true
+    var atBoxStart = true
+
+    /// Where typing was before each of `segments`, for "scratch that" to put back.
+    var placesBefore: [TypingPlace] = []
+
+    /// `needsLeadingSpace` and `endsSentence` were worked out for where the cursor is; false once something else moved
+    /// it (keys, push-to-talk, the brain), when "scratch that" back to there decides the space as Windows does.
+    var placeKnown = true
     var awakeSince = Date.distantPast
     var pendingUnrecognized: (phrase: String, at: Date)?
 
@@ -116,10 +170,24 @@ public final class InteractionController {
     // The AI brain.
     var brainPending: BrainPending?
     var brainRequest: String?
+    var currentSpoken: String?
+    /// A request said to the live avatar is running (`runAvatarRequest`): the avatar says what's reported.
+    var avatarRequestRunning = false
+    var currentHasChainedStartTyping = false
     let brainActivity = BrainActivity()
 
-    /// The last utterance was "Hey Jarvis" on its own: the next one is addressed to Jarvis.
+    /// An explicit wake without a command: the next utterance is addressed to Jarvis.
     var brainAddressed = false
+
+    /// When the last command succeeded in command mode, so a quick follow-up within `brainFollowUpTimeout` still
+    /// reaches the AI brain without repeating the wake word.
+    var lastCommandAt: Date?
+
+    /// The board's latest capture as it was when something else was last said or dictated: "undo that" and "no, 6 pm"
+    /// are then about that something else, so they no longer reach it.
+    var staleCapture: String?
+
+    public var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
 
     /// The public call running now, to catch one that overlaps it (the class's contract).
     let calls = CallGuard()
@@ -146,6 +214,11 @@ public final class InteractionController {
 
     public var onStatus: ((AssistantStatus) -> Void)?
 
+    /// A dictation the dictation key typed, with the name of its app and its window, or that found no window to go in
+    /// ("" and nil): History keeps it, unless the window may be private. Never a dictation a password box refused, nor
+    /// "paste last" typing one again.
+    public var onDictated: ((_ text: String, _ app: String, _ window: WindowInfo?) -> Void)?
+
     /// A voice command asked to stop listening: the host turns the microphone off.
     public var onPauseRequested: (() -> Void)?
 
@@ -161,11 +234,26 @@ public final class InteractionController {
     /// "show my ideas": the host opens the board (on that list, or the whole board for nil).
     public var onShowBoardRequested: ((BoardList?) -> Void)?
 
+    /// "What's on today": the daily brief to say. Nil: the board's own template (`BoardBrief`), when it's the store.
+    public var dailyBrief: (() -> String?)?
+
+    /// Something to say aloud (the daily brief), not while a live avatar request runs: the avatar says it itself.
+    public var onSpeak: ((String) -> Void)?
+
+    /// "Weekly review": the host opens the weekly review on the board.
+    public var onWeeklyReviewRequested: (() -> Void)?
+
     /// Numbers to draw on screen (nil hides them).
     public var onChoicesChanged: (([ChoiceBadge]?) -> Void)?
 
     /// Briefly outline what was just clicked, selected or focused.
     public var onHighlight: ((ScreenRect) -> Void)?
+
+    /// Unlike a highlight, this is emitted only after the desktop successfully clicks a control.
+    public var onClicked: ((ScreenRect) -> Void)?
+
+    /// An accepted wake phrase or the explicit wake button, never just microphone activity.
+    public var onWake: (() -> Void)?
 
     /// The on-device model for requests the fixed commands don't cover; nil keeps the fixed commands only.
     public var brain: BrainModel?
@@ -177,6 +265,12 @@ public final class InteractionController {
 
     /// The last text typed by dictation, for "paste last transcript". Kept only in memory.
     public internal(set) var lastTranscript: String?
+
+    /// Words added since the start ("Add" on a correction, `learnWord`), spelled as the word list's are.
+    public private(set) var learnedWords: [String] = []
+
+    /// The last dictation the dictation key typed, where the text before it was known, for `correctedWord`.
+    var lastDictation: (typed: String, before: String, window: Int, at: Date)?
 
     /// The window dictation types into.
     public internal(set) var target: WindowInfo?
@@ -193,7 +287,7 @@ public final class InteractionController {
 
     /// Starts a public call: false when another is still running, which the class's contract rules out. Then the
     /// call is logged, does nothing and says so (debug builds stop at `overlapped`'s assertion first).
-    private func beginCall(_ name: String) -> Bool {
+    func beginCall(_ name: String) -> Bool {
         if calls.enter() {
             return true
         }
@@ -220,6 +314,8 @@ public final class InteractionController {
 
         if mode != .paused {
             mode = .paused
+            brainAddressed = false
+            lastCommandAt = nil
             report(.info, "Paused. Microphone is off.")
         }
 
@@ -234,6 +330,27 @@ public final class InteractionController {
         defer { calls.leave() }
         untypedText = nil
         return true
+    }
+
+    /// The wake button addresses the next request just like the wake phrase alone, without inventing a transcript.
+    public func wakeFromStandby() {
+        guard beginCall("wakeFromStandby") else { return }
+        defer { calls.leave() }
+        guard mode == .standby else { return }
+        clearPending()
+        onWake?()
+        listenForRequest(heard: nil)
+    }
+
+    private func listenForRequest(heard: String?) {
+        awake()
+        brainAddressed = true
+        if brainTakes {
+            brain?.prepare()
+        }
+
+        trace(heard == nil ? "wake: button" : "wake")
+        report(.info, "Yes? Say a command.", heard)
     }
 
     /// Call periodically: returns to standby when the wake word's command window has expired. False if another call
@@ -309,12 +426,16 @@ public final class InteractionController {
 
         if brainPending != nil && !answers {
             brainPending = nil
+            lastCommandAt = nil
             trace("brain: waiting step dropped")
         }
 
-        // The AI brain acts only on speech addressed to Jarvis: said with the wake word, right after "Hey Jarvis" on
-        // its own, or when commands need no wake word. Conversation in the 30 s after a command is never planned.
-        let addressed = parsed.wokeUp || brainAddressed || !options.wakeWordEnabled
+        // The AI brain acts on speech addressed to Jarvis: said with the wake word, right after "Hey Jarvis" on its
+        // own, within the short follow-up window right after a command, or when commands need no wake word. Later
+        // conversation in the 30 s awake window is never planned.
+        let inFollowUp = mode == .command && options.brainFollowUpTimeout > 0
+            && lastCommandAt.map { options.clock().timeIntervalSince($0) <= options.brainFollowUpTimeout } == true
+        let addressed = parsed.wokeUp || brainAddressed || inFollowUp || !options.wakeWordEnabled
         brainAddressed = false
 
         if parsed.isEmpty {
@@ -333,21 +454,24 @@ public final class InteractionController {
             return
         }
 
+        if parsed.wokeUp && mode != .dictation && confidence >= options.minCommandConfidence {
+            onWake?()
+        }
+
         if parsed.isWakeOnly {
             if mode != .dictation {
-                awake()
-                brainAddressed = true
-                if brainTakes {
-                    // A request is probably next: a sleeping model starts loading while it's said.
-                    brain?.prepare()
-                }
-
-                trace("wake")
-                report(.info, "Yes? Say a command.", heard)
+                listenForRequest(heard: heard)
             }
 
             return
         }
+
+        // While typing, only after the wake word: there "undo that" and "no, 6 pm" are the user's own text.
+        if mode != .dictation || parsed.wokeUp, try followUpCapture(transcript, heard) {
+            return
+        }
+
+        noteSomethingElse()
 
         if let unrecognized = parsed.unrecognized {
             if mode == .standby {
@@ -363,9 +487,15 @@ public final class InteractionController {
                 }
 
                 // Not a fixed command: the AI brain plans it from what's on screen.
-                if try await askBrain(parsed.spoken ?? unrecognized, heard) == nil {
+                let outcome = try await askBrain(parsed.spoken ?? unrecognized, heard)
+                if outcome == nil {
                     // No plan: a rephrasing that works can still be learned.
                     pendingUnrecognized = (unrecognized, options.clock())
+                    lastCommandAt = nil
+                } else if outcome == true && !isAwaitingAnswer && mode == .command {
+                    lastCommandAt = options.clock()
+                } else {
+                    lastCommandAt = nil
                 }
 
                 if mode == .command {
@@ -375,6 +505,7 @@ public final class InteractionController {
                 return
             }
 
+            lastCommandAt = nil
             pendingUnrecognized = (unrecognized, options.clock())
             trace("unrecognized command")
             let message = brain?.availability == .notInstalled
@@ -406,6 +537,8 @@ public final class InteractionController {
         // A single command that finds nothing ("open the MrBeast video on YouTube" read as an app name) goes to the
         // brain.
         brainRequest = parsed.commands.count == 1 && addressed ? parsed.spoken : nil
+        currentSpoken = parsed.fromLearnedPhrase ? nil : parsed.spoken
+        currentHasChainedStartTyping = parsed.commands.count == 2 && parsed.commands[1].kind == .startTyping
         do {
             for command in parsed.commands {
                 try Task.checkCancellation()
@@ -424,14 +557,22 @@ public final class InteractionController {
             }
         } catch {
             brainRequest = nil
+            currentSpoken = nil
+            currentHasChainedStartTyping = false
             throw error
         }
 
         brainRequest = nil
+        currentSpoken = nil
+        currentHasChainedStartTyping = false
         learnRephrasing(parsed, allSucceeded, heard)
 
+        let cancelled = parsed.commands.contains { $0.kind == .cancel }
         if mode == .command {
             awakeSince = options.clock()
+            lastCommandAt = allSucceeded && !cancelled && !isAwaitingAnswer ? awakeSince : nil
+        } else {
+            lastCommandAt = nil
         }
     }
 
@@ -458,23 +599,227 @@ public final class InteractionController {
         guard beginCall("insertDictation") else { throw ControllerBusy(call: "insertDictation") }
         defer { calls.leave() }
 
+        noteSomethingElse()
+
         // Dictation that names a list ("add to my ideas …") is filed on the board instead of typed.
         let cleaned = TranscriptText.clean(transcript)
         if board != nil,
            let intent = BoardGrammar.parse(
                cleaned, now: boardNow(), explicitOnly: true, timeZone: parser.boardTimeZone),
            intent.action == .add {
-            _ = try executeBoard(intent, cleaned)
+            _ = try executeBoard(intent, cleaned, source: .dictation)
             return
         }
 
-        let formatted = formatter.format(transcript)
+        let box = desktop.dictationTarget()
+        var target = box
+        let resumes = resumesChatMessage(box)
+        if resumes, let before = box?.textBefore {
+            // The message before ends a sentence after all: this dictation starts the next.
+            target?.textBefore = before + "."
+        }
+
+        let formatted = formatDictation(transcript, target)
         if formatted.isEmpty {
             report(.info, "I didn't catch anything to type.")
             return
         }
 
-        try insertIntoFocused(formatted, cleaned, fileIfNoTextBox: true)
+        // Only in a box whose text can be read: the next dictation must see that the message is still there.
+        var laidOut = layOutDictation(formatted, target)
+        var holds = false
+        if options.casualChat && target?.chat == true && target?.search != true && box?.textBefore != nil,
+           let casual = ChatStyle.withoutFinalFullStop(laidOut) {
+            laidOut = casual
+            holds = true
+        }
+
+        try insertIntoFocused(
+            formatted, cleaned, fileIfNoTextBox: true, laidOut: laidOut, textBefore: box?.textBefore,
+            resumesFullStop: resumes, holdsFullStop: holds, records: true)
+    }
+
+    /// A dictation for the first-run guide's practice box: the text the dictation key would type into a box like
+    /// `target` (formatted, laid out and spaced from the text before its cursor), without typing it, filing it on the
+    /// board or keeping it (History, paste last, corrections). Throws `ControllerBusy` as `insertDictation` does.
+    public func practiceDictation(_ transcript: String, into target: DictationTarget) throws -> String {
+        guard beginCall("practiceDictation") else { throw ControllerBusy(call: "practiceDictation") }
+        defer { calls.leave() }
+        let formatted = formatDictation(transcript, target)
+        guard !formatted.isEmpty else { return "" }
+        return Insertion.withSpacing(
+            Insertion.normalizeLineEnds(target.textBefore), layOutDictation(formatted, target))
+    }
+
+    /// The box still ends with the dictation key's last chat message in the same window, typed without its full stop:
+    /// the dictation that follows it there types that full stop first.
+    func resumesChatMessage(_ box: DictationTarget?) -> Bool {
+        guard options.casualChat, box?.chat == true, let held = heldFullStop,
+              desktop.foregroundWindow()?.handle == held.window,
+              let before = Insertion.normalizeLineEnds(box?.textBefore) else { return false }
+        let typed = DotNet.trimEnd(Insertion.normalizeLineEnds(held.typed) ?? held.typed)
+        return !typed.isEmpty && DotNet.endsWith(before, typed)
+    }
+
+    // MARK: Smart formatting (ThumbFree's text pipeline: thumbfree-mac `LiveTyping.shape`, PLAN.md 3.2–3.3)
+
+    /// The word list's spellings ("git hub" → "GitHub"), then the formatter: continuing the sentence before the cursor,
+    /// with no full stop in a search box.
+    func formatDictation(_ said: String, _ target: DictationTarget?) -> String {
+        let before = Insertion.normalizeLineEnds(target?.textBefore)
+        let formatted = formatter.format(
+            spell(said), continuesSentence: Insertion.continuesSentence(before), searchField: target?.search ?? false)
+        return target?.code == true ? CodeCasing.apply(formatted) : formatted
+    }
+
+    /// Near misses of the listed words written the way they're listed (ThumbFree's `Vocabulary.correct`, on the
+    /// cleaned phrase).
+    func spell(_ said: String) -> String {
+        let words = options.vocabulary + learnedWords
+        return words.isEmpty ? said : Vocabulary.correct(TranscriptText.clean(said), words)
+    }
+
+    /// A word of the last dictation the dictation key typed that has since been written another way in its box (a
+    /// spelling fixed by hand: `Corrections.find`), while the same window is in front, within 5 minutes; each such
+    /// dictation gives one at most. Nil when there's none, or the box can't be read.
+    public func correctedWord() -> (from: String, to: String)? {
+        guard beginCall("correctedWord") else { return nil }
+        defer { calls.leave() }
+        guard let last = lastDictation else { return nil }
+        if options.clock().timeIntervalSince(last.at) > 300 {
+            lastDictation = nil
+            return nil
+        }
+
+        guard desktop.foregroundWindow()?.handle == last.window, let now = desktop.dictationTarget()?.textBefore,
+              let found = Corrections.find(typed: last.typed, before: last.before, now: now) else { return nil }
+        lastDictation = nil
+        return found
+    }
+
+    /// Spells `word` as written from now on, as a word of "Words I use often" (the app adds it to the list too).
+    public func learnWord(_ word: String) {
+        let known = (options.vocabulary + learnedWords).contains { DotNet.equalsOrdinalIgnoreCase($0, word) }
+        if !known {
+            learnedWords.append(word)
+        }
+    }
+
+    /// After the formatter, as ThumbFree lays dictation out. With smart formatting (never in a search box) a corrected
+    /// time or day keeps only the correction, and in a box that takes line breaks (or doesn't say) an email gets its
+    /// greeting and sign-off on lines of their own and a spoken list becomes a list, which starts a line unless the
+    /// cursor is at the start of one. A box that takes no line breaks gets spaces for them, smart formatting or not.
+    func layOutDictation(_ formatted: String, _ target: DictationTarget?) -> String {
+        let field = Self.field(target)
+        var text = formatted
+        if !text.isEmpty && options.smartFormatting && !field.search {
+            let before = Insertion.normalizeLineEnds(target?.textBefore)
+            let atStart = before != nil && DotNet.isNullOrWhiteSpace(before)
+            let corrected = SelfCorrection.apply(text)
+            let laid = field.multiLine
+                ? DictationLayout.apply(text, LayoutContext(multiLine: true, atStart: atStart, email: field.email))
+                : corrected
+            let midLine = before.flatMap { $0.unicodeScalars.last }.map { $0 != "\n" } ?? false
+            text = !DotNet.ordinalEquals(laid, corrected) && !atStart && midLine ? "\n" + laid : laid
+        }
+
+        return Insertion.forField(text, field)
+    }
+
+    /// ThumbFree's `FieldInfo` for the box: one that doesn't say whether it takes line breaks is taken to, as on
+    /// Windows ("new line" presses the app's new-line keys); a search box takes none.
+    static func field(_ target: DictationTarget?) -> FieldInfo {
+        let search = target?.search ?? false
+        return FieldInfo(
+            search: search, multiLine: search ? false : (target?.multiLine ?? true),
+            email: !search && target?.email == true)
+    }
+
+    /// `layOutDictation` for one voice-typed phrase, with where the cursor is as typing keeps track of it
+    /// (`atBoxStart`, `atLineStart`): the box's text isn't read again between phrases. Line breaks become spaces only
+    /// in a box read as taking none; one that couldn't be read types them, as before.
+    func layOutTyped(_ formatted: String) -> String {
+        let singleLine = targetMultiLine == false
+        var text = formatted
+        if options.smartFormatting && !searchField {
+            let corrected = SelfCorrection.apply(formatted)
+            let laid = singleLine
+                ? corrected
+                : DictationLayout.apply(
+                    formatted, LayoutContext(multiLine: true, atStart: atBoxStart, email: targetEmail))
+            text = !DotNet.ordinalEquals(laid, corrected) && !atBoxStart && !atLineStart ? "\n" + laid : laid
+        }
+
+        return singleLine ? Insertion.forField(text, FieldInfo(multiLine: false)) : text
+    }
+
+    /// Where the cursor is, from the text before it. Where that isn't known, as ThumbFree takes it: not at the box's
+    /// start (no email layout) and not in the middle of a line (no line break before a list).
+    func noteCursor(_ textBefore: String?) {
+        guard let before = Insertion.normalizeLineEnds(textBefore) else {
+            atLineStart = true
+            atBoxStart = false
+            return
+        }
+
+        atLineStart = DotNet.trimEnd(before, [" ", "\t"]).unicodeScalars.last.map { $0 == "\n" } ?? true
+        atBoxStart = DotNet.isNullOrWhiteSpace(before)
+    }
+
+    /// After `text` is typed at the cursor.
+    func noteTyped(_ text: String) {
+        if let last = DotNet.trimEnd(text, [" ", "\t"]).unicodeScalars.last {
+            atLineStart = last == "\n"
+        }
+
+        atBoxStart = atBoxStart && DotNet.isNullOrWhiteSpace(text)
+    }
+
+    /// What typing knows of the place it types at: whether a space must come first, whether a sentence ended there,
+    /// `atLineStart`, `atBoxStart`, and whether the first two were worked out for it (`placeKnown`).
+    struct TypingPlace {
+        var needsLeadingSpace: Bool
+        var endsSentence: Bool
+        var atLineStart: Bool
+        var atBoxStart: Bool
+        var known: Bool
+        var periodPending = false
+        var heldTail: [UInt16]?
+    }
+
+    var typingPlace: TypingPlace {
+        get {
+            TypingPlace(
+                needsLeadingSpace: needsLeadingSpace, endsSentence: endsSentence, atLineStart: atLineStart,
+                atBoxStart: atBoxStart, known: placeKnown, periodPending: periodPending, heldTail: heldTail)
+        }
+        set {
+            needsLeadingSpace = newValue.needsLeadingSpace
+            endsSentence = newValue.endsSentence
+            atLineStart = newValue.atLineStart
+            atBoxStart = newValue.atBoxStart
+            placeKnown = newValue.known
+            periodPending = newValue.periodPending
+            heldTail = newValue.heldTail
+        }
+    }
+
+    /// A phrase or line breaks `length` long were typed at `place`: "scratch that" takes them back, and typing back
+    /// there.
+    func noteSegment(_ length: Int, at place: TypingPlace) {
+        segments.append(length)
+        placesBefore.append(place)
+    }
+
+    /// Earlier phrases can no longer be taken back by length, and the cursor is where `textBefore` says, or where it
+    /// isn't known (`noteCursor`, and not `placeKnown`).
+    func forgetPhrases(textBefore: String? = nil) {
+        segments.removeAll()
+        placesBefore.removeAll()
+        noteCursor(textBefore)
+        placeKnown = textBefore != nil
+        periodPending = false
+        heldTail = nil
     }
 
     /// Types the last dictated text again into the focused field. Throws `ControllerBusy` if another call was still
@@ -487,10 +832,13 @@ public final class InteractionController {
             return
         }
 
-        try insertIntoFocused(last, nil)
+        // Laid out already: only the box's rules apply again (no line breaks where it takes none).
+        let target = desktop.dictationTarget()
+        try insertIntoFocused(
+            last, nil, laidOut: Insertion.forField(last, Self.field(target)), textBefore: target?.textBefore)
     }
 
-    private func execute(_ command: VoiceCommand, _ heard: String) async throws -> Bool {
+    func execute(_ command: VoiceCommand, _ heard: String) async throws -> Bool {
         if mode == .dictation && [.openApp, .switchToApp, .selectTab, .click, .showNumbers].contains(command.kind) {
             // "Hey Jarvis, go to the first tab" while typing: stop typing first so nothing lands in the new place.
             awake()
@@ -508,7 +856,8 @@ public final class InteractionController {
         case .switchToApp:
             return try await navigate(argument, newWindow: false, heard)
         case .openInNewTab, .openInNewWindow:
-            return try await openInNewPlace(argument, window: command.kind == .openInNewWindow, heard)
+            return try await openInNewPlace(
+                argument, window: command.kind == .openInNewWindow, browser: command.browser, heard)
         case .startTyping:
             return try await startTyping(heard)
         case .focusSearch:
@@ -532,16 +881,27 @@ public final class InteractionController {
                 return false
             }
 
+            let place = placesBefore.popLast()
             try desktop.backspace(last)
             typedTail = nil
-            needsLeadingSpace = !segments.isEmpty || boxHadText
+            if let place, place.known {
+                typingPlace = place
+            } else {
+                // Something else had moved the cursor before the phrase: the space as Windows decides it.
+                needsLeadingSpace = !segments.isEmpty || boxHadText
+                atLineStart = place?.atLineStart ?? true
+                atBoxStart = place?.atBoxStart ?? false
+                periodPending = place?.periodPending ?? false
+                heldTail = place?.heldTail
+                placeKnown = false
+            }
             report(.success, "Removed the last phrase.", heard)
             return true
         case .clearBox:
             guard ensureTargetFocused(heard, nil) else { return false }
             try desktop.pressKeys(keys.selectAll)
             try desktop.backspace(1)
-            segments.removeAll()
+            forgetPhrases(textBefore: "")
             typedTail = nil
             boxHadText = false
             needsLeadingSpace = false
@@ -554,9 +914,12 @@ public final class InteractionController {
 
             // A typing, so it's refused where typing is (the Mac's secure input), unlike "press enter".
             try desktop.typeText(String(repeating: "\n", count: lines), newLineKeys: newLineKeys)
-            segments.append(lines)
+            noteSegment(lines, at: typingPlace)
             needsLeadingSpace = false
             endsSentence = true
+            atLineStart = true
+            placeKnown = true
+            periodPending = false
             report(.success, lines == 1 ? "New line." : "New paragraph.", heard)
             return true
         case .stopTyping:
@@ -594,6 +957,8 @@ public final class InteractionController {
             return hadPending
         case .deleteText, .replaceText:
             return try editText(command.edit ?? TextEdit(), heard)
+        case .rewrite:
+            return try await rewriteSelection(argument, heard)
         case .board:
             guard let intent = command.board else { return false }
             return try executeBoard(intent, heard)
@@ -712,13 +1077,14 @@ public final class InteractionController {
         needsLeadingSpace = !rest.isEmpty && !Self.endsWithWhiteSpace(rest)
         let trimmed = DotNet.trimEnd(rest, [" "])
         endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
+        forgetPhrases(textBefore: rest)
         report(.success, Self.describeEdit(edit), heard)
         return true
     }
 
     /// Lengths of earlier phrases no longer match the text, so "scratch that" can't undo by length any more.
     private func forgetTypedLengths() {
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
     }
 
@@ -742,12 +1108,17 @@ public final class InteractionController {
     // "yes", "no", "two" are everyday words: no hint for those.
     private func isCommandWithoutWakeWord(_ transcript: String) -> Bool {
         parser.parse(transcript, .command).commands.contains {
-            ![.confirm, .cancel, .choose, .showNumbers, .hideNumbers].contains($0.kind)
+            ![.confirm, .cancel, .choose, .showNumbers, .hideNumbers, .rewrite].contains($0.kind)
         }
     }
 
-    /// Adds to the idea board, opens it, or ticks an item off; says what happened.
-    func executeBoard(_ intent: BoardIntent, _ heard: String, noTextBox: Bool = false) throws -> Bool {
+    /// Adds to the idea board, opens it, or ticks an item off; says what happened. An add whose words named where it
+    /// goes (`BoardIntent.triaged`: "add to my ideas …", "remind me … at 5") is filed there, already triaged; anything
+    /// else ("note down …", dictation with no text box) goes to the Inbox. Either way the words heard are kept with it.
+    /// `noTextBox`: dictation filed because there was nowhere to type it (so `source` is dictation).
+    func executeBoard(
+        _ intent: BoardIntent, _ heard: String, noTextBox: Bool = false, source: BoardSource = .voice
+    ) throws -> Bool {
         guard let board else {
             report(.warning, "The idea board isn't available.", heard)
             return false
@@ -756,21 +1127,33 @@ public final class InteractionController {
         switch intent.action {
         case .add:
             let list = intent.list ?? .ideas
-            let item = try board.add(list, intent.text, due: intent.due)
+            let inbox = !intent.triaged || intent.list == nil
+            // "Remind me to file taxes today" at 3 pm: its default time has passed, so it goes on Today with no time
+            // rather than popping up at once. A clock time said ("today at 9 am") is kept as said.
+            let late = intent.due.map { $0 <= boardNow() && !BoardGrammar.hasClockTime(heard) } ?? false
+            let capture = BoardCapture(
+                stage: late ? .today : inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source,
+                transcript: heard)
+            let item = try board.capture(list, intent.text, due: late ? nil : intent.due, as: capture)
             let timed = item.due == nil ? "" : " with time"
-            trace("board add \(list.rawValue)\(timed)\(noTextBox ? " (no text box)" : "")")
-            let lead = noTextBox ? "No text box, so I saved it. " : ""
+            let filed = (inbox ? " to the inbox" : "") + (noTextBox ? " (no text box)" : "")
+            trace("board add \(list.rawValue)\(timed)\(filed)")
+            let quoted = "“\(Self.short(item.text, 50))”."
             let message: String
             if let due = item.due {
-                let now = boardNow()
-                let soon = due > now && due.timeIntervalSince(now) < 3600
-                message = "Reminder \(soon ? "" : "for ")\(Self.describeDue(due, now, parser.boardTimeZone)): "
-                    + "“\(Self.short(item.text, 50))”."
+                let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
+                message = lead + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
+            } else if late, let passed = intent.due {
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Saved to Today with no time ("
+                    + Self.invariantDate(passed, "h:mm a", parser.boardTimeZone) + " has passed): " + quoted
+            } else if inbox {
+                message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
             } else {
-                message = "Added to \(Self.listName(list)): “\(Self.short(item.text, 50))”."
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Added to \(Self.listName(list)): "
+                    + quoted
             }
 
-            report(.success, lead + message, heard)
+            report(.success, message, heard)
             return true
         case .show:
             onShowBoardRequested?(intent.list)
@@ -784,7 +1167,93 @@ public final class InteractionController {
                     ?? "I couldn't find “\(Self.short(intent.text, 40))” on your board.",
                 heard)
             return done != nil
+        case .brief:
+            let store = board as? BoardStore
+            let template = store.map { BoardBrief($0.views()).text(timeZone: $0.timeZone) }
+            guard let brief = dailyBrief?() ?? template else {
+                report(.warning, "The daily brief isn't available.", heard)
+                return false
+            }
+
+            trace("board brief")
+            report(.success, brief, heard)
+            if !avatarRequestRunning {
+                onSpeak?(brief)
+            }
+
+            return true
+        case .review:
+            trace("board weekly review")
+            onWeeklyReviewRequested?()
+            report(.info, "Opening your weekly review.", heard)
+            return true
         }
+    }
+
+    /// "Reminder set for Thu 4 Dec, 5:00 PM", with "(in 10 min)" when that's within the hour: the time in full, so
+    /// a misheard day or hour shows at once (and "no, 6 pm" can correct it).
+    public static func readBack(_ due: Date, _ now: Date, _ timeZone: TimeZone) -> String {
+        let soon = due > now && due.timeIntervalSince(now) < 3600
+        return "Reminder set for \(ReminderTime.describe(due, timeZone: timeZone))"
+            + (soon ? " (\(describeDue(due, now, timeZone)))" : "")
+    }
+
+    /// Something other than a follow-up to a capture was said or dictated: the board's latest capture is no longer
+    /// the last thing done, so "undo that" doesn't reach it any more.
+    func noteSomethingElse() {
+        staleCapture = board?.recentCapture(within: BoardStore.correctionWindow)?.item.id
+    }
+
+    /// "Undo that" within `BoardStore.undoWindow` of a capture removes it; "no, 6 pm", "make it Friday" within
+    /// `BoardStore.correctionWindow` of a reminder moves it (and lets it remind again). Only the board's latest capture
+    /// (said, dictated or typed in Quick Entry), and only while nothing else was said or dictated since. True when the
+    /// utterance was such a follow-up.
+    private func followUpCapture(_ transcript: String, _ heard: String) throws -> Bool {
+        guard let board, let recent = board.recentCapture(within: BoardStore.correctionWindow),
+              recent.item.id != staleCapture, !recent.item.done,
+              let followUp = BoardGrammar.followUp(
+                  parser.addressedText(transcript), due: recent.item.due, now: boardNow(),
+                  timeZone: parser.boardTimeZone)
+        else { return false }
+
+        switch followUp {
+        case .undo:
+            guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else { return false }
+            trace("board capture undone")
+            report(.success, "Removed “\(Self.short(removed.text, 50))” from your board.", heard)
+        case .todayNoTime(let passed):
+            guard let moved = try board.moveToTodayWithoutTime(recent.item.id) else { return false }
+            trace("board reminder corrected to today")
+            report(
+                .success,
+                "Moved to Today with no time (\(Self.invariantDate(passed, "h:mm a", parser.boardTimeZone)) has "
+                    + "passed): “\(Self.short(moved.text, 50))”.",
+                heard)
+        case .passed:
+            trace("board reminder correction refused: passed")
+            let stays = recent.item.due.map { " The reminder stays at "
+                + ReminderTime.describe($0, timeZone: parser.boardTimeZone) + "." } ?? ""
+            report(.warning, "That time has passed." + stays, heard)
+        case .reschedule(let due):
+            guard let moved = try board.reschedule(recent.item.id, to: due) else { return false }
+            trace("board reminder corrected")
+            report(
+                .success,
+                "Reminder moved to \(ReminderTime.describe(due, timeZone: parser.boardTimeZone)): "
+                    + "“\(Self.short(moved.text, 50))”.",
+                heard)
+        }
+
+        if mode == .standby {
+            awake()
+        }
+
+        if mode == .command {
+            awakeSince = options.clock()
+            lastCommandAt = awakeSince
+        }
+
+        return true
     }
 
     private static func listName(_ list: BoardList) -> String {
@@ -958,12 +1427,24 @@ public final class InteractionController {
         clearPending()
         target = window
         targetProfile = profile
-        segments.removeAll()
         typedTail = nil
         self.boxHadText = boxHadText
         needsLeadingSpace = boxHadText
         endsSentence = true
-        self.searchField = searchField
+
+        // The box as dictation's formatting reads it: a search box found by its role or label types like one, and the
+        // first phrase continues a sentence the text before the cursor leaves open ("and then" stays lowercase).
+        let box = desktop.dictationTarget()
+        self.searchField = searchField || box?.search == true
+        targetMultiLine = box == nil ? nil : self.searchField ? false : box?.multiLine
+        targetEmail = !self.searchField && box?.email == true
+        targetChat = !self.searchField && box?.chat == true && box?.textBefore != nil
+        targetCode = box?.code == true
+        if let before = Insertion.normalizeLineEnds(box?.textBefore) {
+            endsSentence = !Insertion.continuesSentence(before)
+        }
+
+        forgetPhrases(textBefore: box?.textBefore)
         mode = .dictation
     }
 
@@ -992,7 +1473,7 @@ public final class InteractionController {
         try desktop.pressKeys(chord)
 
         // Keys can move the cursor or change the text, so earlier phrases can no longer be undone by length.
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
         report(.success, "Pressed \(chord).", heard)
         return true
@@ -1033,7 +1514,7 @@ public final class InteractionController {
         }
 
         try desktop.pressKeys(submitKeys)
-        segments.removeAll()
+        forgetPhrases(textBefore: "")
         typedTail = nil
         boxHadText = false
         needsLeadingSpace = false
@@ -1056,22 +1537,59 @@ public final class InteractionController {
             return false
         }
 
-        let formatted = formatter.format(text, continuesSentence: !endsSentence, searchField: searchField)
-        if formatted.isEmpty {
+        if periodPending {
+            // The held full stop belongs to the phrase before the cursor: a message sent with Return, or a box changed
+            // by hand, gets none, and typing goes on from what the box has now.
+            let before = desktop.readTextBeforeCaret().map { TextEditing.normalizeNewLines($0.before) }
+            let fits = before.map { text in
+                heldTail.map { Array(text.utf16).suffix($0.count).elementsEqual($0) } ?? false
+            } ?? true
+            if !fits {
+                periodPending = false
+                if let before {
+                    let trimmed = DotNet.trimEnd(before, [" "])
+                    needsLeadingSpace = !before.isEmpty && !Self.endsWithWhiteSpace(before)
+                    endsSentence = trimmed.isEmpty || Self.endsWithAny(trimmed, ".!?\n:")
+                }
+            }
+        }
+
+        var shaped = formatter.format(spell(text), continuesSentence: !endsSentence, searchField: searchField)
+        if shaped.isEmpty {
             return false
         }
 
-        let toType = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " + formatted : formatted
-        segments.append(try typeWithNewLines(toType, newLineKeys))
+        if targetCode {
+            shaped = CodeCasing.apply(shaped)
+        }
+
+        var formatted = layOutTyped(shaped)
+        var holdsPeriod = false
+        if options.casualChat && targetChat, let casual = ChatStyle.withoutFinalFullStop(formatted) {
+            // Typed before the next phrase, if one comes: a message sent now ends without it.
+            formatted = casual
+            holdsPeriod = true
+        }
+
+        let space = needsLeadingSpace && formatted.utf16.first != 0x0A ? " " : ""
+        let toType = (periodPending ? "." : "") + space + formatted
+        noteSegment(try typeWithNewLines(toType, newLineKeys), at: typingPlace)
         typedTail = Self.tail(toType) ?? typedTail
         needsLeadingSpace = !Self.endsWithWhiteSpace(toType)
-        endsSentence = Self.endsWithAny(toType, ".!?\n:")
+        endsSentence = holdsPeriod || Self.endsWithAny(toType, ".!?\n:")
+        periodPending = holdsPeriod
+        heldTail = holdsPeriod ? Self.tail(toType) : nil
+        noteTyped(toType)
+        placeKnown = true
         lastTranscript = formatted
         report(.success, "Typed.", heard)
         return true
     }
 
-    private func insertIntoFocused(_ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false) throws {
+    private func insertIntoFocused(
+        _ formatted: String, _ heard: String?, fileIfNoTextBox: Bool = false, laidOut: String? = nil,
+        textBefore: String? = nil, resumesFullStop: Bool = false, holdsFullStop: Bool = false, records: Bool = false
+    ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
         if fileIfNoTextBox && board != nil && (front == nil || check == .notText) {
@@ -1088,6 +1606,10 @@ public final class InteractionController {
         }
 
         guard let window = front else {
+            if records {
+                onDictated?(laidOut ?? formatted, "", nil)
+            }
+
             report(.warning, "There's no window to type into.", heard)
             return
         }
@@ -1096,14 +1618,33 @@ public final class InteractionController {
             return
         }
 
+        let text = laidOut ?? formatted
         let profile = apps.findProfileForProcess(window.processName, window.title)
-        let leadingSpace = desktop.focusedTextEndsWithNonWhitespace() == true && formatted.utf16.first != 0x0A
-        _ = try typeWithNewLines(leadingSpace ? " " + formatted : formatted, profile?.newLineKeys ?? "Shift+Enter")
+        let toType: String
+        if let textBefore {
+            // The text before the cursor says exactly whether a space is needed ("(", "@" and line starts take none).
+            // A chat message's full stop, held back, comes first (`resumesChatMessage`).
+            let resumed = resumesFullStop ? "." + (text.unicodeScalars.first == "\n" ? "" : " ") + text : text
+            toType = Insertion.withSpacing(Insertion.normalizeLineEnds(textBefore), resumed)
+        } else {
+            let leadingSpace = desktop.focusedTextEndsWithNonWhitespace() == true && text.utf16.first != 0x0A
+            toType = leadingSpace ? " " + text : text
+        }
+
+        _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
 
         // Push-to-talk text isn't part of the voice "scratch that" history.
-        segments.removeAll()
+        forgetPhrases()
         typedTail = nil
-        lastTranscript = formatted
+        lastTranscript = text
+        lastDictation = textBefore.map { before in
+            (toType, Insertion.normalizeLineEnds(before) ?? before, window.handle, options.clock())
+        }
+        heldFullStop = holdsFullStop ? (window.handle, toType) : nil
+        if records {
+            let app = desktop.brainPlatform.kind == .mac ? macAppName(window) : window.processName
+            onDictated?(text, app ?? "", window)
+        }
         report(.success, "Typed.", heard)
     }
 
@@ -1167,7 +1708,7 @@ public final class InteractionController {
         return false
     }
 
-    private func keepUntyped(_ text: String) {
+    func keepUntyped(_ text: String) {
         untypedText = untypedText.map { $0.isEmpty ? text : $0 + " " + text } ?? text
     }
 
@@ -1180,6 +1721,7 @@ public final class InteractionController {
         if options.wakeWordEnabled && mode == .command
             && options.clock().timeIntervalSince(awakeSince) > options.awakeTimeout {
             mode = .standby
+            lastCommandAt = nil
             return true
         }
 

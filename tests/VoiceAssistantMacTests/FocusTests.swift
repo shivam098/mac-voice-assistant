@@ -23,11 +23,25 @@ final class FocusTests: XCTestCase {
         XCTAssertEqual(.password, rig.desktop.checkFocusedField())
     }
 
-    func testUnknownWithoutAFocusOrAnAnswer() {
+    /// Nothing focused in a window that describes what's in it is a window with no box: the text would be lost, so it
+    /// isn't text (the dictation goes to the idea board). A window showing only a few empty groups (Chromium-based
+    /// apps until asked), an Electron app, and a question that gets no answer can't be told: they stay unknown.
+    func testNothingFocusedIsNoTextUnlessItCantBeTold() {
         let rig = Rig()
-        rig.front()
+        let window = rig.front()
+        rig.workspace.front = rig.workspace.app(42)
+        window.children = [FakeElement(role: kAXGroupRole)]
+        XCTAssertEqual(.unknown, rig.desktop.checkFocusedField(), "a shallow window may just not be described yet")
+
+        let pane = FakeElement(role: kAXSplitGroupRole)
+        pane.children = (0..<12).map { _ in FakeElement(role: kAXButtonRole) }
+        window.children = [pane]
+        XCTAssertEqual(.notText, rig.desktop.checkFocusedField())
+
+        rig.workspace.electronApps = [42]
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
 
+        rig.workspace.electronApps = []
         rig.front(focus: .textField())
         rig.ax.answers = false
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
@@ -42,13 +56,25 @@ final class FocusTests: XCTestCase {
         }
     }
 
-    /// Documents, panes, custom controls, spreadsheet cells and terminals still get the text.
+    /// Documents, panes, custom controls, spreadsheet cells, terminals and editable pages still get the text.
     func testAnythingElseIsSafe() {
         let rig = Rig()
         let terminal = FakeElement.textArea(editable: false)
-        for focused in [element("AXWebArea"), element(kAXGroupRole), element(kAXCellRole), terminal] {
+        let editablePage = element("AXWebArea")
+        editablePage["AXEditableAncestor"] = editablePage
+        // A window with the focus: apps that draw their own text area (some terminals) leave it there.
+        for focused in [editablePage, element(kAXGroupRole), element(kAXCellRole), terminal, element(kAXWindowRole)] {
             rig.front(focus: focused)
             XCTAssertEqual(.safe, rig.desktop.checkFocusedField())
+        }
+    }
+
+    /// A web page being read or a label takes no text: typing there would be lost.
+    func testAPageBeingReadOrALabelTakesNoText() {
+        let rig = Rig()
+        for role in ["AXWebArea", kAXStaticTextRole] {
+            rig.front(focus: element(role))
+            XCTAssertEqual(.notText, rig.desktop.checkFocusedField(), role)
         }
     }
 
@@ -307,6 +333,125 @@ final class FocusTests: XCTestCase {
 
         rig.front(focus: element(kAXButtonRole))
         XCTAssertNil(rig.desktop.focusedTextEndsWithNonWhitespace())
+    }
+
+    // MARK: dictationTarget
+
+    /// The text selected in the focused box, which a rewrite replaces: what the app says is selected, else the
+    /// selected range of its text; none with nothing selected, and never from a password box.
+    func testTheSelectedTextIsReadButNeverFromAPasswordBox() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        notes.holds("Shopping\nMilk and eggs", cursor: 9, selected: 4)
+        rig.front(focus: notes)
+        XCTAssertEqual(rig.desktop.selectedText(), "Milk")
+
+        notes[kAXSelectedTextAttribute] = "Milk and"
+        XCTAssertEqual(rig.desktop.selectedText(), "Milk and")
+
+        let field = FakeElement.textField()
+        field.holds("Hello")
+        rig.front(focus: field)
+        XCTAssertNil(rig.desktop.selectedText())
+
+        let password = FakeElement.textField()
+        password[kAXSubroleAttribute] = kAXSecureTextFieldSubrole
+        password.holds("secret", cursor: 0, selected: 6)
+        password[kAXSelectedTextAttribute] = "secret"
+        rig.front(focus: password)
+        XCTAssertNil(rig.desktop.selectedText())
+    }
+
+    /// Live typing types into the box that had the focus when the dictation started: that same element, not another
+    /// box, and not nothing.
+    func testTheBoxADictationStartedInIsToldApartFromAnother() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        rig.front(focus: notes)
+        let box = rig.desktop.focusedBox()
+        XCTAssertTrue(box === notes)
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), true)
+
+        rig.front(focus: FakeElement.textField())
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), false)
+
+        rig.front()
+        XCTAssertEqual(rig.desktop.isStillFocused(notes), false, "nothing has the focus")
+    }
+
+    /// The box as dictation's smart formatting reads it, by ThumbFreeMac's `FocusedField` rules: a text area takes
+    /// line breaks, a text field doesn't, other roles don't say; a search field, or a box whose label or identifier
+    /// says "search" (browsers' address bars), is a search box; with the text before the cursor.
+    func testTheDictationTargetSaysWhatKindOfBoxHasTheFocus() {
+        let rig = Rig()
+        let notes = FakeElement.textArea()
+        notes.holds("Shopping\nMilk", cursor: 9)
+        rig.front(focus: notes)
+        XCTAssertEqual(DictationTarget(multiLine: true, textBefore: "Shopping\n"), rig.desktop.dictationTarget())
+
+        let subject = FakeElement.textField(name: "Subject")
+        subject.holds("Re: ")
+        rig.front(focus: subject)
+        XCTAssertEqual(DictationTarget(multiLine: false, textBefore: "Re: "), rig.desktop.dictationTarget())
+
+        rig.front(focus: element("AXWebArea"))
+        XCTAssertEqual(DictationTarget(multiLine: nil), rig.desktop.dictationTarget())
+
+        let searchField = element(kAXTextFieldRole, subrole: kAXSearchFieldSubrole)
+        let omnibox = FakeElement.textField(name: "Address and search bar")
+        let safari = FakeElement.textField()
+        safari["AXIdentifier"] = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+        let googleBox = FakeElement.textArea()
+        googleBox["AXPlaceholderValue"] = "Search"
+        for box in [searchField, omnibox, safari, googleBox] {
+            rig.front(focus: box)
+            XCTAssertEqual(
+                DictationTarget(multiLine: false, search: true), rig.desktop.dictationTarget(), "\(box.attributes)")
+        }
+    }
+
+    /// Email layout's apps, as ThumbFree tells them (`FieldRules`): an email app by its bundle identifier, or a browser
+    /// whose window's title names a webmail, but not its search box. A password box gives nothing.
+    func testTheDictationTargetIsAnEmailInMailAndWebmailButNotInAPasswordBox() {
+        let rig = Rig()
+        rig.front(43, "com.apple.mail", "Mail", focus: FakeElement(pid: 43, role: "AXWebArea"))
+        XCTAssertEqual(DictationTarget(multiLine: nil, email: true), rig.desktop.dictationTarget())
+
+        let gmail = FakeElement.window(pid: 44, title: "Inbox (3) - shivam@example.com - Gmail", number: 440)
+        let compose = FakeElement.textArea(pid: 44, name: "Message Body")
+        rig.front(44, "com.google.Chrome", "Google Chrome", window: gmail, focus: compose)
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.email)
+        let search = FakeElement.textField(pid: 44, name: "Search mail")
+        rig.front(44, "com.google.Chrome", "Google Chrome", window: gmail, focus: search)
+        XCTAssertEqual(DictationTarget(multiLine: false, search: true), rig.desktop.dictationTarget())
+
+        rig.front(45, "com.apple.TextEdit", "TextEdit", window: .window(pid: 45, title: "Gmail notes", number: 450),
+                  focus: .textArea(pid: 45))
+        XCTAssertEqual(false, rig.desktop.dictationTarget()?.email, "not a browser")
+
+        let password = FakeElement.textField()
+        password[kAXSubroleAttribute] = kAXSecureTextFieldSubrole
+        rig.front(focus: password)
+        XCTAssertNil(rig.desktop.dictationTarget())
+    }
+
+    /// Chat apps (by bundle identifier, or a browser whose title names a chat site) and developer apps (editors,
+    /// terminals, JetBrains' IDEs).
+    func testTheDictationTargetKnowsChatAndDeveloperApps() {
+        let rig = Rig()
+        rig.front(46, "com.tinyspeck.slackmacgap", "Slack", focus: FakeElement.textArea(pid: 46))
+        XCTAssertEqual(DictationTarget(multiLine: true, chat: true), rig.desktop.dictationTarget())
+
+        let slack = FakeElement.window(pid: 47, title: "general (Channel) - Acme - Slack", number: 470)
+        rig.front(47, "com.google.Chrome", "Google Chrome", window: slack, focus: FakeElement.textArea(pid: 47))
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.chat)
+
+        rig.front(48, "com.microsoft.VSCode", "Code", focus: FakeElement.textArea(pid: 48))
+        XCTAssertEqual(DictationTarget(multiLine: true, code: true), rig.desktop.dictationTarget())
+        rig.front(49, "com.jetbrains.intellij", "IntelliJ IDEA", focus: FakeElement.textArea(pid: 49))
+        XCTAssertEqual(true, rig.desktop.dictationTarget()?.code)
+        rig.front(50, "com.apple.TextEdit", "TextEdit", focus: FakeElement.textArea(pid: 50))
+        XCTAssertEqual(DictationTarget(multiLine: true), rig.desktop.dictationTarget())
     }
 
     // MARK: describeDefaultButton

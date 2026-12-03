@@ -1,5 +1,6 @@
 import Foundation
 import ThumbFreeCore
+import ThumbFreeMac
 import VoiceAssistantBoard
 import VoiceAssistantCore
 import VoiceAssistantMac
@@ -45,6 +46,12 @@ public final class AssistantHost: @unchecked Sendable {
     static let maxQueuedUtterances = 6
     static let sampleRate = Decoding.sampleRate
     static let previewInterval: UInt64 = 600_000_000
+
+    /// A pause this long ends a phrase of a dictation typed as it's spoken, as in ThumbFree.
+    static let phrasePauseMs = 700
+
+    /// How often a streaming session (Live) gets the audio recorded since the last time.
+    static let streamInterval: UInt64 = 200_000_000
     static let levelInterval: TimeInterval = 0.05
 
     // Standby hears everything near the microphone (meetings, videos, people talking). The wake-word check transcribes
@@ -89,11 +96,27 @@ public final class AssistantHost: @unchecked Sendable {
     /// Something to outline briefly: just clicked, selected or focused.
     public let highlight = HostEvent<ScreenRect>()
 
+    public let clicked = HostEvent<ScreenRect>()
+    public let woke = HostEvent<Void>()
+
     /// "Show my ideas" and the like: open the window on the idea board (that list, or the whole board for nil).
     public let showBoardRequested = HostEvent<BoardList?>()
 
+    /// "Weekly review": open the window on the board's weekly review.
+    public let weeklyReviewRequested = HostEvent<Void>()
+
+    /// Something to say aloud: the daily brief ("what's on today"). Whoever says it tells `setSpeaking`.
+    public let speakRequested = HostEvent<String>()
+
     /// The AI brain loaded, unloaded, failed, or its download moved on.
     public let brainChanged = HostEvent<BrainStatus>()
+
+    /// A word of a dictation was fixed by hand into a spelling "Words I use often" doesn't have: ask whether to add it
+    /// (`addLearnedWord`).
+    public let wordSuggested = HostEvent<WordSuggestion>()
+
+    /// A word went into "Words I use often" in settings.json (`addLearnedWord`).
+    public let wordAdded = HostEvent<String>()
 
     /// Whether there's dictated text that couldn't be typed (`copyUntypedText` copies it). The Mac's addition, so the
     /// menu can offer it only then.
@@ -103,6 +126,18 @@ public final class AssistantHost: @unchecked Sendable {
 
     let settings: AppSettings
     let paths: AppPaths
+
+    /// History (`HistoryStore`); nil keeps none.
+    public let history: HistoryStore?
+
+    /// The first-run guide's practice boxes, which take dictation directly.
+    public let practice = PracticeHost()
+
+    /// The speech model dictation needs is loaded (downloaded first on the first run).
+    public var speechReady: Bool { englishModel.value != nil }
+
+    /// Why the speech model dictation needs couldn't be downloaded or loaded, as the status said; nil once it's loaded.
+    public var speechProblem: String? { speechReady ? nil : speechFailure.value }
     let parts: HostParts
     let controller: InteractionController
     let catalog: AppCatalog
@@ -121,6 +156,13 @@ public final class AssistantHost: @unchecked Sendable {
     let pausePending = Locked(true)
     let currentMode = Locked(InteractionMode.paused)
     let capturing = Locked(false)
+    /// Live Avatar's hold on the microphone, behind one lock so a suspend, a resume and `load`'s decision to listen
+    /// can't interleave.
+    let avatarHold = Locked(AvatarHold())
+    /// Jarvis asked something during the last avatar request and waits for the answer.
+    let avatarAwaiting = Locked(false)
+    /// The dictation key was pressed and its recording hasn't started on the queue yet (the avatar mutes at once).
+    let captureRequested = Locked(false)
 
     /// From the start of a dictation until its text is typed or it's cancelled: the pill belongs to the dictation, so
     /// voice listening mustn't replace its Listening and Transcribing labels.
@@ -134,13 +176,30 @@ public final class AssistantHost: @unchecked Sendable {
     let hinglishOn: Locked<Bool>
     let accurateOn: Locked<Bool>
     let englishModel = Locked<SpeechModel?>(nil)
+    let speechFailure = Locked<String?>(nil)
+
+    /// English dictation's own model (`AppSettings.englishDictationModel`), once it's loaded; until then, and for
+    /// Whisper, dictation is heard with `englishModel`.
+    let dictationModel = Locked<SpeechModel?>(nil)
     let wakeModel = Locked<SpeechModel?>(nil)
     let detector = Locked<SpeechDetecting?>(nil)
     let hinglishModel = Locked<SpeechModel?>(nil)
     let accurateModel = Locked<SpeechModel?>(nil)
     let captured = Locked<[Float]>([])
+
+    /// Whether the microphone sends only zeros (ThumbFreeMac's `SilenceWatch`): a dictation's, from its recording's
+    /// start, and voice listening's, from the microphone's.
+    let dictationSilence = Locked(AudioCapture.SilenceWatch(sampleRate: AssistantHost.sampleRate))
+    let listeningSilence = Locked(AudioCapture.SilenceWatch(sampleRate: AssistantHost.sampleRate))
     let lastLevel = Locked<TimeInterval>(0)
     let limitReached = Locked(false)
+
+    /// When to look once for a word fixed by hand in the last dictation (`checkCorrection`), on the clock's time.
+    let correctionCheckAt = Locked<TimeInterval?>(nil)
+
+    /// The guide's practice box the dictation being recorded goes to (`practice.active` as it started); nil: the app in
+    /// front.
+    let capturePractice = Locked<PracticeTarget?>(nil)
     let previewTask = Locked<Task<Void, Never>?>(nil)
     let queueTask = Locked<Task<Void, Never>?>(nil)
     let tickTask = Locked<Task<Void, Never>?>(nil)
@@ -148,35 +207,61 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// A voice command asked to stop listening during a call: the queue turns the microphone off once it's over.
     let stopRequested = Locked(false)
+    /// Jarvis is saying something aloud (`setSpeaking`): what the microphone hears meanwhile is its own voice.
+    let speaking = Locked(false)
+    /// What "what's on today" says (`dailyBrief`).
+    let briefSource = Locked<(@Sendable () -> String?)?>(nil)
     let lastBrainStatus = Locked<BrainStatus?>(nil)
     let brainDownloadFailure = Locked<String?>(nil)
     let hadUntypedText = Locked(false)
 
-    /// The Hindi + English models' loads, behind `hinglishGate`.
+    /// The Hindi + English models' loads, and English dictation's, behind `hinglishGate`.
     let hinglishGate = NSLock()
     var hinglishLoad: Task<Void, Never>?
     var accurateLoad: Task<Void, Never>?
+    var dictationLoad: Task<Void, Never>?
 
     // The queue's own (only queue items use them).
     var captureStartedMicrophone = false
     var captureModel: SpeechModel?
 
+    /// The dictation being typed as it's spoken ("Type as I speak"), while it records.
+    var liveDictation: LiveDictation?
+
+    /// Counts the dictations, so an update the live preview of one handed over late never reaches the next.
+    var liveSerial = 0
+
+    /// The streaming model's session hearing it (Live), while it records.
+    var liveSession: SpeechSession?
+
+    /// What the live preview has kept of the recording typed as it's spoken: its finished phrases, and how much of
+    /// the audio they cover.
+    let livePhrases = Locked<(phrases: [String], samples: Int)>(([], 0))
+    /// Words the live preview last showed for this dictation, for the log's comparison with what's typed (counts only).
+    let previewWords = Locked(0)
+
     /// - Parameters:
     ///   - board: The idea board voice commands add to; nil turns them off.
+    ///   - history: Where dictations are kept to copy again (History); nil keeps none.
     ///   - persistMemory: False for the self-test: nothing learned is read or saved, the language flags aren't read,
     ///     and there are no sounds.
     ///   - post: Where events are raised: the main thread in the app.
+    ///   - boardClock: The time voice commands read reminder times against; nil (the app) is the Mac's clock. The
+    ///     self-test's `clockat` sets it, with its board's.
     public init(
         settings: AppSettings,
         paths: AppPaths,
         parts: HostParts,
         board: Board? = nil,
+        history: HistoryStore? = nil,
         persistMemory: Bool = true,
-        post: @escaping Post = AssistantHost.postToMain
+        post: @escaping Post = AssistantHost.postToMain,
+        boardClock: (() -> Date)? = nil
     ) {
         self.settings = settings
         self.paths = paths
         self.parts = parts
+        self.history = history
         self.post = post
         let learned = LearnedStore(path: paths.learnedFile)
         self.learned = learned
@@ -204,11 +289,14 @@ public final class AssistantHost: @unchecked Sendable {
             CommandParser(
                 commandPrefix: settings.commandPrefix,
                 requirePrefixWhileTyping: settings.requireCommandPrefixWhileTyping, wakeWords: settings.wakeWords,
-                memory: memory, keys: .mac),
+                memory: memory, keys: .mac, boardClock: boardClock ?? { Date() }),
             options: ControllerOptions(
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
-                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds))),
+                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), brainFollowUpTimeout: 10,
+                smartFormatting: settings.smartFormatting,
+                vocabulary: Self.wordList(settings.dictationVocabulary),
+                casualChat: settings.casualChatStyle),
             formatter: formatter,
             memory: memory)
         segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: settings.endSilenceMs))
@@ -216,6 +304,20 @@ public final class AssistantHost: @unchecked Sendable {
     }
 
     private func wire(_ board: Board?, persistMemory: Bool) {
+        // On the host's queue: PrivateWindows may read Firefox's profiles. The log never has the window's title.
+        let bundleIdentifier = parts.bundleIdentifier
+        controller.onDictated = { [weak history] text, app, window in
+            guard let history, history.keeps else { return }
+            if let window,
+               let reason = PrivateWindows.reason(
+                   bundleIdentifier: bundleIdentifier(window.processId), title: window.title) {
+                Log.info("history: not kept (\(reason.rawValue))")
+                return
+            }
+
+            history.add(text, app: app)
+        }
+
         controller.onStatus = { [unowned self] update in
             let before = self.currentMode.exchange(update.mode)
             self.playTransitionCue(before, update.mode)
@@ -233,8 +335,14 @@ public final class AssistantHost: @unchecked Sendable {
         controller.onTrace = { Log.info($0) }
         controller.onChoicesChanged = { [unowned self] badges in self.raise(self.choicesChanged, badges) }
         controller.onHighlight = { [unowned self] rect in self.raise(self.highlight, rect) }
+        controller.onClicked = { [unowned self] rect in self.raise(self.clicked, rect) }
+        controller.onWake = { [unowned self] in self.raise(self.woke, ()) }
         controller.board = board
         controller.onShowBoardRequested = { [unowned self] list in self.raise(self.showBoardRequested, list) }
+        controller.onWeeklyReviewRequested = { [unowned self] in self.raise(self.weeklyReviewRequested, ()) }
+        controller.onSpeak = { [unowned self] text in self.raise(self.speakRequested, text) }
+        let briefSource = self.briefSource
+        controller.dailyBrief = { briefSource.value?() }
         if let brain = parts.brain {
             brain.onStatusChange = { [weak self] status in self?.brainStatusChanged(status) }
             controller.brain = brain
@@ -273,6 +381,27 @@ public final class AssistantHost: @unchecked Sendable {
     /// The AI brain, or nil when it's switched off in Settings (C#'s `AiBrain`).
     public var brain: AssistantBrain? { parts.brain }
 
+    /// Nothing else is using the AI brain or about to: it isn't planning or acting, no dictation is recording or
+    /// being typed, no speech waits to be handled, and no live avatar session holds the microphone. The board's
+    /// suggestions and brief ask the brain only then, so they never hold up what you're doing. Safe from any thread.
+    public var brainIsFree: Bool {
+        !controller.isBrainRunning && !dictationBusy.value && !capturing.value && !captureRequested.value
+            && queuedUtterances.value == 0 && !avatarHold.value.suspended && currentMode.value != .dictation
+    }
+
+    /// What "Hey Jarvis, what's on today" says: the board's daily brief as the app keeps it. Nil (the default): the
+    /// board's template. Set before `start`.
+    public var dailyBrief: (@Sendable () -> String?)? {
+        get { briefSource.value }
+        set { briefSource.value = newValue }
+    }
+
+    /// Jarvis started or stopped saying something aloud: until it stops, what the microphone hears is dropped, so the
+    /// brief isn't heard as a command.
+    public func setSpeaking(_ on: Bool) {
+        speaking.value = on
+    }
+
     /// What the AI brain is doing; nil when it's switched off.
     public var brainStatus: BrainStatus? { parts.brain?.status }
 
@@ -297,6 +426,7 @@ public final class AssistantHost: @unchecked Sendable {
     /// Starts the work queue, loads the speech models (downloading them the first time), then listens if settings say
     /// so. whisper.cpp gets ready in the background meanwhile.
     public func start() {
+        avatarHold.update { $0.loading = true }
         parts.speech.warmUp()
         startQueue()
         enqueue { [self] in try await load() }
@@ -346,14 +476,16 @@ public final class AssistantHost: @unchecked Sendable {
         queue.finish()
         let running = queueTask.value
         running?.cancel()
-        let loads = hinglishGate.withLock { (hinglishLoad, accurateLoad) }
+        let loads = hinglishGate.withLock { (hinglishLoad, accurateLoad, dictationLoad) }
         loads.0?.cancel()
         loads.1?.cancel()
+        loads.2?.cancel()
         let queueDone = await Blocking.finished(running, within: 5)
         let previewDone = await Blocking.finished(preview, within: 5)
         let fastDone = await Blocking.finished(loads.0, within: 5)
         let accurateDone = await Blocking.finished(loads.1, within: 5)
-        let drained = queueDone && previewDone && fastDone && accurateDone
+        let dictationDone = await Blocking.finished(loads.2, within: 5)
+        let drained = queueDone && previewDone && fastDone && accurateDone && dictationDone
         parts.brain?.shutdown()
         await parts.microphone.stop()
         sounds.close()
@@ -361,6 +493,7 @@ public final class AssistantHost: @unchecked Sendable {
             // The standby check shares the English model's weights, which are freed once both have closed.
             wakeModel.value?.close()
             englishModel.value?.close()
+            dictationModel.value?.close()
             hinglishModel.value?.close()
             accurateModel.value?.close()
             detector.value?.close()
@@ -373,6 +506,18 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The hotkey's and the menu's pause and resume. Pausing takes effect at once, before any queued speech is handled.
     public func toggleListening() {
+        let held = avatarHold.update { hold -> Bool in
+            // While Live Avatar owns the microphone, flip what happens when the avatar session ends.
+            if hold.suspended {
+                hold.resumeListening.toggle()
+            }
+
+            return hold.suspended
+        }
+        if held {
+            return
+        }
+
         if currentMode.value != .paused && !pausePending.value {
             cancelPendingWork()
             enqueue { [self] in
@@ -384,9 +529,130 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         enqueue { [self] in
+            if controller.mode == .paused && !avatarHold.value.suspended {
+                await startListening()
+            }
+        }
+    }
+
+    /// Live Avatar takes the microphone. The hold changes at once, in call order, so a resume and the next suspend
+    /// can't swap. Listening counts as on when it is, or when a start is committed but hasn't finished (a resume's, or
+    /// `load`'s at launch). Only stopping the microphone waits for the queue, and not while `load` runs (it starts
+    /// listening only when not held, and nothing else runs the microphone before then), so a session can start
+    /// during the first-run download.
+    public func suspendForAvatar() async {
+        let on = currentMode.value != .paused && !pausePending.value
+        let listenOnStartup = settings.listenOnStartup
+        let loading = avatarHold.update { hold -> Bool in
+            let committed = hold.startToken != 0 || (hold.loading && listenOnStartup)
+            // A start still running is overruled: the stop queued below turns its microphone off.
+            hold.startToken = 0
+            if !hold.suspended {
+                hold.suspended = true
+                hold.resumeListening = on || committed
+            }
+
+            return hold.loading
+        }
+
+        cancelPendingWork()
+        if loading {
+            return
+        }
+
+        try? await runOnQueue { [self] in
+            guard avatarHold.value.suspended else { return }
+            await stopMicrophone()
+            setListening(false)
+        }
+    }
+
+    /// Live Avatar gave the microphone back: wake-word listening starts again if it was on (or the hotkey turned it
+    /// on meanwhile). Doesn't wait for the queue, so quitting can't hang behind a model load.
+    public func resumeAfterAvatar() async {
+        let token = avatarHold.update { hold -> UInt64? in
+            guard hold.suspended else { return nil }
+            hold.suspended = false
+            guard hold.resumeListening else { return nil }
+            hold.resumeListening = false
+            return hold.commitStart()
+        }
+
+        guard let token else { return }
+        _ = enqueue { [self] in
+            guard avatarHold.update({ !$0.suspended && $0.startToken == token }) else { return }
             if controller.mode == .paused {
                 await startListening()
             }
+
+            avatarHold.update { $0.finishStart(token) }
+        }
+    }
+
+    /// A request said to the live avatar, run as a Jarvis command on the queue as a voice action, so Esc (or the
+    /// avatar moving on to what's said next) stops it (see `InteractionController.runAvatarRequest`); nil when it
+    /// couldn't run: the models are still loading (the queue is busy with that), it was cancelled, or the app quits.
+    public func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome? {
+        guard !avatarHold.value.loading else { return nil }
+        let outcome = Locked<AvatarRequestOutcome?>(nil)
+        let cancelled = Locked(false)
+        do {
+            try await withTaskCancellationHandler {
+                try await runOnQueue { [self] in
+                    guard !cancelled.value else { return }
+                    try await actions.run { [self] in
+                        outcome.value = try await controller.runAvatarRequest(request, plan: plan)
+                    }
+                    avatarAwaiting.value = controller.isAwaitingAnswer
+                }
+            } onCancel: { [actions] in
+                cancelled.value = true
+                actions.cancel()
+            }
+        } catch {
+            Log.warn("avatar request didn't run: \(Log.kind(of: error))")
+            return nil
+        }
+
+        return outcome.value
+    }
+
+    /// Jarvis is waiting for an answer to what it asked during an avatar request ("Say “yes” to send it").
+    public func avatarAwaitingAnswer() -> Bool { avatarAwaiting.value }
+
+    /// True while the dictation key is recording: Live Avatar ignores its own microphone then, so dictated words
+    /// aren't also taken as a conversation turn.
+    public func dictationGate() -> @Sendable () -> Bool {
+        let capturing = capturing, requested = captureRequested
+        return { capturing.value || requested.value }
+    }
+
+    /// The notch button is pause-only, including during a tap recording that started with voice listening off.
+    func pauseFromNotch() {
+        cancelPendingWork()
+        enqueue { [self] in
+            if capturing.value {
+                let id = captureId.value
+                try await endCapture(cancel: true)
+                raise(captureStopped, id)
+            } else if parts.microphone.isRunning {
+                await stopMicrophone()
+            }
+            setListening(false)
+        }
+    }
+
+    /// Only a live standby session can be woken. Audio collected before the click isn't a request.
+    func wakeFromNotch() {
+        let session = generation.value
+        guard mode == .standby, !dictationBusy.value, !isStale(session) else { return }
+        enqueue { [self] in
+            guard controller.mode == .standby, !dictationBusy.value, !isStale(session) else { return }
+            segmenterLock.withLock {
+                generation.update { $0 += 1 }
+                segmenter.reset()
+            }
+            controller.wakeFromStandby()
         }
     }
 
@@ -469,7 +735,10 @@ public final class AssistantHost: @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                self.enqueue { [self] in _ = self.controller.tick() }
+                self.enqueue { [self] in
+                    _ = self.controller.tick()
+                    self.checkCorrectionWhenDue()
+                }
             }
         }
     }
@@ -510,6 +779,7 @@ public final class AssistantHost: @unchecked Sendable {
     // MARK: Loading the models
 
     private func load() async throws {
+        defer { avatarHold.update { $0.loading = false } }
         for file in [settings.modelFile, settings.vadModelFile] {
             let ready = try await ensureModel(file)
             if !ready && file == settings.modelFile {
@@ -545,8 +815,9 @@ public final class AssistantHost: @unchecked Sendable {
             throw CancellationError()
         } catch {
             Log.error("model load failed: \(Log.kind(of: error))")
-            report(
-                .error, "Couldn't load the speech model. Delete it from the models folder and restart to re-download.")
+            let problem = "Couldn't load the speech model. Delete it from the models folder and restart to re-download."
+            speechFailure.value = problem
+            report(.error, problem)
             postActivity(nil)
             return
         }
@@ -557,14 +828,22 @@ public final class AssistantHost: @unchecked Sendable {
             ensureHinglishLoading()
         }
 
+        ensureDictationModelLoading()
         if let brain = parts.brain, brain.availability == .sleeping {
             // Loads in the background (about 10 s) so the first request is quick.
             brain.warmUp()
         }
 
-        if settings.listenOnStartup {
+        let listenOnStartup = settings.listenOnStartup
+        let (held, token) = avatarHold.update { hold -> (Bool, UInt64?) in
+            hold.loading = false
+            return (hold.suspended, hold.suspended || !listenOnStartup ? nil : hold.commitStart())
+        }
+
+        if let token {
             await startListening()
-        } else {
+            avatarHold.update { $0.finishStart(token) }
+        } else if !held {
             report(.info, "Ready. Press \(AppSettings.hotkeyLabel(settings.macHotkey)) to start listening.")
         }
     }
@@ -578,7 +857,12 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         if !models.isDownloadable(file) {
-            report(.error, "Speech model \(file) not found in \(models.folder).")
+            let problem = "Speech model \(file) not found in \(models.folder)."
+            if firstRun {
+                speechFailure.value = problem
+            }
+
+            report(.error, problem)
             return false
         }
 
@@ -621,11 +905,15 @@ public final class AssistantHost: @unchecked Sendable {
             return false
         } catch {
             Log.error("download of \(file) failed: \(Log.kind(of: error))")
-            report(
-                .error,
-                firstRun
-                    ? "Couldn't download the speech model. Check the internet connection and restart Voice Assistant."
-                    : "Couldn't download the \(name). Check the internet connection and switch it on again.")
+            if firstRun {
+                let problem = "Couldn't download the speech model. Check the internet connection and restart Voice "
+                    + "Assistant."
+                speechFailure.value = problem
+                report(.error, problem)
+            } else {
+                report(.error, "Couldn't download the \(name). Check the internet connection and switch it on again.")
+            }
+
             return false
         }
     }
@@ -637,6 +925,7 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         resetSegmenter()
+        listeningSilence.value = AudioCapture.SilenceWatch(sampleRate: Self.sampleRate)
         do {
             try await parts.microphone.start()
         } catch {
@@ -714,14 +1003,35 @@ public final class AssistantHost: @unchecked Sendable {
                 enqueue { [self] in try await finishAtLimit(id) }
             }
 
+            noteSilence(dictationSilence, samples)
             return
         }
 
+        noteSilence(listeningSilence, samples)
         segmenterLock.withLock { segmenter.push(samples) }
+    }
+
+    /// Says when the microphone sends only zeros (a call or another app took it, or it's muted), once each time it
+    /// starts to, as ThumbFree does.
+    private func noteSilence(_ watch: Locked<AudioCapture.SilenceWatch>, _ samples: [Float]) {
+        let changed: Bool? = watch.update { state in state.add(samples) ? state.isSilent : nil }
+        guard let silent = changed else { return }
+        if silent {
+            Log.warn("microphone silent")
+            report(.warning, Self.microphoneSilent)
+        } else {
+            Log.info("microphone sound back")
+        }
     }
 
     private func onUtterance(_ utterance: Utterance) {
         if pausePending.value {
+            return
+        }
+
+        if speaking.value {
+            Log.info("speech while Jarvis was speaking: ignored")
+            postVoiceActivity(nil)
             return
         }
 
@@ -920,6 +1230,9 @@ public final class AssistantHost: @unchecked Sendable {
 
     static let silence = [Float](repeating: 0, count: sampleRate)
 
+    static let microphoneSilent =
+        "Jarvis can't hear you: no sound from the microphone. Is another app or a call using it?"
+
     static let microphoneProblem =
         "Couldn't open the microphone. Check System Settings › Privacy & Security › Microphone."
 
@@ -932,5 +1245,32 @@ public final class AssistantHost: @unchecked Sendable {
     /// An error's message, as C#'s `Exception.Message`.
     static func message(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+/// Live Avatar's hold on the microphone (`AssistantHost.avatarHold`).
+struct AvatarHold {
+    /// A Live Avatar session has the microphone: wake-word listening stays off.
+    var suspended = false
+    /// Wake-word listening starts again when the hold ends.
+    var resumeListening = false
+    /// The start of wake-word listening that's committed (queued or running) and not finished; 0: none.
+    var startToken: UInt64 = 0
+    /// `load` hasn't decided yet whether to start listening at launch.
+    var loading = false
+    private var lastToken: UInt64 = 0
+
+    /// A new committed start, as `startToken`.
+    mutating func commitStart() -> UInt64 {
+        lastToken &+= 1
+        startToken = lastToken
+        return lastToken
+    }
+
+    /// The start `token` finished (or a later one replaced it).
+    mutating func finishStart(_ token: UInt64) {
+        if startToken == token {
+            startToken = 0
+        }
     }
 }

@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
 # Builds Voice Assistant.app, a universal (Apple silicon and Intel) release build signed ad hoc, and
 # VoiceAssistant-<version>.dmg with the app and a link to Applications, both in dist/. The app's Contents/Resources has
-# the licenses of what's linked in: THIRD-PARTY-NOTICES.md and the speech engines' notices. Needs a Mac with Xcode.
+# the licenses of what's linked in: THIRD-PARTY-NOTICES.md and the speech engines' notices, plus the Live avatar's
+# sidecar script and Emma's images. Needs a Mac with Xcode.
 #
-#   scripts/make-app.sh [version]
+#   [CODESIGN_IDENTITY=<name>] scripts/make-app.sh [version]
 #
 # The version is a number such as 0.1.0: by default the latest v* tag's, else 0.1.0. An ad-hoc signature is enough to
 # test on a Mac: the first time, try to open the app, then choose System Settings › Privacy & Security › Open Anyway.
 # A normal install needs Developer ID signing and notarization (docs/design.md, phase 6).
+#
+# macOS gives permissions (Accessibility, Input Monitoring, the microphone) to the app's signature, and an ad-hoc one
+# changes with every build. CODESIGN_IDENTITY names a code-signing certificate in the keychain to sign with instead,
+# such as a local one made on this Mac (docs/testing.md, "Each new test build"): builds signed with the same one keep
+# the permissions. Releases stay ad hoc.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+identity="${CODESIGN_IDENTITY:--}"
+signer="ad hoc"
+if [[ "$identity" != "-" ]]; then
+  signer="$identity"
+fi
 
 version="${1:-}"
 if [[ -z "$version" ]]; then
@@ -115,7 +127,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice Assistant listens for “Hey Jarvis” and to your dictation, and turns speech into text on this Mac.</string>
+	<string>Voice Assistant listens for “Hey Jarvis”, live avatar conversations, and your dictation on this Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Voice Assistant uses on-device speech recognition as a fallback while local speech models load.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Voice Assistant asks Safari which tabs are open, so it can switch to the one you name.</string>
 </dict>
@@ -135,6 +149,11 @@ iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconse
 # The licenses of what's linked in: the repository's list, and each speech engine's notice, which SwiftPM unpacks from
 # the engine's zip (thumbfree-mac's binary targets) next to its xcframework (.build/artifacts/<package>/<engine>/).
 cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
+cp scripts/vibevoice_sidecar.py "$app/Contents/Resources/"
+chmod +x "$app/Contents/Resources/vibevoice_sidecar.py"
+# Emma, the Live avatar's photorealistic face: her portrait, LivePortrait viseme atlas and optical-flow atlas.
+cp assets/avatar/avatar-emma.png assets/avatar/avatar-emma-visemes.webp assets/avatar/avatar-emma-flow.png \
+  "$app/Contents/Resources/"
 for engine in CSherpaOnnx CWhisper; do
   notice="$(find "$root/.build/artifacts" -path "*/$engine/$engine-NOTICE.txt" 2>/dev/null || true)"
   if [[ -z "$notice" || "$notice" == *$'\n'* ]]; then
@@ -146,13 +165,18 @@ for engine in CSherpaOnnx CWhisper; do
 done
 echo "Notices: $(cd "$app/Contents/Resources" && ls -- *NOTICE* | tr '\n' ' ')"
 
-echo "== Signing (ad hoc)"
-codesign --force --sign - "$app"
+echo "== Signing ($signer)"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signature="$(codesign --display --verbose=2 "$app" 2>&1)"
-echo "$signature" | grep -E '^(Identifier|Format|Signature)=' || true
-if ! grep -q '^Signature=adhoc' <<<"$signature"; then
-  echo "error: $name.app isn't signed ad hoc" >&2
+echo "$signature" | grep -E '^(Identifier|Format|Signature|Authority)=' || true
+if [[ "$identity" == "-" ]]; then
+  if ! grep -q '^Signature=adhoc' <<<"$signature"; then
+    echo "error: $name.app isn't signed ad hoc" >&2
+    exit 1
+  fi
+elif ! grep -qxF "Authority=$identity" <<<"$signature"; then
+  echo "error: $name.app isn't signed by $identity" >&2
   exit 1
 fi
 if ! grep -qx "Identifier=$identifier" <<<"$signature"; then
@@ -185,7 +209,8 @@ hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$dmg" >/dev/null
 codesign --verify --deep --strict "$volume/$name.app"
 test -L "$volume/Applications"
 check_links "$volume/$name.app/Contents/MacOS/$executable"
-for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns; do
+for file in THIRD-PARTY-NOTICES.md CSherpaOnnx-NOTICE.txt CWhisper-NOTICE.txt AppIcon.icns vibevoice_sidecar.py \
+  avatar-emma.png avatar-emma-visemes.webp avatar-emma-flow.png; do
   if [[ ! -s "$volume/$name.app/Contents/Resources/$file" ]]; then
     echo "error: the app in the image has no Contents/Resources/$file" >&2
     exit 1

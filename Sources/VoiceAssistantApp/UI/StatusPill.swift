@@ -3,12 +3,12 @@ import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
 
-/// The status pill at the bottom of the screen (windows-voice-assistant `OverlayWindow`): whether the assistant is
+/// The status panel below the notch (windows-voice-assistant `OverlayWindow`): whether the assistant is
 /// waiting for "Hey Jarvis", listening for a command, typing or paused; a dictation's level meter, the words heard so
-/// far and "Transcribing…"; and messages, with what was heard and where the assistant acted. It's on screen all the
-/// time unless minimized, and then only while there's something to show. `Model` decides what it shows, with the same
-/// states, texts, colours and timings as Windows; `Panel` puts that on screen. ThumbFree's pill (ThumbFreeMac `Pill`)
-/// is the dictation-only version of the same Windows pill: its colours and its placing are used here.
+/// far and "Transcribing…"; and messages, with what was heard and where the assistant acted. The glass notch is
+/// visible only during an interaction; the plain panel can also stay on in standby. `Model` decides what it shows,
+/// with the same states, texts, colours and timings as Windows; `Panel` puts that on screen. ThumbFree's pill (ThumbFreeMac `Pill`)
+/// is the dictation-only version of the same Windows pill and shares its colours.
 public enum StatusPill {
     /// The activity while a dictation records: the level meter, the words heard so far and how to finish (Windows'
     /// `DictationLabels.Listening`, which the assistant host sends).
@@ -22,6 +22,13 @@ public enum StatusPill {
         "The status pill now appears only while you dictate or give a command. "
         + "Menu bar icon › Always show status pill brings it back."
 
+    static let expandedGlassTitle = "Show expanded notch details"
+    static let compactGlassNote =
+        "The notch still shows your live words and results. Menu bar icon › Show expanded notch details "
+        + "also shows what Jarvis heard and where it acted."
+
+    enum Surface { case hidden, wakeTarget, plain, glass }
+
     /// The pill's colours (OverlayWindow.xaml), with ThumbFree's names where the pills share one.
     public enum Colours {
         public static let typing = Colour.recording
@@ -30,6 +37,8 @@ public enum StatusPill {
         public static let paused = Colour.muted
         public static let busy = Colour.busy
         public static let place = Colour(0x8AB4F8)
+        /// A live avatar session.
+        public static let live = Colour(0xA78BFA)
     }
 
     /// What the pill draws now. Nil parts aren't shown.
@@ -53,7 +62,8 @@ public enum StatusPill {
         public let preview: String?
         /// Dimmed while transcribing.
         public let previewOpacity: Double
-        /// How to finish, while listening.
+        /// How long the dictation has recorded and how to finish, while listening: "0:07 · Fn to finish · Esc to
+        /// cancel" (ThumbFree's "0:07 · tap when you're done").
         public let hint: String?
         public let message: String?
         public let messageColour: Colour
@@ -97,6 +107,8 @@ public enum StatusPill {
         public private(set) var level: Double = 0
         public private(set) var bars = Model.heights(0) { 1 }
         public private(set) var dotCount = 0
+        /// Whole seconds the dictation has recorded (`advanceListeningTime`), from 0 at each new recording.
+        public private(set) var listeningSeconds = 0
         public private(set) var preview: String?
         public private(set) var message: String?
         public private(set) var messageKind = StatusKind.info
@@ -105,6 +117,8 @@ public enum StatusPill {
         public private(set) var hinglish = false
         public private(set) var accurate = false
         public private(set) var minimized: Bool
+        /// The live avatar session, while one runs: the pill shows it (a dictation still takes precedence).
+        public private(set) var avatar: AvatarSessionStatus?
         /// On screen: always unless minimized, and then while busy. The minimize button takes it off at once, busy or
         /// not, until the next change brings it back.
         public private(set) var isShown: Bool
@@ -121,11 +135,28 @@ public enum StatusPill {
         /// the resting state), an activity, the words heard, a message or what was heard.
         public var isBusy: Bool {
             mode == .dictation || (mode == .command && !commandModeIsIdle) || activity != nil || preview != nil
-                || message != nil || heard != nil
+                || message != nil || heard != nil || avatar != nil
         }
 
         /// "Transcribing" with its moving dots is showing.
         public var isTranscribing: Bool { activity == StatusPill.transcribing }
+
+        private var confirmedWake = false
+
+        mutating func woke() {
+            fadeStatus()
+            showMode(.command)
+            confirmedWake = true
+        }
+
+        func surface(glassEnabled: Bool, canWake: Bool) -> Surface {
+            guard glassEnabled else { return isShown ? .plain : .hidden }
+            if dictating || mode == .dictation || avatar != nil { return .glass }
+            if mode == .command && (commandModeIsIdle ? activity != nil || heard != nil : confirmedWake) {
+                return .glass
+            }
+            return canWake && started && mode == .standby ? .wakeTarget : .hidden
+        }
 
         /// Minimizes the pill or brings it back (Windows' `Minimized`). True when that changed it.
         @discardableResult
@@ -158,6 +189,7 @@ public enum StatusPill {
             let wasTranscribing = self.activity == StatusPill.transcribing
             let wasDictationTranscribing = dictating && wasTranscribing
             self.mode = mode
+            if mode == .standby || mode == .paused { confirmedWake = false }
             self.activity = activity
             started = true
             let listening = activity == StatusPill.listening
@@ -168,6 +200,7 @@ public enum StatusPill {
             if listening && !wasListening {
                 level = 0
                 bars = Self.heights(0) { 1 }
+                listeningSeconds = 0
             }
 
             if transcribing && !wasTranscribing {
@@ -241,9 +274,35 @@ public enum StatusPill {
             updateVisibility()
         }
 
+        /// The live avatar session's status, or nil once it ends. Listening and speaking move the level meter.
+        public mutating func showAvatarSession(
+            _ status: AvatarSessionStatus?, jitter: () -> Double = { Double.random(in: 0..<1) }
+        ) {
+            avatar = status
+            // A dictation's own meter isn't overwritten while it records.
+            if !dictating, let status, status.phase == .listening || status.phase == .speaking {
+                bars = Self.heights(status.level, jitter: jitter)
+            }
+
+            updateVisibility()
+        }
+
         /// The dots after "Transcribing" move on: "", ".", "..", "...", then "" again.
         public mutating func advanceDots() {
             dotCount = (dotCount + 1) % 4
+        }
+
+        /// A second more of recording, while a dictation records (the panel calls it every second).
+        public mutating func advanceListeningTime() {
+            guard activity == StatusPill.listening else { return }
+            listeningSeconds += 1
+        }
+
+        /// "0:07", "1:05", "10:00".
+        static func elapsed(_ seconds: Int) -> String {
+            let seconds = max(0, seconds)
+            let rest = seconds % 60
+            return "\(seconds / 60):\(rest < 10 ? "0" : "")\(rest)"
         }
 
         public var display: Display {
@@ -284,6 +343,10 @@ public enum StatusPill {
             case .info: colour = .text
             }
 
+            if let avatar, !dictating {
+                return avatarDisplay(avatar, colour: colour)
+            }
+
             // Each part on its own, so the call below stays quick to type-check.
             let dots: String? = transcribing ? String(repeating: ".", count: dotCount) : nil
             let shownDot: Colour? = listening ? nil : dot
@@ -291,11 +354,37 @@ public enum StatusPill {
             let language: String = accurate ? "HI + EN · accurate" : "HI + EN"
             let badge: String? = hinglish ? language : nil
             let previewOpacity: Double = transcribing ? 0.6 : 1
-            let hint: String? = listening ? "\(keyName) to finish · Esc to cancel" : nil
+            let hint: String? = listening
+                ? "\(Self.elapsed(listeningSeconds)) · \(keyName) to finish · Esc to cancel" : nil
             return Display(
                 mode: text, dots: dots, dot: shownDot, dotPulses: transcribing, bars: shownBars, badge: badge,
                 place: place, preview: preview, previewOpacity: previewOpacity, hint: hint, message: message,
                 messageColour: colour, heard: heard)
+        }
+
+        /// A live avatar session: "Live · Listening" with the level meter, "Live · Thinking · Copilot CLI" and the words
+        /// heard, "Live · Speaking" with the reply's start, or "Live · Say “Hey Jarvis” to talk" once conversation
+        /// mode has ended. Messages still show under it.
+        private func avatarDisplay(_ avatar: AvatarSessionStatus, colour: Colour) -> Display {
+            let metered = avatar.phase == .listening || avatar.phase == .speaking
+            let dot: Colour
+            switch avatar.phase {
+            case .listening, .speaking: dot = Colours.live
+            case .waitingForWake: dot = Colours.standby
+            case .starting, .thinking, .acting: dot = Colours.busy
+            }
+
+            let hint: String? = switch avatar.phase {
+            case .listening: "Conversation mode · goes quiet after 30 s"
+            case .waitingForWake: "Live session on · anything else is ignored"
+            default: nil
+            }
+
+            let pulses = avatar.phase == .thinking || avatar.phase == .acting || avatar.phase == .starting
+            return Display(
+                mode: "Live · \(avatar.label)", dots: nil, dot: metered ? nil : dot, dotPulses: pulses,
+                bars: metered ? bars : nil, badge: nil, place: nil, preview: avatar.detail, previewOpacity: 1,
+                hint: hint, message: message, messageColour: colour, heard: nil)
         }
 
         /// Always on screen unless minimized; minimized, only while busy (Windows' `UpdateVisibility`).

@@ -48,8 +48,17 @@ public struct AppPaths: Equatable, Sendable {
     /// The idea board (VoiceAssistantBoard's `BoardStore`): ideas, brainstorm, to-do and reminders.
     public var boardFile: String { file("board.json") }
 
+    /// What the Mac keeps about each note beyond board.json (kind, stage, pins, notes, transcripts, suggestions), so
+    /// board.json stays as the Windows app writes it.
+    public var boardExtrasFile: String { file("board-extras.json") }
+
     /// What it has learned: rephrasings and how often each app is opened (`LearnedStore`).
     public var learnedFile: String { file("learned.json") }
+
+    /// Where the text of dictations is kept (History), out of Spotlight: macOS doesn't index a folder named .noindex.
+    public var dictationsFolder: String { file("Dictations.noindex") }
+
+    public var historyFile: String { (dictationsFolder as NSString).appendingPathComponent("history.txt") }
 
     /// Present while the status pill is minimized (shown only while it has something to say).
     public var overlayMinimizedFlag: String { file("overlay-minimized") }
@@ -59,6 +68,16 @@ public struct AppPaths: Equatable, Sendable {
 
     /// Present while Hindi + English dictation uses the larger, more accurate (slower) model.
     public var hinglishAccurateFlag: String { file("dictation-hinglish-accurate") }
+
+    /// What the app remembers between launches that isn't a setting (app-state.json): when the weekly review's card
+    /// last came and its snooze, and today's daily brief.
+    public var appStateFile: String { file("app-state.json") }
+
+    /// Human avatar mode settings (avatar.json), kept separate from settings.json so Windows settings stay unchanged.
+    public var avatarSettingsFile: String { file("avatar.json") }
+
+    /// Managed folder for local avatar sidecar assets and virtual environments.
+    public var avatarFolder: String { file("avatar") }
 
     /// The AI brain's folder: `brain`, unless `setting` (the `brainFolder` setting) names another, which is trimmed
     /// and expanded as `expand` says.
