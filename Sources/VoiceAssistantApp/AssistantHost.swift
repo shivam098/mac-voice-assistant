@@ -246,6 +246,8 @@ public final class AssistantHost: @unchecked Sendable {
     ///   - persistMemory: False for the self-test: nothing learned is read or saved, the language flags aren't read,
     ///     and there are no sounds.
     ///   - post: Where events are raised: the main thread in the app.
+    ///   - boardClock: The time voice commands read reminder times against; nil (the app) is the Mac's clock. The
+    ///     self-test's `clockat` sets it, with its board's.
     public init(
         settings: AppSettings,
         paths: AppPaths,
@@ -253,7 +255,8 @@ public final class AssistantHost: @unchecked Sendable {
         board: Board? = nil,
         history: HistoryStore? = nil,
         persistMemory: Bool = true,
-        post: @escaping Post = AssistantHost.postToMain
+        post: @escaping Post = AssistantHost.postToMain,
+        boardClock: (() -> Date)? = nil
     ) {
         self.settings = settings
         self.paths = paths
@@ -286,7 +289,7 @@ public final class AssistantHost: @unchecked Sendable {
             CommandParser(
                 commandPrefix: settings.commandPrefix,
                 requirePrefixWhileTyping: settings.requireCommandPrefixWhileTyping, wakeWords: settings.wakeWords,
-                memory: memory, keys: .mac),
+                memory: memory, keys: .mac, boardClock: boardClock ?? { Date() }),
             options: ControllerOptions(
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
