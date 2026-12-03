@@ -102,6 +102,12 @@ public final class AssistantHost: @unchecked Sendable {
     /// "Show my ideas" and the like: open the window on the idea board (that list, or the whole board for nil).
     public let showBoardRequested = HostEvent<BoardList?>()
 
+    /// "Weekly review": open the window on the board's weekly review.
+    public let weeklyReviewRequested = HostEvent<Void>()
+
+    /// Something to say aloud: the daily brief ("what's on today"). Whoever says it tells `setSpeaking`.
+    public let speakRequested = HostEvent<String>()
+
     /// The AI brain loaded, unloaded, failed, or its download moved on.
     public let brainChanged = HostEvent<BrainStatus>()
 
@@ -201,6 +207,10 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// A voice command asked to stop listening during a call: the queue turns the microphone off once it's over.
     let stopRequested = Locked(false)
+    /// Jarvis is saying something aloud (`setSpeaking`): what the microphone hears meanwhile is its own voice.
+    let speaking = Locked(false)
+    /// What "what's on today" says (`dailyBrief`).
+    let briefSource = Locked<(@Sendable () -> String?)?>(nil)
     let lastBrainStatus = Locked<BrainStatus?>(nil)
     let brainDownloadFailure = Locked<String?>(nil)
     let hadUntypedText = Locked(false)
@@ -326,6 +336,10 @@ public final class AssistantHost: @unchecked Sendable {
         controller.onWake = { [unowned self] in self.raise(self.woke, ()) }
         controller.board = board
         controller.onShowBoardRequested = { [unowned self] list in self.raise(self.showBoardRequested, list) }
+        controller.onWeeklyReviewRequested = { [unowned self] in self.raise(self.weeklyReviewRequested, ()) }
+        controller.onSpeak = { [unowned self] text in self.raise(self.speakRequested, text) }
+        let briefSource = self.briefSource
+        controller.dailyBrief = { briefSource.value?() }
         if let brain = parts.brain {
             brain.onStatusChange = { [weak self] status in self?.brainStatusChanged(status) }
             controller.brain = brain
@@ -363,6 +377,27 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The AI brain, or nil when it's switched off in Settings (C#'s `AiBrain`).
     public var brain: AssistantBrain? { parts.brain }
+
+    /// Nothing else is using the AI brain or about to: it isn't planning or acting, no dictation is recording or
+    /// being typed, no speech waits to be handled, and no live avatar session holds the microphone. The board's
+    /// suggestions and brief ask the brain only then, so they never hold up what you're doing. Safe from any thread.
+    public var brainIsFree: Bool {
+        !controller.isBrainRunning && !dictationBusy.value && !capturing.value && !captureRequested.value
+            && queuedUtterances.value == 0 && !avatarHold.value.suspended && currentMode.value != .dictation
+    }
+
+    /// What "Hey Jarvis, what's on today" says: the board's daily brief as the app keeps it. Nil (the default): the
+    /// board's template. Set before `start`.
+    public var dailyBrief: (@Sendable () -> String?)? {
+        get { briefSource.value }
+        set { briefSource.value = newValue }
+    }
+
+    /// Jarvis started or stopped saying something aloud: until it stops, what the microphone hears is dropped, so the
+    /// brief isn't heard as a command.
+    public func setSpeaking(_ on: Bool) {
+        speaking.value = on
+    }
 
     /// What the AI brain is doing; nil when it's switched off.
     public var brainStatus: BrainStatus? { parts.brain?.status }
@@ -988,6 +1023,12 @@ public final class AssistantHost: @unchecked Sendable {
 
     private func onUtterance(_ utterance: Utterance) {
         if pausePending.value {
+            return
+        }
+
+        if speaking.value {
+            Log.info("speech while Jarvis was speaking: ignored")
+            postVoiceActivity(nil)
             return
         }
 

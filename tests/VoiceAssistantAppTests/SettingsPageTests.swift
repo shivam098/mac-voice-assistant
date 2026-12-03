@@ -29,6 +29,7 @@ final class SettingsPageTests: XCTestCase {
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
                 "quickCaptureHotkey", "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
+                "weeklyReviewReminder", "weeklyReviewTime",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")

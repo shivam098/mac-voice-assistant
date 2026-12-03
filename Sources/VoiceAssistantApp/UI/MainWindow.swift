@@ -112,10 +112,11 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
         permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil,
-        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil
+        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil, boardAI: BoardAssistant? = nil
     ) {
         let window = Self.makeWindow()
-        let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
+        let ideas = BoardModel(
+            board: board, keys: keys, report: { (problem: String) in notice(problem, true) }, ai: boardAI)
         let avatar = AvatarModel(
             paths: paths,
             assistant: assistant,
@@ -236,6 +237,16 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     public func showBoard(_ list: BoardList?) {
         bring()
         model.showBoard(list)
+    }
+
+    /// Opens the window at the board with the weekly review's sheet ("Hey Jarvis, weekly review", its reminder card).
+    public func showWeeklyReview() {
+        bring()
+        if model.page != .ideas {
+            model.show(.ideas)
+        }
+
+        model.board.startWeeklyReview()
     }
 
     /// A status from the assistant: Home's mode and recent activity.
@@ -388,6 +399,9 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "Weekly Review…", action: #selector(openWeeklyReview(_:)), keyEquivalent: "")
+            .target = self
+        windows.addItem(.separator())
         windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         for menu in [app, edit, windows] {
@@ -399,6 +413,10 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
     @objc private func openSettings(_ sender: Any?) {
         open(.settings)
+    }
+
+    @objc private func openWeeklyReview(_ sender: Any?) {
+        showWeeklyReview()
     }
 }
 

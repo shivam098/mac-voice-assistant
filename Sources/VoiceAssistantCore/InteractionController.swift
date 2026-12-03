@@ -171,6 +171,8 @@ public final class InteractionController {
     var brainPending: BrainPending?
     var brainRequest: String?
     var currentSpoken: String?
+    /// A request said to the live avatar is running (`runAvatarRequest`): the avatar says what's reported.
+    var avatarRequestRunning = false
     var currentHasChainedStartTyping = false
     let brainActivity = BrainActivity()
 
@@ -231,6 +233,15 @@ public final class InteractionController {
 
     /// "show my ideas": the host opens the board (on that list, or the whole board for nil).
     public var onShowBoardRequested: ((BoardList?) -> Void)?
+
+    /// "What's on today": the daily brief to say. Nil: the board's own template (`BoardBrief`), when it's the store.
+    public var dailyBrief: (() -> String?)?
+
+    /// Something to say aloud (the daily brief), not while a live avatar request runs: the avatar says it itself.
+    public var onSpeak: ((String) -> Void)?
+
+    /// "Weekly review": the host opens the weekly review on the board.
+    public var onWeeklyReviewRequested: (() -> Void)?
 
     /// Numbers to draw on screen (nil hides them).
     public var onChoicesChanged: (([ChoiceBadge]?) -> Void)?
@@ -1149,6 +1160,26 @@ public final class InteractionController {
                     ?? "I couldn't find “\(Self.short(intent.text, 40))” on your board.",
                 heard)
             return done != nil
+        case .brief:
+            let store = board as? BoardStore
+            let template = store.map { BoardBrief($0.views()).text(timeZone: $0.timeZone) }
+            guard let brief = dailyBrief?() ?? template else {
+                report(.warning, "The daily brief isn't available.", heard)
+                return false
+            }
+
+            trace("board brief")
+            report(.success, brief, heard)
+            if !avatarRequestRunning {
+                onSpeak?(brief)
+            }
+
+            return true
+        case .review:
+            trace("board weekly review")
+            onWeeklyReviewRequested?()
+            report(.info, "Opening your weekly review.", heard)
+            return true
         }
     }
 

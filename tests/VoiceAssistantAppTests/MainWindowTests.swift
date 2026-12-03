@@ -174,9 +174,9 @@ final class MainWindowTests: XCTestCase {
             items.map(\.title),
             [
                 "Settings…", "Hide Voice Assistant", "Quit Voice Assistant", "Undo", "Redo", "Cut", "Copy", "Paste",
-                "Select All", "Close", "Minimize",
+                "Select All", "Weekly Review…", "Close", "Minimize",
             ])
-        XCTAssertEqual(items.map(\.keyEquivalent), [",", "h", "q", "z", "Z", "x", "c", "v", "a", "w", "m"])
+        XCTAssertEqual(items.map(\.keyEquivalent), [",", "h", "q", "z", "Z", "x", "c", "v", "a", "", "w", "m"])
         let command: NSEvent.ModifierFlags = [.command]
         XCTAssertTrue(items.allSatisfy { (item: NSMenuItem) -> Bool in item.keyEquivalentModifierMask == command })
         XCTAssertEqual(items.last?.action, #selector(NSWindow.performMiniaturize(_:)))

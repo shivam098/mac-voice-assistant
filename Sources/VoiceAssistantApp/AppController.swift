@@ -142,6 +142,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private let reader = FocusedField.Reader()
     private var desktop: DesktopParts?
     private var ui: AppUI?
+    /// The board's AI: suggestions for captures, summaries and the daily brief.
+    private var boardAI: BoardAssistant?
     private var hotkeys: [GlobalHotkey] = []
     private var keys: HotkeyTap?
     private var tapAllowed: HotkeyTap.Mode?
@@ -233,8 +235,15 @@ public final class AppController: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.captureStopped(id) }
         })
 
+        // The board asks the brain only while nothing else uses it; "what's on today" says its brief.
+        let boardAI = BoardAssistant(
+            board: board, brain: host.brain, brainFree: { [weak host] in host?.brainIsFree ?? false },
+            report: { [weak self] message in self?.ui?.menuBar.showBalloon(message, warning: true) })
+        self.boardAI = boardAI
+        host.dailyBrief = { [weak boardAI] in boardAI?.spokenBrief() }
+
         // The UI listens before anything is told, so the notices of what follows reach it as they're sent.
-        let ui = makeUI(host, settings, board)
+        let ui = makeUI(host, settings, board, boardAI)
         self.ui = ui
         registerHotkeys(settings, host, ui)
         if settings.pushToTalk {
@@ -245,11 +254,14 @@ public final class AppController: NSObject, NSApplicationDelegate {
         checkDesktopPermissions()
         watchPermissions()
         host.start()
+        boardAI.start()
         ui.showAtLaunch(background: launchedInBackground)
     }
 
     /// The menu bar item, the pill, the window and the reminder cards, wired to the host and to this app's events.
-    private func makeUI(_ host: AssistantHost, _ settings: AppSettings, _ board: BoardStore) -> AppUI {
+    private func makeUI(
+        _ host: AssistantHost, _ settings: AppSettings, _ board: BoardStore, _ boardAI: BoardAssistant
+    ) -> AppUI {
         let events = AppUI.AppEvents(
             notice: notice, thumbFreeChanged: thumbFreeChanged, permissionsChanged: permissionsChanged,
             showRequested: showRequested, thumbFreeRunsToo: thumbFreeRunsToo)
@@ -258,7 +270,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
         }
 
         let parts = AppUI.Parts.standard(
-            settings: settings, paths: paths, board: board, host: host, desktop: desktop, restart: restart)
+            settings: settings, paths: paths, board: board, host: host, desktop: desktop, boardAI: boardAI,
+            restart: restart)
         let ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
         Log.info("ui: menu bar item, pill and window ready")
         return ui
@@ -292,6 +305,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         stopInput()
+        boardAI?.stop()
         ui?.close()
         history?.flush(timeout: 1)
         instance.release()

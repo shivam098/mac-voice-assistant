@@ -9,7 +9,9 @@ import XCTest
 /// The idea board's page (see `Renderer`): the window at the board, at its size and at its smallest, Light and Dark;
 /// each smart list (the Inbox with its triage bars and a suggestion, Today with Must do, Overdue, Plan your day and the
 /// daily brief, Upcoming by day, Ideas & Brainstorms, Done & Archive); a search; a note open in place; the board by
-/// stage and by kind; empty lists; and the narrowest page. Reduce motion is on, so nothing is caught mid-fade.
+/// stage and by kind; empty lists; the narrowest page; and the board's AI: the brief's card (the template, the brain's
+/// wording, narrow), the suggestion chips (a summary, a duplicate, a retitle), the list's summary card, and the weekly
+/// review's sheet at each step. Reduce motion is on, so nothing is caught mid-fade.
 extension UIRenderTests {
     @MainActor
     func testTheIdeaBoard() throws {
@@ -17,7 +19,7 @@ extension UIRenderTests {
             let rig = PageRig()
             defer { rig.folder.remove() }
             let board = try Self.sampleBoard(rig)
-            let model = rig.ideas(board)
+            let model = rig.ideas(board, ai: BoardAssistant(board: board, brain: nil))
             let window = WindowModel(
                 home: rig.home(board: board), settings: rig.settings(), help: HelpModel(keys: KeyNames()),
                 board: model)
@@ -32,10 +34,9 @@ extension UIRenderTests {
             Renderer.render(Self.page(model), "board-1-inbox")
 
             model.show(.today)
-            model.brief = "Two things are due today and the rent is overdue. Your must-do is the passport form."
+            // The brief's template, as the board's AI writes it without the brain.
             Renderer.render(Self.page(model), "board-2-today")
             Renderer.render(Self.page(model), "board-2-today-dark", dark: true)
-            model.brief = nil
             model.planning = true
             Renderer.render(Self.page(model), "board-3-today-plan-your-day")
             model.planning = false

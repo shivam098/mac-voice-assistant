@@ -40,6 +40,13 @@ enum HelpText {
             "“Hey Jarvis, note down that the demo needs subtitles” → your Inbox",
             "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
             "“Hey Jarvis, mark renew passport as done”",
+            "“Hey Jarvis, what's on today” / “what's my day look like” → your daily brief, read aloud (also on Today, "
+                + "with Regenerate)",
+            "“Hey Jarvis, weekly review” (or Weekly review on the board) → sort the Inbox, check what's due, tidy "
+                + "Anytime and Someday, one key each (a weekly card for it: Settings › Idea board)",
+            "With the AI brain loaded, new Inbox notes get a suggestion (kind, when, a clearer title, a split or a "
+                + "duplicate) and Summarize sums up a brainstorm or Ideas & Brainstorms; nothing changes until you "
+                + "Accept",
             "Times: in 10 minutes · in an hour · tonight · tomorrow at 9 · on Friday at 10 am · next Monday",
         ]
         board.insert(
