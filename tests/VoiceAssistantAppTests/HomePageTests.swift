@@ -113,6 +113,7 @@ final class HomePageTests: XCTestCase {
         try board.add(.reminders, "Pay the rent", due: now.addingTimeInterval(-10 * 60))
         try board.add(.todo, "Buy milk", due: now.addingTimeInterval(5 * 60))
         try board.setDone(try board.add(.reminders, "Renew passport", due: now).id, true)
+        try board.archive(try board.add(.reminders, "Old reminder", due: now).id)
 
         let home = rig.home(board: board)
         XCTAssertEqual(
@@ -121,7 +122,7 @@ final class HomePageTests: XCTestCase {
                 "⏰ today 3:50 PM   Pay the rent", "⏰ in 25 min   Call mom", "⏰ tomorrow 9:00 AM   Book the dentist",
                 "⏰ no time   Water the plants",
             ],
-            "open reminders by time, those without one last; done ones and other lists left out")
+            "open reminders by time, those without one last; done, archived and other lists' left out")
         XCTAssertEqual(home.upcoming.map(\.colour), [Theme.danger, Theme.text, Theme.text, Theme.text])
 
         // The board tells on its own thread; the page follows on the main one.

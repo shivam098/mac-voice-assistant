@@ -28,6 +28,9 @@ final class ReminderCardsTests: XCTestCase {
         XCTAssertTrue(screen.made.allSatisfy { $0.shown && $0.frame != nil })
         XCTAssertEqual(screen.sounds, 1)
         XCTAssertEqual(board.items.first { $0.id == missed.id }?.notified, true, "shown once, after a restart too")
+        XCTAssertEqual(
+            board.views().missed().map(\.item.text), ["Call mom"],
+            "due before the app started: missed while Jarvis was closed")
 
         cards.showDue()
         XCTAssertEqual(screen.made.count, 2)
@@ -85,7 +88,7 @@ final class ReminderCardsTests: XCTestCase {
         XCTAssertEqual(frames, ReminderCards.stack(screen.made.map(\.size), in: screen.area))
 
         // The bottom one is answered: the others move down.
-        screen.made[0].answer(.snooze)
+        screen.made[0].answer(.snooze(.tenMinutes))
         XCTAssertEqual(screen.made[1].frame, CGRect(x: 1070, y: 74, width: 354, height: 150))
         XCTAssertEqual(screen.made[2].frame, CGRect(x: 1070, y: 236, width: 354, height: 128))
     }
@@ -109,7 +112,7 @@ final class ReminderCardsTests: XCTestCase {
         XCTAssertEqual(board.items.first { $0.text == "Call mom" }?.done, true)
         XCTAssertTrue(call.closed)
 
-        stretch.answer(.snooze)
+        stretch.answer(.snooze(.tenMinutes))
         let snoozed = try XCTUnwrap(board.items.first { $0.text == "Stretch" })
         XCTAssertEqual(snoozed.due, now.value.addingTimeInterval(600))
         XCTAssertFalse(snoozed.notified)
@@ -129,6 +132,85 @@ final class ReminderCardsTests: XCTestCase {
         cards.showDue()
         XCTAssertEqual(screen.made.map(\.text).last, "Stretch")
         XCTAssertEqual(screen.made.count, 4)
+    }
+
+    @MainActor
+    func testSnoozeChoices() throws {
+        // Thursday 3 Dec 2026, 10:00 in India.
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let board = try BoardStore(path: nil, clock: { start }, timeZone: india)
+        for text in ["Call mom", "Stretch", "Water the plants"] {
+            try board.add(.reminders, text, due: start.addingTimeInterval(-5))
+        }
+
+        XCTAssertEqual(ReminderSnooze.allCases.map(\.label), ["10 min", "1 hour", "Tomorrow 9 AM"])
+        let screen = FakeScreen()
+        let cards = screen.cards(for: board)
+        cards.showDue()
+        for (card, choice) in zip(screen.made, ReminderSnooze.allCases) {
+            card.answer(.snooze(choice))
+            XCTAssertTrue(card.closed)
+        }
+
+        let due = { (text: String) in board.items.first { $0.text == text }?.due }
+        XCTAssertEqual(due("Call mom"), start.addingTimeInterval(600))
+        XCTAssertEqual(due("Stretch"), start.addingTimeInterval(3_600))
+        XCTAssertEqual(
+            due("Water the plants"), calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 9)))
+        XCTAssertFalse(board.items.contains { $0.notified }, "each reminds again then")
+    }
+
+    /// A card that comes more than two minutes late (the Mac was asleep) is for a missed reminder; one on time isn't.
+    @MainActor
+    func testACardThatComesLateIsForAMissedReminder() throws {
+        let now = Locked(Self.start)
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let screen = FakeScreen()
+        let cards = screen.cards(for: board)
+        try board.add(.reminders, "On time", due: now.value.addingTimeInterval(10))
+        try board.add(.reminders, "Slept through", due: now.value.addingTimeInterval(20))
+        now.update { $0 = $0.addingTimeInterval(15) }
+        cards.showDue()
+        now.update { $0 = $0.addingTimeInterval(3_600) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.map(\.text), ["On time", "Slept through"])
+        XCTAssertEqual(board.views().missed().map(\.item.text), ["Slept through"])
+    }
+
+    /// A reminder saved already past its time, or held back by the four-card limit, wasn't missed: only time asleep or
+    /// closed counts.
+    @MainActor
+    func testLateCardsThatWerentMissed() throws {
+        let now = Locked(Self.start)
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let screen = FakeScreen()
+        let cards = screen.cards(for: board)
+        for number in 1...5 {
+            try board.add(.reminders, "Reminder \(number)", due: now.value.addingTimeInterval(Double(number * 10)))
+        }
+
+        now.update { $0 = $0.addingTimeInterval(60) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.count, 4)
+        try board.add(.reminders, "Saved past its time", due: now.value.addingTimeInterval(-6 * 3_600))
+        for _ in 1...20 {
+            now.update { $0 = $0.addingTimeInterval(15) }
+            cards.showDue()
+        }
+
+        screen.made[0].answer(.done)
+        now.update { $0 = $0.addingTimeInterval(15) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.map(\.text).last, "Reminder 5", "held back, shown five minutes late")
+        XCTAssertEqual(screen.made.count, 5)
+        screen.made[1].answer(.done)
+        now.update { $0 = $0.addingTimeInterval(15) }
+        cards.showDue()
+        XCTAssertEqual(screen.made.map(\.text).last, "Saved past its time")
+        XCTAssertEqual(board.views().missed(), [])
     }
 
     @MainActor

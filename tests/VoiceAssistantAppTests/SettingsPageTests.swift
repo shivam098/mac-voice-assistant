@@ -28,7 +28,8 @@ final class SettingsPageTests: XCTestCase {
                 "spokenPunctuation", "smartFormatting",
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
-                "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
+                "quickCaptureHotkey", "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
+                "weeklyReviewReminder", "weeklyReviewTime",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")
@@ -48,6 +49,8 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(field("insertMethod").text, "Type", "chosen case aside, as Windows' combo box")
         XCTAssertEqual(field("awakeSeconds").text, "45")
         XCTAssertEqual(field("hotkey").text, "Ctrl+Shift+Space", "as settings.json writes it")
+        XCTAssertEqual(field("quickCaptureHotkey").text, "Ctrl+Shift+N")
+        XCTAssertEqual(field("quickCaptureHotkey").label, "Quick capture hotkey (opens Quick Entry)")
         XCTAssertEqual(field("replacements").text, "git hub = GitHub\nsign off = Thanks,\\nShivam \\\\o/")
         XCTAssertFalse(model.fields.contains { $0.isChanged })
 
@@ -107,6 +110,7 @@ final class SettingsPageTests: XCTestCase {
         model.fields[model.index("soundFeedback")].text = "False"
         model.fields[model.index("wakeAndClickEffects")].text = "False"
         model.fields[model.index("pasteLastHotkey")].text = "  Ctrl+Alt+V "
+        model.fields[model.index("quickCaptureHotkey")].text = "Ctrl+Alt+N"
         XCTAssertTrue(model.save())
         XCTAssertEqual(model.message, "Saved at 17:05. Restart to apply dictation and hotkey changes.")
         XCTAssertEqual(model.messageColour, Theme.muted)
@@ -114,6 +118,8 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertFalse(saved.soundFeedback)
         XCTAssertFalse(saved.wakeAndClickEffects)
         XCTAssertEqual(saved.pasteLastHotkey, "Ctrl+Alt+V")
+        XCTAssertEqual(saved.quickCaptureHotkey, "Ctrl+Alt+N")
+        XCTAssertEqual(AppUI.keyNames(saved).hotkeys.quickCapture, "⌃⌥N", "as the menu and Help show it")
         XCTAssertEqual(saved.awakeSeconds, 45, "the page showed 30, but the file's 45 wasn't edited here")
         XCTAssertEqual(saved.threads, 3)
         XCTAssertEqual(saved.commandPrefix, "jarvis", "a setting the page doesn't have")

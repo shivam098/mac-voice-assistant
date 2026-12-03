@@ -39,6 +39,9 @@ protocol AppWindow: AnyObject {
     func bring()
     func open(_ page: AppPage)
     func showBoard(_ list: BoardList?)
+
+    /// Opens the window at the board's weekly review.
+    func showWeeklyReview()
     func showStatus(_ update: AssistantStatus)
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     func brainChanged()
@@ -69,6 +72,8 @@ protocol AppWindow: AnyObject {
 }
 
 extension AppWindow {
+    func showWeeklyReview() {}
+
     func addedToWordList(_ word: String) {}
 
     func setShowGuide(_ show: @escaping @MainActor () -> Void) {}
@@ -150,6 +155,12 @@ final class AppUI {
 
         /// The first-run guide; nil: none.
         var guide: (@MainActor (GuideEvents) -> GuideShowing)? = nil
+
+        /// Quick Entry's panel, made the first time it opens; nil: none.
+        var quickEntry: (@MainActor (QuickEntryModel) -> QuickEntryShowing)? = nil
+
+        /// Says something aloud (the daily brief) and calls back once it's said; nil: nothing is said.
+        var speak: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)? = nil
     }
 
     /// What the first-run guide tells the app.
@@ -200,10 +211,23 @@ final class AppUI {
     /// The first-run guide, while it's open.
     private(set) var guide: GuideShowing?
 
+    /// Quick Entry's draft and what it does; its panel, once it has opened.
+    let quickEntryModel: QuickEntryModel
+    private(set) var quickEntry: QuickEntryShowing?
+
+    /// The weekly review's reminder, when Settings has it on.
+    private(set) var weeklyReminder: WeeklyReviewReminder?
+
+    /// How long after the brief is said the microphone's sound is still taken for its echo.
+    static let speechTail: TimeInterval = 0.8
+    /// Counts what was said aloud, so only the latest speech's end lets listening back.
+    private var speeches = 0
+
     /// How long the card stays unless it's answered.
     static let suggestionTime: TimeInterval = 15
 
     private let host: AssistantHost
+    private let board: BoardStore
     private let paths: AppPaths
     private let parts: Parts
     /// settings.json said the guide was done, at launch.
@@ -218,9 +242,11 @@ final class AppUI {
         host: AssistantHost, app: AppEvents, settings: AppSettings, paths: AppPaths, board: BoardStore, parts: Parts
     ) {
         self.host = host
+        self.board = board
         self.paths = paths
         self.parts = parts
         guideDone = settings.guideDone
+        quickEntryModel = QuickEntryModel(clock: { board.now }, timeZone: board.timeZone)
         let hasWakeControl = settings.wakeAndClickEffects && settings.wakeWordEnabled
         let wake: (@MainActor () -> Void)?
         if hasWakeControl { wake = { host.wakeFromNotch() } } else { wake = nil }
@@ -234,6 +260,8 @@ final class AppUI {
             self?.menuBar.showBalloon(message, warning: warning)
         })
         window.setShowGuide { [weak self] in self?.showGuide() }
+        quickEntryModel.onSave = { [weak self] today in self?.saveQuickEntry(today: today) }
+        quickEntryModel.onCancel = { [weak self] in self?.quickEntry?.close() }
         reminders = ReminderCards(
             board: board,
             openBoard: { [weak self] in self?.window.showBoard(.reminders) },
@@ -257,6 +285,35 @@ final class AppUI {
         subscribeToHost(clickRipples: settings.wakeAndClickEffects)
         subscribeToApp(app)
         reminders.start()
+        if settings.weeklyReviewReminder {
+            let time = WeeklyReviewTime.parse(settings.weeklyReviewTime) ?? .standard
+            let reminder = WeeklyReviewReminder(
+                time: time, clock: { board.now }, timeZone: board.timeZone, makeCard: parts.card,
+                state: AppState(path: paths.appStateFile), open: { [weak self] in self?.window.showWeeklyReview() })
+            weeklyReminder = reminder
+            reminder.start()
+            Log.info("weekly review reminder on")
+        }
+    }
+
+    /// Says the daily brief aloud ("what's on today"), dropping what the microphone hears until just after. However
+    /// the speech ends, listening comes back: at the latest after about a tenth of a second a character, plus 5 s.
+    func speak(_ text: String) {
+        guard let speak = parts.speak else { return }
+        speeches += 1
+        let speech = speeches
+        host.setSpeaking(true)
+        let quiet = { [weak self] (after: TimeInterval) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                MainActor.assumeIsolated {
+                    guard let self, self.speeches == speech else { return }
+                    self.host.setSpeaking(false)
+                }
+            }
+        }
+
+        quiet(5 + Double(text.count) / 10)
+        speak(text) { quiet(Self.speechTail) }
     }
 
     /// The keys the UI names, as macOS writes them: the dictation key, and the hotkeys as the Mac registers them.
@@ -264,7 +321,8 @@ final class AppUI {
         let hotkeys = MenuHotkeys(
             pause: AppSettings.hotkeyLabel(settings.macHotkey),
             pasteLast: AppSettings.hotkeyLabel(settings.macPasteLastHotkey),
-            language: AppSettings.hotkeyLabel(settings.macDictationLanguageHotkey))
+            language: AppSettings.hotkeyLabel(settings.macDictationLanguageHotkey),
+            quickCapture: AppSettings.hotkeyLabel(settings.macQuickCaptureHotkey))
         return KeyNames(dictation: settings.dictationKeyLabel, hotkeys: hotkeys)
     }
 
@@ -308,6 +366,47 @@ final class AppUI {
         guide.bring()
     }
 
+    /// Opens Quick Entry (the quick-capture hotkey, the menu's Quick capture…), or brings it forward.
+    func showQuickEntry() {
+        if quickEntry == nil, let make = parts.quickEntry {
+            quickEntry = make(quickEntryModel)
+        }
+
+        quickEntry?.show()
+    }
+
+    /// ⏎ or ⌘⏎ in Quick Entry: the note is saved and the status line says where (with Undo in the menu for
+    /// `BoardStore.undoWindow` seconds); Quick Entry closes, ready for the next one. When it can't be saved, it stays
+    /// open and says why.
+    func saveQuickEntry(today: Bool) {
+        do {
+            guard let saved = try QuickEntry.save(
+                quickEntryModel.draft, today: today, on: board, now: board.now, timeZone: quickEntryModel.timeZone)
+            else { return }
+            Log.info("quick entry saved\(today ? " to today" : saved.item.due == nil ? " to the inbox" : " with time")")
+            host.report(.success, saved.message)
+            quickEntryModel.reset()
+            quickEntry?.close()
+        } catch {
+            Log.warn("quick entry couldn't be saved: \(Log.kind(of: error))")
+            quickEntryModel.problem = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+
+    /// The menu's Undo last capture: removes the note captured in the last `BoardStore.undoWindow` seconds.
+    func undoLastCapture() {
+        do {
+            if let removed = try board.undoLastCapture(within: BoardStore.undoWindow) {
+                host.report(.success, "Removed “\(QuickEntry.short(removed.text))” from your board.")
+            } else {
+                host.report(.info, "Nothing to undo: a capture can be undone for 10 seconds.")
+            }
+        } catch {
+            Log.warn("couldn't undo a capture: \(Log.kind(of: error))")
+            menuBar.showBalloon("Something went wrong: \(error.localizedDescription)", warning: true)
+        }
+    }
+
     /// Takes the UI off the screen and stops listening to the host: the app is quitting. A note being edited on the
     /// board is saved first. Once is enough.
     func close() {
@@ -317,7 +416,9 @@ final class AppUI {
         window.finishEditing()
         window.closeAvatar()
         reminders.stop()
+        weeklyReminder?.stop()
         guide?.close()
+        quickEntry?.close()
         for subscription in subscriptions {
             subscription.cancel()
         }
@@ -336,7 +437,8 @@ final class AppUI {
     var menuState: MenuState {
         MenuState(
             hinglish: host.hinglishDictation, accurate: host.hinglishAccurate, pillAlwaysShown: !pill.minimized,
-            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText, glassEnabled: pill.glassEnabled)
+            startsAtLogin: parts.startAtLogin.isEnabled(), hasUntypedText: hasUntypedText, glassEnabled: pill.glassEnabled,
+            lastCapture: board.recentCapture(within: BoardStore.undoWindow)?.item.text)
     }
 
     // MARK: Wiring
@@ -357,6 +459,8 @@ final class AppUI {
             setStartsAtLogin: parts.startAtLogin.set,
             showGuide: { [weak self] in self?.showGuide() },
             endAvatarSession: { [weak self] in self?.window.endAvatarSession() },
+            quickCapture: { [weak self] in self?.showQuickEntry() },
+            undoCapture: { [weak self] in self?.undoLastCapture() },
             quit: parts.quit,
             state: { [weak self] in self?.menuState ?? MenuState() })
     }
@@ -393,6 +497,12 @@ final class AppUI {
         })
         keep(host.showBoardRequested.subscribe { [weak self] list in
             MainActor.assumeIsolated { self?.window.showBoard(list) }
+        })
+        keep(host.weeklyReviewRequested.subscribe { [weak self] _ in
+            MainActor.assumeIsolated { self?.window.showWeeklyReview() }
+        })
+        keep(host.speakRequested.subscribe { [weak self] text in
+            MainActor.assumeIsolated { self?.speak(text) }
         })
         keep(host.wordSuggested.subscribe { [weak self] suggestion in
             MainActor.assumeIsolated { self?.suggest(suggestion) }
@@ -524,7 +634,7 @@ extension AppUI.Parts {
 
     static func standard(
         settings: AppSettings, paths: AppPaths, board: BoardStore, host: AssistantHost,
-        desktop: DesktopParts? = nil,
+        desktop: DesktopParts? = nil, boardAI: BoardAssistant? = nil,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void
     ) -> AppUI.Parts {
         let startAtLogin = StartAtLogin(isEnabled: { LoginItem.isEnabled }, set: { LoginItem.set($0) })
@@ -542,7 +652,7 @@ extension AppUI.Parts {
                 return MainWindow(
                     settings: settings, paths: paths, board: board, assistant: host, brain: brain, keys: keys,
                     startAtLogin: startAtLogin, restart: restart, notice: notice, history: history,
-                    desktop: desktop, chatBrain: host.brain)
+                    desktop: desktop, chatBrain: host.brain, boardAI: boardAI)
             },
             card: { item, answer in ReminderCardPanel(item, answer: answer) },
             sound: { NSSound.beep() },
@@ -562,6 +672,8 @@ extension AppUI.Parts {
                     finished: events.finished)
                 model.openSettings = events.openSettings
                 return GuideWindow(model: model, closed: events.closed)
-            })
+            },
+            quickEntry: { model in QuickEntryPanel(model: model) },
+            speak: { text, said in BriefSpeaker.shared.speak(text, said: said) })
     }
 }

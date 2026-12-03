@@ -2,12 +2,45 @@ import AppKit
 import SwiftUI
 import VoiceAssistantBoard
 
+/// How long a reminder card's Snooze puts it off.
+public enum ReminderSnooze: CaseIterable, Sendable {
+    case tenMinutes
+    case oneHour
+    /// Tomorrow at 9 AM.
+    case tomorrowMorning
+
+    /// What its button says.
+    public var label: String {
+        switch self {
+        case .tenMinutes: return "10 min"
+        case .oneHour: return "1 hour"
+        case .tomorrowMorning: return "Tomorrow 9 AM"
+        }
+    }
+
+    /// When the reminder comes back, snoozed at `now`: 10 minutes or an hour on, or 9 AM the next day on
+    /// `timeZone`'s wall clock.
+    public func until(_ now: Date, timeZone: TimeZone) -> Date {
+        switch self {
+        case .tenMinutes: return now.addingTimeInterval(10 * 60)
+        case .oneHour: return now.addingTimeInterval(60 * 60)
+        case .tomorrowMorning:
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let tomorrow = BoardDay(now, in: timeZone).next(in: timeZone)
+            return calendar.date(
+                from: DateComponents(year: tomorrow.year, month: tomorrow.month, day: tomorrow.day, hour: 9))
+                ?? now.addingTimeInterval(86_400)
+        }
+    }
+}
+
 /// What a reminder card's buttons say.
-public enum ReminderAnswer: Sendable {
+public enum ReminderAnswer: Sendable, Equatable {
     /// Done: the reminder is ticked off.
     case done
-    /// Snooze 10 min: it comes back in 10 minutes.
-    case snooze
+    /// Snooze (10 min, 1 hour, tomorrow 9 AM): it comes back then.
+    case snooze(ReminderSnooze)
     /// Open board: the window opens at the reminders.
     case openBoard
 }
@@ -27,16 +60,21 @@ public protocol ReminderCardWindow: AnyObject {
 /// `ShowDueReminders` and `StackPopups`). The board is checked every 15 seconds and as soon as it starts, so reminders
 /// that came due while the app wasn't running pop up too, and each is shown once (`BoardStore.markNotified`). At most
 /// four cards are open, stacked upwards from the corner with the oldest at the bottom, each until it's answered: Done,
-/// Snooze 10 min or Open board. The cards never take the focus, and a sound says they came, as on Windows (Windows'
-/// "Asterisk"; the Mac's alert sound).
+/// Snooze (10 min, 1 hour or tomorrow 9 AM) or Open board. A reminder that came due while Jarvis couldn't show it is
+/// marked missed (`BoardExtras.missed`), so the board's Today can say so: one that was on the board and due before the
+/// cards started (the app wasn't running), or one that came due in a gap of more than `missedAfter` between two checks
+/// (the Mac was asleep). One saved already past its time, or held back by the four-card limit, wasn't missed. The
+/// cards never take the focus, and a sound says they came, as on Windows (Windows' "Asterisk"; the Mac's alert
+/// sound).
 @MainActor
 public final class ReminderCards {
     /// The most cards open at once.
     public static let maxOpen = 4
     /// How often the board is checked.
     public static let checkInterval: TimeInterval = 15
-    /// How long Snooze puts a reminder off.
-    public static let snoozeTime: TimeInterval = 10 * 60
+    /// The longest gap between two checks of the board before the time between counts as asleep: reminders that came
+    /// due in it were missed.
+    public static let missedAfter: TimeInterval = 2 * 60
 
     /// Makes the card for a reminder; it calls back with the button clicked.
     public typealias MakeCard = @MainActor (BoardItem, @escaping @MainActor (ReminderAnswer) -> Void) -> ReminderCardWindow
@@ -54,6 +92,12 @@ public final class ReminderCards {
     private let area: @MainActor () -> CGRect?
     private var cards: [OpenCard] = []
     private var timer: Timer?
+    /// When the cards were made (the app started), on the board's clock: a reminder due before then was missed.
+    private let startedAt: Date
+    /// When the board was last checked, on its clock.
+    private var lastCheck: Date
+    /// Reminders found missed whose cards haven't shown yet (the four-card limit held them back).
+    private var missedWaiting: Set<String> = []
 
     /// - Parameters:
     ///   - board: Where the reminders are; its clock says which are due.
@@ -77,6 +121,8 @@ public final class ReminderCards {
         self.sound = sound
         self.makeCard = makeCard
         self.area = area
+        startedAt = board.now
+        lastCheck = startedAt
     }
 
     /// The reminders whose cards are open, oldest first.
@@ -108,8 +154,10 @@ public final class ReminderCards {
     /// Pops up the reminders that are due and haven't been shown, including ones that came due while the app wasn't
     /// running, while fewer than `maxOpen` cards are open (Windows' `ShowDueReminders`).
     public func showDue() {
+        let due = board.dueReminders()
+        noteMissed(due)
         var shown = false
-        for item in board.dueReminders() {
+        for item in due {
             if cards.count >= Self.maxOpen {
                 break
             }
@@ -125,7 +173,7 @@ public final class ReminderCards {
             stack()
             window.show()
             do {
-                try board.markNotified(id)
+                try board.markNotified(id, missed: missedWaiting.remove(id) != nil)
             } catch {
                 failed(error)
             }
@@ -139,15 +187,33 @@ public final class ReminderCards {
         }
     }
 
-    /// A card's button: Done ticks the reminder off, Snooze puts it off 10 minutes, Open board opens the window at the
-    /// reminders, and the card closes. When the answer can't be saved, the card stays and the problem is reported.
+    /// Notes which of the reminders due now were missed: on the board and due before the cards started, or come due
+    /// since the last check when that was more than `missedAfter` ago (the Mac slept). Then this check is the last.
+    private func noteMissed(_ due: [BoardItem]) {
+        let now = board.now
+        let slept = now.timeIntervalSince(lastCheck) > Self.missedAfter
+        missedWaiting.formIntersection(due.map(\.id))
+        for item in due {
+            guard let time = item.due else { continue }
+            let beforeStart = time < startedAt && item.created <= startedAt
+            let whileAsleep = slept && time > lastCheck && item.created <= lastCheck
+            if beforeStart || whileAsleep {
+                missedWaiting.insert(item.id)
+            }
+        }
+
+        lastCheck = now
+    }
+
+    /// A card's button: Done ticks the reminder off, Snooze puts it off (and it reminds again then), Open board opens
+    /// the window at the reminders, and the card closes. When the answer can't be saved, the card stays and the problem is reported.
     func answer(_ id: String, _ answer: ReminderAnswer) {
         do {
             switch answer {
             case .done:
                 try board.setDone(id, true)
-            case .snooze:
-                try board.snooze(id, by: Self.snoozeTime)
+            case .snooze(let choice):
+                try board.snooze(id, until: choice.until(board.now, timeZone: board.timeZone))
             case .openBoard:
                 openBoard()
             }
@@ -217,8 +283,8 @@ public final class ReminderCardPanel: ReminderCardWindow {
     }
 }
 
-/// A reminder card's look (Windows' `ReminderPopup`): "⏰ Reminder", the reminder's words, and Done, Snooze 10 min and
-/// Open board, on the reminders' pink, 320 points wide inside its border.
+/// A reminder card's look (Windows' `ReminderPopup`): "⏰ Reminder", the reminder's words, Done and Open board, and
+/// below them Snooze 10 min, 1 hour or Tomorrow 9 AM, on the reminders' pink, 320 points wide inside its border.
 struct ReminderCard: View {
     let text: String
     let answer: @MainActor (ReminderAnswer) -> Void
@@ -235,16 +301,44 @@ struct ReminderCard: View {
                 .padding(.top, 4)
             HStack(spacing: 8) {
                 Button("Done") { answer(.done) }.buttonStyle(ThemeButtonStyle.primary)
-                Button("Snooze 10 min") { answer(.snooze) }.buttonStyle(ThemeButtonStyle.standard)
                 Button("Open board") { answer(.openBoard) }.buttonStyle(ThemeButtonStyle.standard)
             }
             .padding(.top, 10)
+            SnoozeRow(answer: answer)
+                .padding(.top, 8)
         }
         .frame(width: 320, alignment: .leading)
         // Windows' padding is 16 inside a 1-point border; SwiftUI draws the border inside the padding.
         .padding(17)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.listColour(.reminders))))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(Theme.border), lineWidth: 1))
+    }
+}
+
+/// A reminder card's snooze choices, a button each: "Snooze" and 10 min, 1 hour, Tomorrow 9 AM.
+struct SnoozeRow: View {
+    let answer: @MainActor (ReminderAnswer) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: "Snooze")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(Theme.muted))
+                .accessibilityHidden(true)
+            ForEach(ReminderSnooze.allCases, id: \.self) { choice in
+                Button(choice.label) { answer(.snooze(choice)) }
+                    .buttonStyle(Self.style)
+                    .accessibilityLabel("Snooze \(choice.label)")
+            }
+        }
+    }
+
+    /// The theme's standard button, a little smaller, so the three fit beside "Snooze".
+    private static var style: ThemeButtonStyle {
+        var style = ThemeButtonStyle.standard
+        style.fontSize = 12
+        style.padding = EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        return style
     }
 }
 

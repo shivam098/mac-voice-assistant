@@ -210,6 +210,14 @@ final class AvatarModeTests: XCTestCase {
             argumentsJSON: #"{"action":"add","list":"todo","text":"Review avatar PR"}"#)
         XCTAssertTrue(added.contains("Added"))
         XCTAssertEqual(board.items.filter { $0.list == .todo }.map(\.text), ["Review avatar PR"])
+        XCTAssertEqual(board.entries.first?.extras.stage, .anytime)
+
+        // With no list named, a note waits in the Inbox.
+        let noted = await bridge.execute(
+            name: "manage_idea_board", argumentsJSON: #"{"action":"add","text":"Try the new pricing page"}"#)
+        XCTAssertTrue(noted.contains("Inbox"), noted)
+        XCTAssertEqual(board.entries.last?.extras.stage, .inbox)
+        XCTAssertEqual(board.entries.last?.extras.source, .voice)
 
         // Password fields must never be typed into
         desktop.field = .password

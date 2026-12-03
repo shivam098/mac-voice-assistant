@@ -6,10 +6,12 @@ import VoiceAssistantCore
 import XCTest
 @testable import VoiceAssistantApp
 
-/// The idea board's page (see `Renderer`), to compare with Windows' IdeasPage: the window at the board, the board with
-/// notes in every list, with the done notes hidden, empty, a note being edited, a note dragged to a place and onto
-/// Reminders, "show my reminders", a long list, the narrowest window, the notes' menus and the picture that follows the
-/// mouse while a note is dragged. Reduce motion is on, so nothing is caught mid-fade.
+/// The idea board's page (see `Renderer`): the window at the board, at its size and at its smallest, Light and Dark;
+/// each smart list (the Inbox with its triage bars and a suggestion, Today with Must do, Overdue, Plan your day and the
+/// daily brief, Upcoming by day, Ideas & Brainstorms, Done & Archive); a search; a note open in place; the board by
+/// stage and by kind; empty lists; the narrowest page; and the board's AI: the brief's card (the template, the brain's
+/// wording, narrow), the suggestion chips (a summary, a duplicate, a retitle), the list's summary card, and the weekly
+/// review's sheet at each step. Reduce motion is on, so nothing is caught mid-fade.
 extension UIRenderTests {
     @MainActor
     func testTheIdeaBoard() throws {
@@ -17,110 +19,154 @@ extension UIRenderTests {
             let rig = PageRig()
             defer { rig.folder.remove() }
             let board = try Self.sampleBoard(rig)
-            let model = rig.ideas(board)
+            let model = rig.ideas(board, ai: BoardAssistant(board: board, brain: nil))
             let window = WindowModel(
                 home: rig.home(board: board), settings: rig.settings(), help: HelpModel(keys: KeyNames()),
                 board: model)
             window.show(.ideas)
+            model.moveSelection(by: 1)
             Renderer.render(Self.window(window), "window-6-idea-board")
-            Renderer.render(Self.page(model), "board-1-page")
+            Renderer.render(Self.window(window).background(Self.windowColour), "window-6-idea-board-dark", dark: true)
+            Renderer.render(Self.smallestWindow(window), "window-6-idea-board-smallest")
+            Renderer.render(
+                Self.smallestWindow(window).background(Self.windowColour), "window-6-idea-board-smallest-dark",
+                dark: true)
+            Renderer.render(Self.page(model), "board-1-inbox")
 
-            model.showDone = false
-            Renderer.render(Self.page(model), "board-2-done-hidden")
-            model.showDone = true
+            model.show(.today)
+            // The brief's template, as the board's AI writes it without the brain.
+            Renderer.render(Self.page(model), "board-2-today")
+            Renderer.render(Self.page(model), "board-2-today-dark", dark: true)
+            model.planning = true
+            Renderer.render(Self.page(model), "board-3-today-plan-your-day")
+            model.planning = false
 
-            let idea = model.columns[0].notes[1].id
-            model.beginEdit(idea)
-            model.editText = "A board game about the monsoon that a whole family can play in one evening"
-            Renderer.render(Self.page(model), "board-3-editing")
+            model.show(.upcoming)
+            Renderer.render(Self.page(model), "board-4-upcoming")
+            model.show(.ideas)
+            Renderer.render(Self.page(model), "board-5-ideas-and-brainstorms")
+            model.show(.done)
+            Renderer.render(Self.page(model), "board-6-done-and-archive")
+
+            model.query = "goa"
+            Renderer.render(Self.page(model), "board-7-search")
+            model.query = ""
+
+            model.show(.anytime)
+            let passport = try XCTUnwrap(board.items.first { $0.text == "Renew passport" })
+            model.beginEdit(passport.id)
+            Renderer.render(Self.page(model), "board-8-open-in-place")
+            Renderer.render(Self.page(model), "board-8-open-in-place-dark", dark: true)
+            let bank = try XCTUnwrap(board.items.first { $0.text == "Call the bank about the card" })
+            model.show(.inbox)
+            model.beginEdit(bank.id)
+            Renderer.render(Self.page(model), "board-9-open-in-place-with-what-was-said")
+            model.finishEdit(save: false)
+            let call = try XCTUnwrap(board.items.first { $0.text == "Call mom" })
+            model.show(.today)
+            model.beginEdit(call.id)
+            Renderer.render(Self.page(model), "board-18-open-in-place-with-a-due-time")
             model.finishEdit(save: false)
 
-            model.dragging = idea
-            model.dropTarget = BoardModel.DropTarget(list: .todo, index: 1, line: 1)
-            Renderer.render(Self.page(model), "board-4-dragging-to-a-place")
-            model.dropTarget = BoardModel.DropTarget(list: .reminders, index: 0, line: nil)
-            Renderer.render(Self.page(model), "board-5-dragging-onto-reminders")
-            model.dragEnded()
+            model.show(.today)
+            model.mode = .board
+            Renderer.render(Self.page(model), "board-10-board-by-stage")
+            Renderer.render(Self.page(model), "board-10-board-by-stage-dark", dark: true)
+            model.show(.ideas)
+            model.grouping = .kind
+            Renderer.render(Self.page(model), "board-11-board-by-kind")
+            model.mode = .list
+            model.grouping = .stage
 
-            model.highlight(.reminders)
-            Renderer.render(Self.page(model), "board-6-show-my-reminders")
+            let empty = rig.ideas(try rig.board())
+            Renderer.render(Self.page(empty), "board-12-empty-today")
+            empty.show(.inbox)
+            Renderer.render(Self.page(empty), "board-13-empty-inbox")
+            empty.filter = BoardFilter(pinnedOnly: true)
+            empty.show(.anytime)
+            Renderer.render(Self.page(empty), "board-14-empty-filtered")
+
+            model.show(.inbox)
+            Renderer.render(Self.page(model, width: Self.narrowest), "board-15-narrowest-window")
+            model.show(.today)
+            Renderer.render(Self.page(model, width: Self.narrowest), "board-16-narrowest-today")
+            model.mode = .board
+            Renderer.render(Self.page(model, width: Self.narrowest), "board-17-narrowest-board")
+            model.mode = .list
+
+            window.showBoard(.reminders)
+            Renderer.render(Self.window(window), "window-6-idea-board-show-my-reminders")
             rig.runLater()
-
-            Renderer.render(Self.page(rig.ideas(try rig.board())), "board-7-empty")
-            let long = try rig.board()
-            for number in 1...16 {
-                try long.add(.brainstorm, "Brainstorm note number \(number), long enough to wrap onto a second line")
-            }
-
-            Renderer.render(Self.page(rig.ideas(long)), "board-8-long-list")
-            Renderer.render(Self.page(model, width: MainWindow.minimumSize.width - 230), "board-9-narrowest-window")
-            Renderer.render(Self.menus(model), "board-10-menus")
-            try Self.renderGhost(model)
         }
     }
 
-    /// A board as it might be after a few days: ideas, a brainstorm, to-dos and reminders, some done, one due.
+    /// The window's background, which a window drawn offscreen doesn't paint.
+    private static var windowColour: Color { Color(nsColor: .windowBackgroundColor) }
+
+    /// The page's width beside the window's sidebar at the window's smallest.
     @MainActor
-    private static func sampleBoard(_ rig: PageRig) throws -> BoardStore {
+    private static var narrowest: CGFloat { MainWindow.minimumSize.width - 220 }
+
+    /// A board as it might be after a few days: notes said and typed waiting in the Inbox (one with the brain's
+    /// suggestion), Today with a must-do and an overdue reminder, reminders later in the week, tasks, ideas and
+    /// brainstorms, something for someday, and closed notes.
+    @MainActor
+    static func sampleBoard(_ rig: PageRig) throws -> BoardStore {
         let board = try rig.board()
-        let now = rig.now.value
-        let mug = try board.add(.ideas, "Mug with a Hindi pun")
-        try board.setDone(mug.id, true)
+        let at = { (text: String) in PageRig.date(text) }
+        let goa = try board.capture(
+            .ideas, "goa trip flights and hotel", due: nil,
+            as: BoardCapture(source: .dictation, transcript: "goa trip flights and hotel"))
+        try board.setSuggestion(
+            goa.id, BoardSuggestion(kind: .task, stage: .today, split: ["Book Goa flights", "Book the hotel"]))
+        try board.capture(
+            .ideas, "Call the bank about the card", due: nil,
+            as: BoardCapture(source: .voice, transcript: "hey jarvis note down call the bank about the card"))
+        try board.capture(.ideas, "Podcast idea: chai and startups", due: nil, as: BoardCapture(source: .typed))
+
+        try board.add(.reminders, "Pay the rent", due: at("2026-11-26 10:00"))
+        try board.add(.reminders, "Call mom", due: at("2026-11-26 18:30"))
+        let passport = try board.add(.todo, "Fill in the passport form")
+        try board.moveToToday(passport.id, mustDo: true)
+        try board.setPinned(passport.id, true)
+        let gym = try board.add(.todo, "Gym, legs day")
+        try board.moveToToday(gym.id)
+
+        try board.add(.reminders, "Book the dentist for Thursday morning", due: at("2026-11-27 09:00"))
+        try board.add(.reminders, "Stretch", due: at("2026-11-27 18:00"))
+        try board.add(.reminders, "Car service", due: at("2026-11-30 11:00"))
+
+        let renew = try board.add(.todo, "Renew passport")
+        try board.setNotes(renew.id, "Photos from the studio on MG Road. Old passport and Aadhaar.")
+        try board.add(.todo, "Buy stamps")
+        try board.add(.todo, "Pay the electricity bill")
+        let sitar = try board.add(.todo, "Learn the sitar")
+        try board.setStage(sitar.id, .someday)
+        let game = try board.add(.ideas, "A voice game for kids")
+        try board.setNotes(game.id, "A quiz about Goa and its beaches for long drives")
+        try board.setPinned(game.id, true)
         try board.add(.ideas, "Sticker pack of Indian street food")
-        try board.add(.ideas, "A podcast about chai and startups")
-        try board.add(.ideas, "A voice game for kids")
-        try board.add(.brainstorm, "Offline mode for the whole family")
         try board.add(.brainstorm, "Names for the app: Jarvis, Saathi, Dost")
+        try board.add(.brainstorm, "Offline mode for the whole family")
         let plumber = try board.add(.todo, "Call the plumber")
         try board.setDone(plumber.id, true)
-        try board.add(.todo, "Book the car service")
-        try board.add(.todo, "Pay the electricity bill")
-        try board.add(.todo, "Renew passport")
-        try board.add(.reminders, "Water the plants", due: nil)
-        try board.add(.reminders, "Book the dentist for Thursday morning", due: PageRig.date("2026-11-27 09:00"))
-        try board.add(.reminders, "Stretch", due: PageRig.date("2026-11-26 18:00"))
-        try board.add(.reminders, "Call mom", due: now.addingTimeInterval(25 * 60))
-        try board.add(.reminders, "Pay the rent", due: now.addingTimeInterval(-10 * 60))
+        let mug = try board.add(.ideas, "Mug with a Hindi pun")
+        try board.archive(mug.id)
         return board
     }
 
-    /// The page as the window shows it beside the sidebar, or `width` wide.
+    /// The page as the window shows it beside its sidebar, or `width` wide.
     @MainActor
     private static func page(_ model: BoardModel, width: CGFloat? = nil) -> some View {
         let shown: CGFloat = width ?? MainWindow.size.width - 230
-        return IdeasPage(model: model)
+        return BoardPage(model: model)
             .frame(width: shown, height: MainWindow.size.height)
-            .background(Color(Theme.background))
+            .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    /// The menus of a note in the middle of a list, its Move to, the top note's (it can't move up) and a reminder's.
+    /// The window's contents at its smallest.
     @MainActor
-    private static func menus(_ model: BoardModel) -> some View {
-        let ideas = model.columns[0].notes
-        let reminder = model.columns[3].notes[1]
-        let middle = NoteMenu.make(model.menu(for: ideas[1].id)) { _ in }
-        let top = NoteMenu.make(model.menu(for: ideas[0].id)) { _ in }
-        let snooze = NoteMenu.make(model.menu(for: reminder.id)) { _ in }
-        let moveTo: NSMenu = middle.items[1].submenu ?? NSMenu()
-        return HStack(alignment: .top, spacing: 0) {
-            MenuPicture(middle)
-            MenuPicture(moveTo)
-            MenuPicture(top)
-            MenuPicture(snooze)
-        }
-        .background(Color(white: 0.82))
-    }
-
-    /// The picture that follows the mouse while the first idea is dragged, grabbed near its left end.
-    @MainActor
-    private static func renderGhost(_ model: BoardModel) throws {
-        let note = model.columns[0].notes[0]
-        let hosted = Hosted(NoteCard(model: model, note: note).frame(width: 205), size: CGSize(width: 205, height: 60))
-        defer { hosted.close() }
-        let mouse = try XCTUnwrap(hosted.views(NoteInteractionView.self).first)
-        let grab = NSPoint(x: 40, y: mouse.bounds.midY)
-        let ghost = try XCTUnwrap(NoteGhost.make(from: mouse, grab: grab))
-        Renderer.render(
-            Image(nsImage: ghost.image).padding(24).background(Color(Theme.card)), "board-11-drag-ghost")
+    private static func smallestWindow(_ model: WindowModel) -> some View {
+        MainWindowView(model: model).frame(width: MainWindow.minimumSize.width, height: MainWindow.minimumSize.height)
     }
 }

@@ -25,21 +25,39 @@ enum HelpText {
                 "\(keys.hotkeys.language) → Hindi + English (typed in Roman letters); press again for English")
         }
 
+        let quick = keys.hotkeys.quickCapture
+        var board = [
+            "Tap \(key): “Add to my ideas, a voice game for kids”, tap again → filed on the board, not typed",
+            "\(key) dictation with no text box in focus (desktop, a list) → saved to your Inbox: a task with a "
+                + "time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
+            "“Add renew passport to my to-do list” · “Add to brainstorming, pricing ideas”",
+            "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → “Reminder set for Thu 4 Dec, 5:00 PM”, and a "
+                + "reminder pops up then (Done · Snooze 10 min / 1 hour / tomorrow 9 AM · Open board)",
+            "Within 20 seconds: “Hey Jarvis, no, 6 pm” · “make it Friday” · “change it to tomorrow at 9” → the "
+                + "reminder moves",
+            "“Hey Jarvis, undo that” within 10 seconds of saving something removes it (or Undo last capture in the "
+                + "menu bar)",
+            "“Hey Jarvis, note down that the demo needs subtitles” → your Inbox",
+            "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
+            "“Hey Jarvis, mark renew passport as done”",
+            "“Hey Jarvis, what's on today” / “what's my day look like” → your daily brief, read aloud (also on Today, "
+                + "with Regenerate)",
+            "“Hey Jarvis, weekly review” (or Weekly review on the board) → sort the Inbox, check what's due, tidy "
+                + "Anytime and Someday, one key each (a weekly card for it: Settings › Idea board)",
+            "With the AI brain loaded, new Inbox notes get a suggestion (kind, when, a clearer title, a split or a "
+                + "duplicate) and Summarize sums up a brainstorm or Ideas & Brainstorms; nothing changes until you "
+                + "Accept",
+            "Times: in 10 minutes · in an hour · tonight · tomorrow at 9 · on Friday at 10 am · next Monday",
+        ]
+        board.insert(
+            (quick.isEmpty ? "Quick capture… in the menu bar" : "\(quick) (or Quick capture… in the menu bar)")
+                + " → type a note, a time like “tomorrow 5 pm” and Task / Idea / Brainstorm; ⏎ saves to your Inbox "
+                + "(or sets the reminder), ⌘⏎ to Today, Esc closes",
+            at: 2)
+
         return [
             HelpSection(title: "Dictate anywhere", lines: dictate),
-            HelpSection(
-                title: "Idea board",
-                lines: [
-                    "Tap \(key): “Add to my ideas, a voice game for kids”, tap again → filed on the board, not typed",
-                    "\(key) dictation with no text box in focus (desktop, a list) → saved on the board: a task with a "
-                        + "time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
-                    "“Add renew passport to my to-do list” · “Add to brainstorming, pricing ideas”",
-                    "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → a reminder pops up then",
-                    "“Hey Jarvis, note down that the demo needs subtitles” → Ideas",
-                    "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
-                    "“Hey Jarvis, mark renew passport as done”",
-                    "Times: in 10 minutes · in an hour · tonight · tomorrow at 9 · on Friday at 10 am · next Monday",
-                ]),
+            HelpSection(title: "Idea board", lines: board),
             HelpSection(
                 title: "Voice commands (start with “Hey Jarvis”)",
                 lines: [

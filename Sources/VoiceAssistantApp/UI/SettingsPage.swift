@@ -423,6 +423,8 @@ public final class SettingsModel: ObservableObject {
         fields.append(text("hotkey", "Pause / resume listening hotkey", \.hotkey, settings))
         fields.append(text("pasteLastHotkey", "Paste last dictation hotkey", \.pasteLastHotkey, settings))
         fields.append(
+            text("quickCaptureHotkey", "Quick capture hotkey (opens Quick Entry)", \.quickCaptureHotkey, settings))
+        fields.append(
             text(
                 "dictationLanguageHotkey", "Switch dictation language hotkey", \.dictationLanguageHotkey, settings,
                 hint: hotkeyHint))
@@ -446,6 +448,24 @@ public final class SettingsModel: ObservableObject {
                 \.brainKeepLoadedMinutes, 0...1440, settings,
                 hint: "While loaded it uses about 3 GB of memory; after unloading, the next request takes about 10 "
                     + "seconds longer."))
+
+        fields.append(
+            check(
+                "weeklyReviewReminder", "Remind me to do the weekly review", \.weeklyReviewReminder, settings,
+                hint: "A card asks once a week; Open board starts the review. You can also say “Hey Jarvis, weekly "
+                    + "review”."))
+        fields.append(
+            Field(
+                "weeklyReviewTime", "When (a day and a time)", hint: "For example Friday 5 PM or Sunday 9:30 AM.", .text,
+                text: settings.weeklyReviewTime, read: { DotNet.trim($0) },
+                write: { (settings: inout AppSettings, text: String) in
+                    guard let time = WeeklyReviewTime.parse(text) else {
+                        throw SettingsProblem(
+                            message: "“When” for the weekly review needs a day and a time, like Friday 5 PM.")
+                    }
+
+                    settings.weeklyReviewTime = time.label
+                }))
         return fields
     }
 
@@ -688,7 +708,9 @@ struct SettingsContent: View {
             }
 
             section("Voice commands") {
-                rows("wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "dictationLanguageHotkey")
+                rows(
+                    "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "quickCaptureHotkey",
+                    "dictationLanguageHotkey")
             }
 
             section("AI brain (runs on this Mac)") {
@@ -699,6 +721,10 @@ struct SettingsContent: View {
                     openFolder: { model.openBrainFolder() })
                     .padding(.bottom, 10)
                 rows("brainKeepLoadedMinutes")
+            }
+
+            section("Idea board") {
+                rows("weeklyReviewReminder", "weeklyReviewTime")
             }
 
             section("Microphone") {

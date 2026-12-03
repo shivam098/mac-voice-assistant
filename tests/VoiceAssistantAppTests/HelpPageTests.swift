@@ -15,7 +15,7 @@ final class HelpPageTests: XCTestCase {
                 "Ask for anything: the AI brain (Settings › AI brain › Download, runs on this Mac)",
             ])
         XCTAssertEqual(
-            help.sections.map(\.lines.count), [8, 8, 8, 4, 5, 8],
+            help.sections.map(\.lines.count), [8, 14, 8, 4, 5, 8],
             "as many lines as Windows, and the Mac's rewriting of selected text")
     }
 
@@ -27,11 +27,27 @@ final class HelpPageTests: XCTestCase {
         XCTAssertEqual(
             help.sections.first?.lines,
             [
-                "Fn dictation with no text box in focus (desktop, a list) → saved on the board: a task with a time → "
+                "Fn dictation with no text box in focus (desktop, a list) → saved to your Inbox: a task with a time → "
                     + "Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
-                "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → a reminder pops up then",
+                "⌃⇧N (or Quick capture… in the menu bar) → type a note, a time like “tomorrow 5 pm” and Task / Idea / "
+                    + "Brainstorm; ⏎ saves to your Inbox (or sets the reminder), ⌘⏎ to Today, Esc closes",
+                "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → “Reminder set for Thu 4 Dec, 5:00 PM”, and a "
+                    + "reminder pops up then (Done · Snooze 10 min / 1 hour / tomorrow 9 AM · Open board)",
+                "Within 20 seconds: “Hey Jarvis, no, 6 pm” · “make it Friday” · “change it to tomorrow at 9” → the "
+                    + "reminder moves",
                 "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
             ])
+
+        help.filter = "what's on today"
+        XCTAssertEqual(
+            help.sections.first?.lines,
+            [
+                "“Hey Jarvis, what's on today” / “what's my day look like” → your daily brief, read aloud (also on "
+                    + "Today, with Regenerate)",
+            ])
+        help.filter = "weekly review"
+        XCTAssertEqual(help.sections.map(\.title), ["Idea board"])
+        XCTAssertEqual(help.sections.first?.lines.count, 1)
 
         help.filter = "TAB"
         XCTAssertEqual(
@@ -55,7 +71,7 @@ final class HelpPageTests: XCTestCase {
 
         help.filter = "idea board"
         XCTAssertEqual(help.sections.map(\.title), ["Idea board"])
-        XCTAssertEqual(help.sections.first?.lines.count, 8, "a title that matches shows all its lines")
+        XCTAssertEqual(help.sections.first?.lines.count, 14, "a title that matches shows all its lines")
 
         help.filter = "zzz"
         XCTAssertEqual(help.sections, [], "“Nothing matches.”")
@@ -92,7 +108,7 @@ final class HelpPageTests: XCTestCase {
         }
 
         let option = HelpText.sections(
-            KeyNames(dictation: "Right Option", hotkeys: MenuHotkeys(pasteLast: "", language: "")))
+            KeyNames(dictation: "Right Option", hotkeys: MenuHotkeys(pasteLast: "", language: "", quickCapture: "")))
         XCTAssertEqual(
             option.first?.lines,
             [
@@ -105,5 +121,8 @@ final class HelpPageTests: XCTestCase {
                     + "actually 4 pm” types 4 pm (Settings › Smart formatting)",
             ],
             "hotkeys that aren't set aren't named")
+        XCTAssertEqual(
+            option[1].lines[2].components(separatedBy: " → ").first, "Quick capture… in the menu bar",
+            "without a quick-capture hotkey, the menu's item")
     }
 }

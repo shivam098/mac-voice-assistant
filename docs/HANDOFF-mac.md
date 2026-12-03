@@ -139,6 +139,15 @@ GitHub Actions the 6 Accessibility tests skip too.
 
 4. **The AI brain bench** (`BrainBenchTests`, `BRAIN_BENCH_FOLDER`) downloads the real 2.4 GB model: section 5, item 1.
 
+5. **The Idea Board's AI with the real model** (`BoardBrainRealModelTests`) sends the board's prompts (Inbox
+   suggestions, brainstorm summaries, the daily brief) to the installed brain, Qwen3 8B and 4B where downloaded, and
+   prints each reply, what the app reads from it and how long it took. `JARVIS_REAL_BRAIN_MODELS=4b` picks one model,
+   `JARVIS_REAL_BRAIN_FOLDER` another brain folder:
+
+   ```sh
+   JARVIS_REAL_BRAIN=1 JARVIS_REAL_BRAIN_REPORT="$HOME/board-brain.md" swift test --filter BoardBrainRealModelTests
+   ```
+
 Anything that fails here but passes on CI is a finding: write it down (section 6).
 
 ## 4. Install and set up the app

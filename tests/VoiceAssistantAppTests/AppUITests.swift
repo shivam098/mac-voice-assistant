@@ -308,6 +308,113 @@ final class AppUITests: XCTestCase {
         await rig.close()
     }
 
+    /// The menu's Quick capture… opens Quick Entry (made once); ⏎ saves to the Inbox, ⌘⏎ to Today, and the status line
+    /// says where. For 10 seconds the menu offers Undo last capture, which takes it off the board.
+    @MainActor
+    func testQuickCaptureSavesAndTheMenuCanUndoIt() async throws {
+        let now = Locked(Date(timeIntervalSince1970: 1_800_000_000))
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let rig = try AppUIRig(board: board)
+        rig.makeUI()
+        let menu = rig.menuBar.menu
+        let model = rig.ui.quickEntryModel
+        menu.click(menu.quickCapture)
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [true])
+
+        model.draft.title = "Book Goa flights"
+        model.draft.notes = "Long weekend"
+        model.save(today: false)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.inbox])
+        XCTAssertEqual(board.entries.first?.extras.source, .quickEntry)
+        XCTAssertEqual(board.entries.first?.extras.notes, "Long weekend")
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [false], "it closes, ready for the next note")
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        let said = await rig.until { rig.window.statuses.contains("Saved to Inbox: “Book Goa flights”.") }
+        XCTAssertTrue(said, "\(rig.window.statuses)")
+
+        menu.menuNeedsUpdate(menu.menu)
+        XCTAssertFalse(menu.undoCapture.isHidden)
+        menu.click(menu.undoCapture)
+        XCTAssertEqual(board.items, [])
+        let removed = await rig.until { rig.window.statuses.contains("Removed “Book Goa flights” from your board.") }
+        XCTAssertTrue(removed)
+
+        // ⌘⏎: Today. Ten seconds on, there's no Undo any more.
+        rig.ui.showQuickEntry()
+        XCTAssertEqual(rig.quickEntries.map(\.shows), [2])
+        model.draft = QuickEntryDraft(title: "Call the bank", kind: .task)
+        model.save(today: true)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.today])
+        now.update { $0 = $0.addingTimeInterval(11) }
+        menu.prepare()
+        XCTAssertTrue(menu.undoCapture.isHidden)
+
+        // Esc drops the draft.
+        model.draft.title = "Never mind"
+        model.cancel()
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        XCTAssertEqual(board.items.count, 1)
+        await rig.close()
+    }
+
+    /// What Quick Entry saves: ⏎ to the Inbox, or with a time, a reminder scheduled already; ⌘⏎ to Today; the kind
+    /// picks the list. The time is shown as read before it's saved, and words that aren't a time can't be saved.
+    @MainActor
+    func testQuickEntrySavesWhereItsKeysSay() throws {
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        // Thursday 3 Dec 2026, 10:00 in India.
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let board = try BoardStore(path: nil, clock: { now }, timeZone: india)
+        let model = QuickEntryModel(clock: { now }, timeZone: india)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "tomorrow 5 pm")
+        XCTAssertEqual(model.resolvedWhen, "Fri 4 Dec, 5:00 PM")
+        XCTAssertEqual(model.saveLabel, "Set reminder")
+        let reminder = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(reminder.message, "Reminder set for Fri 4 Dec, 5:00 PM: “Call mom”.")
+        XCTAssertEqual(reminder.item.list, .reminders)
+        XCTAssertEqual(reminder.item.due, calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 17)))
+        XCTAssertEqual(board.entry(reminder.item.id)?.extras.stage, .anytime)
+
+        let idea = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "A voice game", kind: .idea), today: true, on: board, now: now, timeZone: india))
+        XCTAssertEqual(idea.message, "Saved to Today: “A voice game”.")
+        XCTAssertEqual(idea.item.list, .ideas)
+        XCTAssertEqual(board.entry(idea.item.id)?.extras.stage, .today)
+        XCTAssertEqual(board.views().today().map(\.id), [idea.item.id], "tomorrow's reminder is in Upcoming")
+
+        let brainstorm = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "Pricing", kind: .brainstorm), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(brainstorm.item.list, .brainstorm)
+        XCTAssertEqual(board.entry(brainstorm.item.id)?.extras.stage, .inbox)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "whenever")
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertTrue(model.whenUnreadable)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(try QuickEntry.save(QuickEntryDraft(title: "  "), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 3)
+
+        // At 10 am "today" (9 am) has passed: Today, with no time. "Today 9 am" said so can't be saved.
+        model.draft = QuickEntryDraft(title: "File taxes", when: "today")
+        XCTAssertEqual(model.resolvedWhen, "Today, no time")
+        XCTAssertEqual(model.saveLabel, "Save to Today")
+        let late = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(late.item.due)
+        XCTAssertEqual(board.entry(late.item.id)?.extras.stage, .today)
+        XCTAssertEqual(late.message, "Saved to Today with no time (9:00 AM has passed): “File taxes”.")
+
+        model.draft = QuickEntryDraft(title: "Call the bank", when: "today 9 am")
+        XCTAssertTrue(model.whenPassed)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 4)
+    }
+
     /// At launch the window opens at Home, unless the app started in the background with nothing to ask: Windows shows
     /// it unless started in the background, and a Mac also opens it while a permission is missing, for Home to ask.
     @MainActor
@@ -389,16 +496,18 @@ final class AppUITests: XCTestCase {
         rig.makeUI(window: parts.window)
         let window = try XCTUnwrap(rig.ui.window as? MainWindow)
         let ideas = window.model.board
-        ideas.adding[.ideas] = "a voice game for kids"
-        ideas.add(to: .ideas)
+        ideas.show(.ideas)
+        ideas.adding = "a voice game for kids"
+        ideas.add()
         let balloon = try XCTUnwrap(rig.menuBar.balloons.last)
         XCTAssertTrue(balloon.message.hasPrefix("Something went wrong: "), balloon.message)
         XCTAssertTrue(balloon.warning)
-        XCTAssertEqual(ideas.columns[0].notes.map(\.text), ["A voice game for kids"], "the board keeps it in memory")
+        XCTAssertEqual(ideas.rows.map(\.title), ["A voice game for kids"], "the board keeps it in memory")
 
         window.model.showBoard(.reminders)
         XCTAssertEqual(window.model.page, .ideas)
-        XCTAssertEqual(ideas.glowing, .reminders, "“show my reminders” lights the list up")
+        XCTAssertEqual(ideas.list, .today, "“show my reminders” opens Today")
+        XCTAssertEqual(ideas.glowing, .today, "and lights it up")
         await rig.close()
     }
 
@@ -450,6 +559,9 @@ final class AppUIRig {
     private(set) var cards: [CardRecorder] = []
     private(set) var sounds = 0
     private(set) var quits = 0
+    private(set) var quickEntries: [QuickEntryRecorder] = []
+    /// What was said aloud; each is said at once.
+    private(set) var spoken: [String] = []
 
     /// - Parameter board: The idea board; an empty one in memory by default.
     init(brain: FakeBrain? = nil, board: BoardStore? = nil) throws {
@@ -550,7 +662,32 @@ final class AppUIRig {
             quit: { [weak self] in
                 self?.quits += 1
             },
-            badges: { badges })
+            badges: { badges },
+            quickEntry: { [weak self] _ in
+                let entry = QuickEntryRecorder()
+                self?.quickEntries.append(entry)
+                return entry
+            },
+            speak: { [weak self] text, said in
+                self?.spoken.append(text)
+                said()
+            })
+    }
+}
+
+/// Quick Entry's panel: whether it's open.
+@MainActor
+final class QuickEntryRecorder: QuickEntryShowing {
+    private(set) var isVisible = false
+    private(set) var shows = 0
+
+    func show() {
+        isVisible = true
+        shows += 1
+    }
+
+    func close() {
+        isVisible = false
     }
 }
 
@@ -605,6 +742,7 @@ final class WindowRecorder: AppWindow {
     private(set) var brainChanges = 0
     private(set) var permissionChecks = 0
     private(set) var finishedEditing = 0
+    private(set) var weeklyReviews = 0
 
     func bring() {
         brought += 1
@@ -616,6 +754,10 @@ final class WindowRecorder: AppWindow {
 
     func showBoard(_ list: BoardList?) {
         boards.append(list)
+    }
+
+    func showWeeklyReview() {
+        weeklyReviews += 1
     }
 
     func showStatus(_ update: AssistantStatus) {

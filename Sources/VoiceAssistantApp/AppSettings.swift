@@ -10,7 +10,7 @@ import VoiceAssistantMac
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
 /// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
-/// `guideDone`, `englishDictationModel`, `liveTyping` and `brainModel`, which Windows ignores. Settings only Windows
+/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel` and `quickCaptureHotkey`, which Windows ignores. Settings only Windows
 /// uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
@@ -188,6 +188,17 @@ public struct AppSettings: Equatable, Sendable {
     /// it.
     public var brainModel = BrainModelTier.standard
 
+    /// Opens Quick Entry, the small panel that saves a note to the board's Inbox from any app (⌃⇧N, as the other
+    /// hotkeys use Control+Shift). Mac only: Windows ignores it.
+    public var quickCaptureHotkey = AppSettings.defaultQuickCaptureHotkey
+
+    /// A card reminds you of the board's weekly review at `weeklyReviewTime` each week. Off until switched on. Mac
+    /// only.
+    public var weeklyReviewReminder = false
+
+    /// When the weekly review's reminder comes: a day and a time, "Friday 5:00 PM" (`WeeklyReviewTime`). Mac only.
+    public var weeklyReviewTime = WeeklyReviewTime.standard.label
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -244,6 +255,7 @@ extension AppSettings {
     public static let defaultHotkey = "Ctrl+Shift+Space"
     public static let defaultPasteLastHotkey = "Ctrl+Shift+Z"
     public static let defaultDictationLanguageHotkey = "Ctrl+Shift+H"
+    public static let defaultQuickCaptureHotkey = "Ctrl+Shift+N"
 
     /// Windows' default hotkeys, which a settings.json copied from Windows holds.
     public static let windowsHotkey = "Ctrl+Alt+Space"
@@ -270,6 +282,9 @@ extension AppSettings {
             dictationLanguageHotkey, windowsDefault: Self.windowsDictationLanguageHotkey,
             macDefault: Self.defaultDictationLanguageHotkey)
     }
+
+    /// The quick-capture hotkey as the Mac registers it: as written (Windows has none); empty turns it off.
+    public var macQuickCaptureHotkey: String { DotNet.trim(quickCaptureHotkey) }
 
     /// A hotkey as macOS shows shortcuts ("⌃⇧Space"); as written when it can't be read.
     public static func hotkeyLabel(_ chord: String) -> String {
@@ -490,6 +505,9 @@ extension AppSettings {
         englishDictationModelField,
         flag("liveTyping", \.liveTyping),
         brainModelField,
+        text("quickCaptureHotkey", \.quickCaptureHotkey),
+        flag("weeklyReviewReminder", \.weeklyReviewReminder),
+        text("weeklyReviewTime", \.weeklyReviewTime),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.

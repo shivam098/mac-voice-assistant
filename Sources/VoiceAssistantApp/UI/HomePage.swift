@@ -157,10 +157,11 @@ public final class HomeModel: ObservableObject {
     }
 
     /// The next four open reminders by time, those without one last: "⏰ today 5:00 PM   Call mom", red once due
-    /// (Windows' `RefreshReminders`).
+    /// (Windows' `RefreshReminders`). Archived ones are left out, as the board's Today and Upcoming leave them out.
     public func refreshReminders() {
         let now = clock()
-        let open: [BoardItem] = (board?.items ?? []).filter { $0.list == .reminders && !$0.done }
+        let open: [BoardItem] = (board?.entries ?? [])
+            .filter { $0.item.list == .reminders && !$0.isClosed }.map(\.item)
         let byTime: [BoardItem] = DotNet.orderBy(open) { (item: BoardItem) -> Date in item.due ?? Date.distantFuture }
         var next: [Line] = []
         for (index, item) in byTime.prefix(4).enumerated() {

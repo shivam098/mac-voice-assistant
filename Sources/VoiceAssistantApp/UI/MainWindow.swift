@@ -45,14 +45,13 @@ public final class WindowModel: ObservableObject {
         avatar.setMainPageVisible(page == .avatar)
     }
 
-    /// Opens the board, lighting up `list` for a moment (Windows' `ShowBoard`).
+    /// Opens the board at the smart list that answers `list` ("show my reminders": Today or Upcoming; "show my board":
+    /// the Inbox while it has notes), lighting it up for a moment (Windows' `ShowBoard`).
     public func showBoard(_ list: BoardList?) {
         boardList = list
         page = .ideas
         avatar.setMainPageVisible(false)
-        if let list {
-            board.highlight(list)
-        }
+        board.open(list)
     }
 
     /// Reads again what may have changed while the window was away, as it shows or comes forward: what macOS allows,
@@ -113,10 +112,11 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void,
         notice: @escaping @MainActor (_ message: String, _ warning: Bool) -> Void,
         permissions: Permissions = Permissions(), opener: FileOpener = WorkspaceOpener(), history: HistoryModel? = nil,
-        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil
+        desktop: DesktopParts? = nil, chatBrain: BrainModel? = nil, boardAI: BoardAssistant? = nil
     ) {
         let window = Self.makeWindow()
-        let ideas = BoardModel(board: board, keys: keys, report: { (problem: String) in notice(problem, true) })
+        let ideas = BoardModel(
+            board: board, keys: keys, report: { (problem: String) in notice(problem, true) }, ai: boardAI)
         let avatar = AvatarModel(
             paths: paths,
             assistant: assistant,
@@ -239,6 +239,16 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         model.showBoard(list)
     }
 
+    /// Opens the window at the board with the weekly review's sheet ("Hey Jarvis, weekly review", its reminder card).
+    public func showWeeklyReview() {
+        bring()
+        if model.page != .ideas {
+            model.show(.ideas)
+        }
+
+        model.board.startWeeklyReview()
+    }
+
     /// A status from the assistant: Home's mode and recent activity.
     public func showStatus(_ update: AssistantStatus) {
         model.home.showStatus(update)
@@ -266,9 +276,36 @@ public final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     /// Another app (or the app hidden, or the window minimized) took the keyboard: a note being edited is saved, as
-    /// Windows' editor saves when its window loses the keyboard.
+    /// Windows' editor saves when its window loses the keyboard. Not when the keyboard went to one of this window's own
+    /// child windows: the board's editor popover. While the app stays active the window taking the keyboard may not be
+    /// key yet, so that's looked at once it is.
     public func windowDidResignKey(_ notification: Notification) {
-        finishEditing()
+        guard !Self.belongs(NSApp.keyWindow, to: window) else { return }
+        guard NSApp.isActive else {
+            finishEditing()
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !Self.belongs(NSApp.keyWindow, to: self.window) else { return }
+                self.finishEditing()
+            }
+        }
+    }
+
+    /// `key` is `window` or one of its child windows (a popover's) or sheets, however deep.
+    static func belongs(_ key: NSWindow?, to window: NSWindow) -> Bool {
+        var next = key
+        while let shown = next {
+            if shown === window {
+                return true
+            }
+
+            next = shown.parent ?? shown.sheetParent
+        }
+
+        return false
     }
 
     /// Saves and closes a note being edited on the board: as the window closes, stops being the key window, or the
@@ -362,6 +399,9 @@ public final class MainWindow: NSObject, NSWindowDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "Weekly Review…", action: #selector(openWeeklyReview(_:)), keyEquivalent: "")
+            .target = self
+        windows.addItem(.separator())
         windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         for menu in [app, edit, windows] {
@@ -373,6 +413,10 @@ public final class MainWindow: NSObject, NSWindowDelegate {
 
     @objc private func openSettings(_ sender: Any?) {
         open(.settings)
+    }
+
+    @objc private func openWeeklyReview(_ sender: Any?) {
+        showWeeklyReview()
     }
 }
 
@@ -403,7 +447,7 @@ struct MainWindowView: View {
         case .avatar:
             AvatarPage(model: model.avatar).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .ideas:
-            IdeasPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
+            BoardPage(model: model.board).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .settings:
             SettingsPage(model: model.settings).modifier(FadeInOnAppear(milliseconds: 180, rise: 10))
         case .help:

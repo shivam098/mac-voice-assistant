@@ -171,6 +171,8 @@ public final class InteractionController {
     var brainPending: BrainPending?
     var brainRequest: String?
     var currentSpoken: String?
+    /// A request said to the live avatar is running (`runAvatarRequest`): the avatar says what's reported.
+    var avatarRequestRunning = false
     var currentHasChainedStartTyping = false
     let brainActivity = BrainActivity()
 
@@ -180,6 +182,10 @@ public final class InteractionController {
     /// When the last command succeeded in command mode, so a quick follow-up within `brainFollowUpTimeout` still
     /// reaches the AI brain without repeating the wake word.
     var lastCommandAt: Date?
+
+    /// The board's latest capture as it was when something else was last said or dictated: "undo that" and "no, 6 pm"
+    /// are then about that something else, so they no longer reach it.
+    var staleCapture: String?
 
     public var isAwaitingAnswer: Bool { brainPending != nil || pendingClick != nil || !choices.isEmpty }
 
@@ -227,6 +233,15 @@ public final class InteractionController {
 
     /// "show my ideas": the host opens the board (on that list, or the whole board for nil).
     public var onShowBoardRequested: ((BoardList?) -> Void)?
+
+    /// "What's on today": the daily brief to say. Nil: the board's own template (`BoardBrief`), when it's the store.
+    public var dailyBrief: (() -> String?)?
+
+    /// Something to say aloud (the daily brief), not while a live avatar request runs: the avatar says it itself.
+    public var onSpeak: ((String) -> Void)?
+
+    /// "Weekly review": the host opens the weekly review on the board.
+    public var onWeeklyReviewRequested: (() -> Void)?
 
     /// Numbers to draw on screen (nil hides them).
     public var onChoicesChanged: (([ChoiceBadge]?) -> Void)?
@@ -451,6 +466,13 @@ public final class InteractionController {
             return
         }
 
+        // While typing, only after the wake word: there "undo that" and "no, 6 pm" are the user's own text.
+        if mode != .dictation || parsed.wokeUp, try followUpCapture(transcript, heard) {
+            return
+        }
+
+        noteSomethingElse()
+
         if let unrecognized = parsed.unrecognized {
             if mode == .standby {
                 awake()
@@ -577,13 +599,15 @@ public final class InteractionController {
         guard beginCall("insertDictation") else { throw ControllerBusy(call: "insertDictation") }
         defer { calls.leave() }
 
+        noteSomethingElse()
+
         // Dictation that names a list ("add to my ideas …") is filed on the board instead of typed.
         let cleaned = TranscriptText.clean(transcript)
         if board != nil,
            let intent = BoardGrammar.parse(
                cleaned, now: boardNow(), explicitOnly: true, timeZone: parser.boardTimeZone),
            intent.action == .add {
-            _ = try executeBoard(intent, cleaned)
+            _ = try executeBoard(intent, cleaned, source: .dictation)
             return
         }
 
@@ -1088,8 +1112,13 @@ public final class InteractionController {
         }
     }
 
-    /// Adds to the idea board, opens it, or ticks an item off; says what happened.
-    func executeBoard(_ intent: BoardIntent, _ heard: String, noTextBox: Bool = false) throws -> Bool {
+    /// Adds to the idea board, opens it, or ticks an item off; says what happened. An add whose words named where it
+    /// goes (`BoardIntent.triaged`: "add to my ideas …", "remind me … at 5") is filed there, already triaged; anything
+    /// else ("note down …", dictation with no text box) goes to the Inbox. Either way the words heard are kept with it.
+    /// `noTextBox`: dictation filed because there was nowhere to type it (so `source` is dictation).
+    func executeBoard(
+        _ intent: BoardIntent, _ heard: String, noTextBox: Bool = false, source: BoardSource = .voice
+    ) throws -> Bool {
         guard let board else {
             report(.warning, "The idea board isn't available.", heard)
             return false
@@ -1098,21 +1127,33 @@ public final class InteractionController {
         switch intent.action {
         case .add:
             let list = intent.list ?? .ideas
-            let item = try board.add(list, intent.text, due: intent.due)
+            let inbox = !intent.triaged || intent.list == nil
+            // "Remind me to file taxes today" at 3 pm: its default time has passed, so it goes on Today with no time
+            // rather than popping up at once. A clock time said ("today at 9 am") is kept as said.
+            let late = intent.due.map { $0 <= boardNow() && !BoardGrammar.hasClockTime(heard) } ?? false
+            let capture = BoardCapture(
+                stage: late ? .today : inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source,
+                transcript: heard)
+            let item = try board.capture(list, intent.text, due: late ? nil : intent.due, as: capture)
             let timed = item.due == nil ? "" : " with time"
-            trace("board add \(list.rawValue)\(timed)\(noTextBox ? " (no text box)" : "")")
-            let lead = noTextBox ? "No text box, so I saved it. " : ""
+            let filed = (inbox ? " to the inbox" : "") + (noTextBox ? " (no text box)" : "")
+            trace("board add \(list.rawValue)\(timed)\(filed)")
+            let quoted = "“\(Self.short(item.text, 50))”."
             let message: String
             if let due = item.due {
-                let now = boardNow()
-                let soon = due > now && due.timeIntervalSince(now) < 3600
-                message = "Reminder \(soon ? "" : "for ")\(Self.describeDue(due, now, parser.boardTimeZone)): "
-                    + "“\(Self.short(item.text, 50))”."
+                let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
+                message = lead + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
+            } else if late, let passed = intent.due {
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Saved to Today with no time ("
+                    + Self.invariantDate(passed, "h:mm a", parser.boardTimeZone) + " has passed): " + quoted
+            } else if inbox {
+                message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
             } else {
-                message = "Added to \(Self.listName(list)): “\(Self.short(item.text, 50))”."
+                message = (noTextBox ? "No text box, so I saved it. " : "") + "Added to \(Self.listName(list)): "
+                    + quoted
             }
 
-            report(.success, lead + message, heard)
+            report(.success, message, heard)
             return true
         case .show:
             onShowBoardRequested?(intent.list)
@@ -1126,7 +1167,93 @@ public final class InteractionController {
                     ?? "I couldn't find “\(Self.short(intent.text, 40))” on your board.",
                 heard)
             return done != nil
+        case .brief:
+            let store = board as? BoardStore
+            let template = store.map { BoardBrief($0.views()).text(timeZone: $0.timeZone) }
+            guard let brief = dailyBrief?() ?? template else {
+                report(.warning, "The daily brief isn't available.", heard)
+                return false
+            }
+
+            trace("board brief")
+            report(.success, brief, heard)
+            if !avatarRequestRunning {
+                onSpeak?(brief)
+            }
+
+            return true
+        case .review:
+            trace("board weekly review")
+            onWeeklyReviewRequested?()
+            report(.info, "Opening your weekly review.", heard)
+            return true
         }
+    }
+
+    /// "Reminder set for Thu 4 Dec, 5:00 PM", with "(in 10 min)" when that's within the hour: the time in full, so
+    /// a misheard day or hour shows at once (and "no, 6 pm" can correct it).
+    public static func readBack(_ due: Date, _ now: Date, _ timeZone: TimeZone) -> String {
+        let soon = due > now && due.timeIntervalSince(now) < 3600
+        return "Reminder set for \(ReminderTime.describe(due, timeZone: timeZone))"
+            + (soon ? " (\(describeDue(due, now, timeZone)))" : "")
+    }
+
+    /// Something other than a follow-up to a capture was said or dictated: the board's latest capture is no longer
+    /// the last thing done, so "undo that" doesn't reach it any more.
+    func noteSomethingElse() {
+        staleCapture = board?.recentCapture(within: BoardStore.correctionWindow)?.item.id
+    }
+
+    /// "Undo that" within `BoardStore.undoWindow` of a capture removes it; "no, 6 pm", "make it Friday" within
+    /// `BoardStore.correctionWindow` of a reminder moves it (and lets it remind again). Only the board's latest capture
+    /// (said, dictated or typed in Quick Entry), and only while nothing else was said or dictated since. True when the
+    /// utterance was such a follow-up.
+    private func followUpCapture(_ transcript: String, _ heard: String) throws -> Bool {
+        guard let board, let recent = board.recentCapture(within: BoardStore.correctionWindow),
+              recent.item.id != staleCapture, !recent.item.done,
+              let followUp = BoardGrammar.followUp(
+                  parser.addressedText(transcript), due: recent.item.due, now: boardNow(),
+                  timeZone: parser.boardTimeZone)
+        else { return false }
+
+        switch followUp {
+        case .undo:
+            guard let removed = try board.undoLastCapture(within: BoardStore.undoWindow) else { return false }
+            trace("board capture undone")
+            report(.success, "Removed “\(Self.short(removed.text, 50))” from your board.", heard)
+        case .todayNoTime(let passed):
+            guard let moved = try board.moveToTodayWithoutTime(recent.item.id) else { return false }
+            trace("board reminder corrected to today")
+            report(
+                .success,
+                "Moved to Today with no time (\(Self.invariantDate(passed, "h:mm a", parser.boardTimeZone)) has "
+                    + "passed): “\(Self.short(moved.text, 50))”.",
+                heard)
+        case .passed:
+            trace("board reminder correction refused: passed")
+            let stays = recent.item.due.map { " The reminder stays at "
+                + ReminderTime.describe($0, timeZone: parser.boardTimeZone) + "." } ?? ""
+            report(.warning, "That time has passed." + stays, heard)
+        case .reschedule(let due):
+            guard let moved = try board.reschedule(recent.item.id, to: due) else { return false }
+            trace("board reminder corrected")
+            report(
+                .success,
+                "Reminder moved to \(ReminderTime.describe(due, timeZone: parser.boardTimeZone)): "
+                    + "“\(Self.short(moved.text, 50))”.",
+                heard)
+        }
+
+        if mode == .standby {
+            awake()
+        }
+
+        if mode == .command {
+            awakeSince = options.clock()
+            lastCommandAt = awakeSince
+        }
+
+        return true
     }
 
     private static func listName(_ list: BoardList) -> String {

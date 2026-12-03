@@ -166,7 +166,8 @@ final class UIRenderTests: XCTestCase {
     func testTheMenuAndTheMenuBarIcon() {
         let recorder = MenuRecorder()
         recorder.state = MenuState(
-            hinglish: true, accurate: false, pillAlwaysShown: true, startsAtLogin: true, hasUntypedText: true)
+            hinglish: true, accurate: false, pillAlwaysShown: true, startsAtLogin: true, hasUntypedText: true,
+            lastCapture: "Book Goa flights")
         let menu = StatusMenu(hotkeys: MenuHotkeys(), actions: recorder.actions)
         menu.showMode(.standby)
         menu.prepare()
@@ -194,6 +195,41 @@ final class UIRenderTests: XCTestCase {
                 "Stretch",
             ]),
             "reminders-3-cards")
+    }
+
+    /// Quick Entry over a desktop: empty, filled in with a time it read ("Fri 4 Dec, 5:00 PM"), with words that
+    /// aren't a time, and in Dark appearance. On macOS 26 and later its Liquid Glass is captured as the screen shows it.
+    @MainActor
+    func testQuickEntry() async throws {
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let drafts: [(String, QuickEntryDraft, ColorScheme)] = [
+            ("quick-entry-1-empty", QuickEntryDraft(), .light),
+            ("quick-entry-2-reminder",
+             QuickEntryDraft(
+                 title: "Book Goa flights", notes: "Window seats, back on Sunday evening", when: "tomorrow 5 pm",
+                 kind: .task), .light),
+            ("quick-entry-3-not-a-time", QuickEntryDraft(title: "Pricing ideas", when: "whenever", kind: .brainstorm),
+             .light),
+            ("quick-entry-4-dark", QuickEntryDraft(title: "A voice game for kids", kind: .idea), .dark),
+        ]
+        for (name, draft, scheme) in drafts {
+            let model = QuickEntryModel(clock: { now }, timeZone: india)
+            model.draft = draft
+            let scene = QuickEntryView(model: model)
+                .padding(40)
+                .background(LinearGradient(
+                    colors: [Color(red: 0.18, green: 0.28, blue: 0.48), Color(red: 0.69, green: 0.53, blue: 0.57)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .environment(\.colorScheme, scheme)
+            if #available(macOS 26, *) {
+                try await Renderer.renderGlassFixture(scene, name, scheme: scheme)
+            } else {
+                Renderer.render(scene, name)
+            }
+        }
     }
 
     /// Learning from corrections: the card asking to add a word fixed by hand, on a light backdrop.

@@ -74,14 +74,14 @@ final class PageRig {
     private(set) var reports: [String] = []
 
     /// The board's page on `board`, on this clock, writing dates as en_US_POSIX does.
-    func ideas(_ board: BoardStore, keys: KeyNames = KeyNames()) -> BoardModel {
+    func ideas(_ board: BoardStore, keys: KeyNames = KeyNames(), ai: BoardAssistant? = nil) -> BoardModel {
         let now = self.now
         return BoardModel(
             board: board, keys: keys, report: { [weak self] (text: String) in self?.reports.append(text) },
             clock: { now.value }, timeZone: timeZone, locale: Locale(identifier: "en_US_POSIX"),
             after: { [weak self] (seconds: TimeInterval, body: @escaping @MainActor @Sendable () -> Void) in
                 self?.later.append((seconds, body))
-            })
+            }, ai: ai)
     }
 
     /// Runs what was asked to run later, as if its time had come.
