@@ -114,6 +114,38 @@ final class BoardVoiceTests: XCTestCase {
         XCTAssertEqual([.reminders], fixture.shown.all)
     }
 
+    func testWhatsOnTodaySaysTheDailyBriefAloud() async throws {
+        let spoken = Recorder<String>()
+        controller.onSpeak = spoken.add
+        _ = try board.add(.reminders, "Call mom", due: indiaTime(2026, 11, 11, 17))
+        try await say("What's on today?")
+        let brief = "“Call mom” is due at 5:00 PM. Your Inbox is clear."
+        XCTAssertEqual(statuses.last?.message, brief, "the board's template")
+        XCTAssertEqual(spoken.all, [brief])
+
+        controller.dailyBrief = { "Just one call today, to mom at 5." }
+        try await say("What does my day look like?")
+        XCTAssertEqual(spoken.all.last, "Just one call today, to mom at 5.", "the app's brief, as the board shows it")
+        XCTAssertEqual(1, board.items.count, "nothing was added")
+    }
+
+    func testTheBriefSaidToTheAvatarIsTheAvatarsToSay() async throws {
+        let spoken = Recorder<String>()
+        controller.onSpeak = spoken.add
+        let outcome = try await controller.runAvatarRequest("what's on today", plan: false)
+        XCTAssertEqual(outcome, .done("Nothing is planned for today. Your Inbox is clear."))
+        XCTAssertEqual(spoken.all, [])
+    }
+
+    func testWeeklyReviewAsksTheAppToOpenIt() async throws {
+        let opened = Recorder<Bool>()
+        controller.onWeeklyReviewRequested = { opened.add(true) }
+        try await say("Let's do the weekly review.")
+        XCTAssertEqual(opened.all, [true])
+        XCTAssertEqual(statuses.last?.message, "Opening your weekly review.")
+        XCTAssertEqual([], desktop.typed)
+    }
+
     func testShowMyIdeasIsNotABrowserTabSwitch() async throws {
         try await say("Go to my ideas.")
         XCTAssertEqual([.ideas], fixture.shown.all)

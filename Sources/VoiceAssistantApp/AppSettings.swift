@@ -192,6 +192,13 @@ public struct AppSettings: Equatable, Sendable {
     /// hotkeys use Control+Shift). Mac only: Windows ignores it.
     public var quickCaptureHotkey = AppSettings.defaultQuickCaptureHotkey
 
+    /// A card reminds you of the board's weekly review at `weeklyReviewTime` each week. Off until switched on. Mac
+    /// only.
+    public var weeklyReviewReminder = false
+
+    /// When the weekly review's reminder comes: a day and a time, "Friday 5:00 PM" (`WeeklyReviewTime`). Mac only.
+    public var weeklyReviewTime = WeeklyReviewTime.standard.label
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -499,6 +506,8 @@ extension AppSettings {
         flag("liveTyping", \.liveTyping),
         brainModelField,
         text("quickCaptureHotkey", \.quickCaptureHotkey),
+        flag("weeklyReviewReminder", \.weeklyReviewReminder),
+        text("weeklyReviewTime", \.weeklyReviewTime),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.

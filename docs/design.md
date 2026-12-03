@@ -62,7 +62,20 @@ This page records the Mac decisions made since, the shape of the code, and the o
   (`BoardGrammar.correction`): "make it this evening" at 7 pm puts it on Today with no time, "today at 9 am" is
   refused and the reminder stays. A reminder that came due while Jarvis couldn't show it (on the board
   and due before the app started, or due during a gap of over 2 minutes between the 15-second checks, i.e. asleep)
-  is flagged `missed` in the extras (`BoardViews.missed`) for Today to say so. History,
+  is flagged `missed` in the extras (`BoardViews.missed`) for Today to say so. The board's AI (`BoardAssistant`, prompts and readers in
+  `BoardAI`) only suggests, on the local brain (`BrainModel.converse`): a capture in the Inbox (within a day) gets a
+  suggestion of its kind, stage, due time, a tidier title, a split or a duplicate, read defensively from the reply's
+  JSON and saved as the note's `suggestion` in the extras, never applied until Accept (a rejected one is kept, marked,
+  so it isn't asked again). It asks only while the model is loaded and nothing else uses it (`AssistantHost
+  .brainIsFree`: no dictation, queued speech, brain request or live avatar session), one note at a time, within 20 s.
+  Summarize (a brainstorm, or the Ideas & Brainstorms list) is asked for, so it may load the model; it comes back as a
+  suggestion to add to the note's notes, or a card whose Accept files a new brainstorm. Today's daily brief is the
+  template `BoardBrief` (2 to 4 sentences: overdue, must-dos, due later today, the Inbox), worded by the brain when it's
+  loaded (kept only if it names no number the facts don't have), made on the first look at Today each day and on
+  Regenerate; "Hey Jarvis, what's on today" says it aloud (`AVSpeechSynthesizer`; the microphone's sound meanwhile is
+  dropped). The weekly review (`BoardReview`, `WeeklyReviewSheet`) goes Inbox → Overdue & upcoming (7 days) → Anytime
+  → Someday with counts and one-key actions; it opens from the board's sidebar or "Hey Jarvis, weekly review", and a
+  weekly card can remind you (`weeklyReviewReminder`, `weeklyReviewTime`, Friday 5:00 PM; off by default). History,
   the last 30 days of what the dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
   Machine; Keep history off deletes it and keeps nothing. As ThumbFree does (its `PrivateWindows`), it leaves out
   browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor
@@ -102,8 +115,9 @@ This page records the Mac decisions made since, the shape of the code, and the o
   ⌘T Today, ⌘⇧T must-do, ⌘P pin, ⌘⌫ archive, ⌘F search, ⌘N add, Esc close; read by a local key monitor while the page
   is shown, and left to a text box that has the keyboard. "Show my board" opens the Inbox while it has notes (else
   Today), "show my reminders" Today (or Upcoming when nothing today has a time), lit up for a moment. The brain's
-  suggestion shows as a chip with Accept and Reject (and per-part Accept for a split); the daily brief card and the
-  weekly review button are hooks (`brief`, `weeklyReview`) for phase 4. A note with a due time can be snoozed from
+  suggestion shows as a chip with Accept and Reject (and per-part Accept for a split, the whole summary for a
+  Summarize); Today opens with the daily brief's card (who wrote it, when, Regenerate) and the sidebar has Weekly
+  review, a sheet over the page with its own keys. A note with a due time can be snoozed from
   its menu or editor (10 minutes, 1 hour, tomorrow 9 AM). Drags are SwiftUI's (`onDrag`/`onDrop`): a dragged note
   carries its id as text only this app can read, and a drop acts only on an id that's on the board, so text dragged
   in from another app moves nothing. On the board view a note opens in a popover, a child window of the window: the

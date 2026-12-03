@@ -70,6 +70,10 @@ struct BoardRowView: View {
                     BoardSuggestionChip(model: model, id: id, suggestion: suggestion)
                         .padding(.top, 2)
                 }
+
+                if row.summarizing {
+                    BoardSummarizing()
+                }
             }
         }
         .padding(EdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10))
@@ -138,6 +142,10 @@ struct BoardCardView: View {
                     showsKind: model.grouping != .kind)
                 if let suggestion = row.suggestion {
                     BoardSuggestionChip(model: model, id: id, suggestion: suggestion, compact: true)
+                }
+
+                if row.summarizing {
+                    BoardSummarizing()
                 }
             }
         }
@@ -443,6 +451,16 @@ struct BoardSuggestionChip: View {
                 buttons
             }
 
+            if let notes = suggestion.notes {
+                Text(verbatim: notes)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(compact ? 6 : 10)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.leading, 20)
+            }
+
             ForEach(suggestion.parts.indices, id: \.self) { (index: Int) in
                 HStack(spacing: 6) {
                     Text(verbatim: "• " + suggestion.parts[index])
@@ -465,24 +483,57 @@ struct BoardSuggestionChip: View {
         .accessibilityLabel(Text(verbatim: "Suggestion: " + suggestion.summary))
     }
 
+    /// Accept and Reject; on a narrow board card, just their icons.
     private var buttons: some View {
+        ViewThatFits(in: .horizontal) {
+            buttons(labels: true)
+            buttons(labels: false)
+        }
+    }
+
+    private func buttons(labels: Bool) -> some View {
         HStack(spacing: 4) {
             Button {
                 model.acceptSuggestion(id)
             } label: {
-                Label("Accept", systemImage: "checkmark")
+                if labels {
+                    Label("Accept", systemImage: "checkmark")
+                } else {
+                    Image(systemName: "checkmark")
+                }
             }
             .controlSize(.small)
             .buttonStyle(.borderedProminent)
+            .help("Accept: make the change")
+            .accessibilityLabel(Text(verbatim: "Accept"))
             Button {
                 model.rejectSuggestion(id)
             } label: {
-                Label("Reject", systemImage: "xmark")
+                if labels {
+                    Label("Reject", systemImage: "xmark")
+                } else {
+                    Image(systemName: "xmark")
+                }
             }
             .controlSize(.small)
             .buttonStyle(.bordered)
+            .help("Reject: leave it as it is")
+            .accessibilityLabel(Text(verbatim: "Reject"))
         }
         .fixedSize()
+    }
+}
+
+/// "Summarizing…" under a brainstorm while the brain sums it up.
+struct BoardSummarizing: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(verbatim: "Summarizing…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -534,6 +585,10 @@ struct BoardRowMenu: View {
 
             Button(row.pinned ? "Unpin" : "Pin") { model.setPinned(id, !row.pinned) }
             Button("Archive") { model.archive(id) }
+            if row.kind == .brainstorm && model.canSummarize {
+                Button("Summarize") { model.summarize(id) }
+                    .disabled(row.summarizing)
+            }
         }
 
         Divider()
@@ -647,6 +702,16 @@ struct BoardDetail: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
+                if entry.extras.kind == .brainstorm && model.canSummarize && !row.isClosed {
+                    Button {
+                        model.summarize(id)
+                    } label: {
+                        Label("Summarize", systemImage: "sparkles")
+                    }
+                    .disabled(row.summarizing)
+                    .help("The AI brain sums it up; it's added to the notes only if you accept")
+                }
+
                 if entry.extras.stage == .archived {
                     Button("Unarchive") { model.unarchive(id) }
                 } else {

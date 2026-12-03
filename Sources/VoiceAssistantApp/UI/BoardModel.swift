@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ThumbFreeCore
 import VoiceAssistantBoard
@@ -122,6 +123,17 @@ public final class BoardModel: ObservableObject {
         public let summary: String
         /// A split's parts, each of which can be accepted on its own.
         public let parts: [String]
+        /// A summary to add to the note's notes, shown in full so it can be judged before it's accepted.
+        public var notes: String? = nil
+    }
+
+    /// Today's daily brief as its card shows it.
+    public struct BriefCard: Equatable, Sendable {
+        public let text: String
+        /// Under it: who wrote it and when ("Written by the AI brain · 9:05 AM").
+        public let note: String
+        /// The brain is wording it again.
+        public var working = false
     }
 
     /// A note as its row (or card) shows it.
@@ -149,6 +161,8 @@ public final class BoardModel: ObservableObject {
         /// In search results, when it wasn't the title that matched: "Notes: …flights to Goa…".
         public let match: String?
         public let suggestion: Suggestion?
+        /// The brain is summarizing it.
+        public var summarizing = false
         /// An Inbox row: it has the triage bar.
         public let triage: Bool
         /// What VoiceOver reads.
@@ -249,10 +263,14 @@ public final class BoardModel: ObservableObject {
     @Published public var focused: Field?
     @Published public private(set) var focusRequest: FocusRequest?
 
-    /// Phase 4 hook: Today's daily brief (2–4 sentences from the brain). Nil: no card.
-    @Published public var brief: String?
-    /// Phase 4 hook: opens the weekly review. Nil: no button.
-    public var weeklyReview: (@MainActor () -> Void)?
+    /// Today's daily brief (`BoardAssistant`): 2 to 4 sentences over Today. Nil: no card.
+    @Published public var brief: BriefCard?
+    /// The Ideas & Brainstorms list's summary, waiting for Accept or Reject.
+    @Published public var ideasSummary: String?
+    /// The Ideas & Brainstorms list is being summarized.
+    @Published public private(set) var summarizingIdeas = false
+    /// The weekly review's sheet, while it's open.
+    @Published public private(set) var review: WeeklyReviewModel?
 
     @Published public private(set) var sections: [Section] = []
     @Published public private(set) var columns: [Column] = []
@@ -263,6 +281,8 @@ public final class BoardModel: ObservableObject {
     public let keys: KeyNames
     public let timeZone: TimeZone
 
+    /// The board's AI (suggestions, summaries, the daily brief); nil: none (no brief card, no Summarize).
+    public let ai: BoardAssistant?
     private let board: BoardStore
     private let report: @MainActor (String) -> Void
     private let clock: () -> Date
@@ -273,6 +293,7 @@ public final class BoardModel: ObservableObject {
     private var lingering: [String: (section: String, index: Int)] = [:]
     private var glows = 0
     private var focusTokens = 0
+    private var aiChanges: AnyCancellable?
 
     /// - Parameters:
     ///   - board: The idea board.
@@ -282,14 +303,17 @@ public final class BoardModel: ObservableObject {
     ///   - timeZone: The wall clock the days and times are on.
     ///   - locale: How times and days are written.
     ///   - after: Runs something on the main thread after a while: the glow's end (tests run it when they like).
+    ///   - ai: The board's AI; nil: none.
     public init(
         board: BoardStore, keys: KeyNames, report: @escaping @MainActor (String) -> Void = { _ in },
         clock: @escaping () -> Date = { Date() }, timeZone: TimeZone = .autoupdatingCurrent,
         locale: Locale = .autoupdatingCurrent,
         after: @escaping @MainActor (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void =
-            BoardModel.afterOnMain
+            BoardModel.afterOnMain,
+        ai: BoardAssistant? = nil
     ) {
         self.board = board
+        self.ai = ai
         self.keys = keys
         self.report = report
         self.clock = clock
@@ -315,11 +339,22 @@ public final class BoardModel: ObservableObject {
             }
         }
 
+        aiChanges = ai?.objectWillChange.sink { [weak self] _ in
+            // Before the change: read it once it's made.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.followAI()
+                }
+            }
+        }
+
         refresh()
         if counts.inbox == 0 {
             list = .today
             refresh()
         }
+
+        followAI()
     }
 
     /// The search box isn't blank: the page shows what it found.
@@ -361,6 +396,18 @@ public final class BoardModel: ObservableObject {
         selection = nil
         self.list = list
         refresh()
+        if list == .today {
+            ai?.ensureBrief()
+            followAI()
+        }
+    }
+
+    /// The page came on screen: Today's brief, the first time today.
+    public func appeared() {
+        if list == .today {
+            ai?.ensureBrief()
+            followAI()
+        }
     }
 
     /// The board as a voice command opens it ("show my board", "show my reminders"; Windows' `ShowBoard`): the list
@@ -769,6 +816,99 @@ public final class BoardModel: ObservableObject {
         refresh()
     }
 
+    // MARK: The board's AI
+
+    /// The brain can be asked for a summary (it's on and installed).
+    public var canSummarize: Bool { ai?.canSummarize ?? false }
+
+    /// Summarize on a brainstorm: the brain's summary comes back as its suggestion, to add to its notes.
+    public func summarize(_ id: String) {
+        ai?.summarize(id)
+        followAI()
+    }
+
+    /// Summarize on Ideas & Brainstorms: a summary of them all, as a card to accept.
+    public func summarizeIdeas() {
+        ai?.summarizeIdeas()
+        followAI()
+    }
+
+    /// The list's summary, accepted (a new brainstorm with it as notes) or rejected.
+    public func acceptIdeasSummary() {
+        change { _ = try ai?.acceptIdeasSummary() }
+        ideasSummary = nil
+        refresh()
+    }
+
+    public func rejectIdeasSummary() {
+        ai?.rejectIdeasSummary()
+        ideasSummary = nil
+    }
+
+    /// The brief's Regenerate.
+    public func regenerateBrief() {
+        ai?.regenerateBrief()
+        followAI()
+    }
+
+    /// Reads what the board's AI has now: the brief's card, the list's summary, what's being summarized.
+    func followAI() {
+        guard let ai else { return }
+        brief = ai.brief.map { made in
+            let time = timeFormat.string(from: made.at)
+            return BriefCard(
+                text: made.text, note: (made.byBrain ? "Written by the AI brain · " : "From your board · ") + time,
+                working: ai.briefing)
+        }
+
+        ideasSummary = ai.ideasSummary
+        summarizingIdeas = ai.summarizing.contains(BoardAssistant.ideasKey)
+        refresh()
+    }
+
+    // MARK: The weekly review
+
+    /// Opens the weekly review's sheet (the sidebar's Weekly review, "Hey Jarvis, weekly review"), at its first step.
+    public func startWeeklyReview() {
+        finishEdit(save: true)
+        if review == nil {
+            review = WeeklyReviewModel(
+                board: board, clock: clock, timeZone: timeZone,
+                detail: { [weak self] (entry: BoardEntry, views: BoardViews) in self?.reviewDetail(entry, views) },
+                close: { [weak self] in self?.endWeeklyReview() })
+        }
+    }
+
+    public func endWeeklyReview() {
+        review = nil
+        refresh()
+    }
+
+    /// A note's line in the weekly review: its kind and due time ("Task · Today, 6:30 PM · overdue"); in the Inbox,
+    /// when it came in ("Added Today, 4:00 PM · by voice").
+    private func reviewDetail(_ entry: BoardEntry, _ views: BoardViews) -> String {
+        if entry.extras.stage == .inbox {
+            // What it is isn't decided yet: when it came in.
+            let added = "Added " + Self.dayAndTime(entry.item.created, views, timeFormat, dayFormat, timeZone)
+            let voice = entry.extras.source == .voice || entry.extras.source == .dictation
+            return added + (voice ? " · by voice" : "")
+        }
+
+        var parts = [Self.name(entry.extras.kind)]
+        if let due = entry.item.due {
+            parts.append(Self.dayAndTime(due, views, timeFormat, dayFormat, timeZone))
+            if views.isOverdue(entry) {
+                parts.append("overdue")
+            }
+        }
+
+        if entry.extras.stage == .today {
+            parts.append(entry.extras.mustDo ? "Must do" : "On Today")
+        }
+
+        return parts.joined(separator: " · ")
+    }
+
     // MARK: Editing in place
 
     /// Opens a note in place (⏎, a double-click, Edit), with its title and notes; one open already is saved first.
@@ -1115,8 +1255,9 @@ public final class BoardModel: ObservableObject {
             id: entry.id, title: item.text, kind: extras.kind, stage: extras.stage, done: item.done,
             archived: extras.stage == .archived, pinned: extras.pinned,
             mustDo: extras.stage == .today && extras.mustDo, onToday: extras.stage == .today, due: due,
-            overdue: overdue, missed: missed, fromVoice: voice, hasNotes: extras.notes != nil, place: place, match: match,
-            suggestion: suggestion, triage: !searching && list == .inbox && extras.stage == .inbox && !entry.isClosed,
+            overdue: overdue, missed: missed, fromVoice: voice, hasNotes: extras.notes != nil, place: place,
+            match: match, suggestion: suggestion, summarizing: ai?.summarizing.contains(entry.id) ?? false,
+            triage: !searching && list == .inbox && extras.stage == .inbox && !entry.isClosed,
             accessibility: spoken.joined(separator: ", "))
     }
 
@@ -1129,6 +1270,15 @@ public final class BoardModel: ObservableObject {
             return time
         }
 
+        return Self.dayAndTime(due, views, timeFormat, dayFormat, timeZone)
+    }
+
+    /// "Today, 5:00 PM", "Tomorrow, 9:00 AM", "Yesterday, 6:00 PM", "Fri, 5 Dec, 9:00 AM".
+    private static func dayAndTime(
+        _ due: Date, _ views: BoardViews, _ timeFormat: DateFormatter, _ dayFormat: DateFormatter, _ timeZone: TimeZone
+    ) -> String {
+        let time = timeFormat.string(from: due)
+        let day = BoardDay(due, in: timeZone)
         if day == views.day {
             return "Today, \(time)"
         }
@@ -1250,10 +1400,10 @@ public final class BoardModel: ObservableObject {
         }
 
         if suggestion.notes != nil {
-            parts.append("Add a summary to the notes")
+            parts.append(parts.isEmpty ? "Add this summary to the notes" : "Add a summary to the notes")
         }
 
-        return Suggestion(summary: parts.joined(separator: " · "), parts: suggestion.split)
+        return Suggestion(summary: parts.joined(separator: " · "), parts: suggestion.split, notes: suggestion.notes)
     }
 
     /// Keeps a row where it is until the list changes.

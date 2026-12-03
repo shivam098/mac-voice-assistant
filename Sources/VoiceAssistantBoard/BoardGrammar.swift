@@ -4,9 +4,14 @@ public enum BoardAction: Sendable {
     case add
     case show
     case complete
+    /// "What's on today": the daily brief, said.
+    case brief
+    /// "Weekly review": the weekly review's sheet.
+    case review
 }
 
-/// A spoken board request: add `text` to `list` (with `due` for reminders), show `list`, or tick off `text`.
+/// A spoken board request: add `text` to `list` (with `due` for reminders), show `list`, tick off `text`, say the daily
+/// brief, or open the weekly review.
 public struct BoardIntent: Hashable, Sendable {
     public var action: BoardAction
     public var list: BoardList?
@@ -74,6 +79,14 @@ public enum BoardGrammar {
 
         if showBoard.isMatch(text) {
             return BoardIntent(action: .show, list: nil)
+        }
+
+        if brief.isMatch(text) {
+            return BoardIntent(action: .brief, list: nil)
+        }
+
+        if review.isMatch(text) {
+            return BoardIntent(action: .review, list: nil)
         }
 
         if let m = complete.match(text) {
@@ -265,6 +278,22 @@ public enum BoardGrammar {
 
     private static let showBoard = DotNetRegex(
         lead + #"(?:show|open)(?:\s+me)?\s+(?:my\s+|the\s+)?(?:idea\s+)?board[\s.!]*$"#, ignoreCase: true)
+
+    // "What's on today", "what's on my plate today", "what does my day look like", "what do I have today", "give me
+    // my daily brief", "brief me": the whole utterance, so "what's on today's news" or "make it brief" stays theirs.
+    private static let brief = DotNetRegex(
+        lead + #"(?:(?:what's|whats|what\s+is)\s+on(?:\s+for)?\s+(?:today|my\s+(?:day|plate|agenda|list)(?:\s+today)?)"#
+            + #"|what(?:'s|s|\s+is|\s+does|\s+will)\s+(?:my\s+day|today)\s+look(?:ing)?\s+like(?:\s+today)?"#
+            + #"|what\s+(?:do\s+i\s+have|have\s+i\s+got|have\s+i)\s+(?:on\s+)?(?:for\s+)?today"#
+            + #"|(?:(?:give|read|tell)\s+me\s+|read\s+out\s+|read\s+)?(?:my\s+|the\s+)?daily\s+brief(?:ing)?"#
+            + #"|brief\s+me(?:\s+on\s+(?:today|my\s+day))?)[\s.!?]*$"#,
+        ignoreCase: true)
+
+    // "Weekly review", "start my weekly review", "let's do the weekly review", "review my week".
+    private static let review = DotNetRegex(
+        lead + #"(?:(?:let's\s+|lets\s+)?(?:(?:start|open|begin|do|run|show)(?:\s+me)?\s+)?(?:my\s+|the\s+|a\s+)?"#
+            + #"weekly\s+review|review\s+my\s+week)[\s.!?]*$"#,
+        ignoreCase: true)
 
     // Needs "done" after "mark", or "off" with tick/check/cross: a bare "tick the checkbox" or "complete the form" is
     // a command for the app on screen, not the board.

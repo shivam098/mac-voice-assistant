@@ -15,7 +15,7 @@ final class HelpPageTests: XCTestCase {
                 "Ask for anything: the AI brain (Settings › AI brain › Download, runs on this Mac)",
             ])
         XCTAssertEqual(
-            help.sections.map(\.lines.count), [8, 11, 8, 4, 5, 8],
+            help.sections.map(\.lines.count), [8, 14, 8, 4, 5, 8],
             "as many lines as Windows, and the Mac's rewriting of selected text")
     }
 
@@ -37,6 +37,17 @@ final class HelpPageTests: XCTestCase {
                     + "reminder moves",
                 "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
             ])
+
+        help.filter = "what's on today"
+        XCTAssertEqual(
+            help.sections.first?.lines,
+            [
+                "“Hey Jarvis, what's on today” / “what's my day look like” → your daily brief, read aloud (also on "
+                    + "Today, with Regenerate)",
+            ])
+        help.filter = "weekly review"
+        XCTAssertEqual(help.sections.map(\.title), ["Idea board"])
+        XCTAssertEqual(help.sections.first?.lines.count, 1)
 
         help.filter = "TAB"
         XCTAssertEqual(
@@ -60,7 +71,7 @@ final class HelpPageTests: XCTestCase {
 
         help.filter = "idea board"
         XCTAssertEqual(help.sections.map(\.title), ["Idea board"])
-        XCTAssertEqual(help.sections.first?.lines.count, 11, "a title that matches shows all its lines")
+        XCTAssertEqual(help.sections.first?.lines.count, 14, "a title that matches shows all its lines")
 
         help.filter = "zzz"
         XCTAssertEqual(help.sections, [], "“Nothing matches.”")

@@ -41,6 +41,23 @@ struct BoardPage: View {
         .background(BoardKeyMonitor(model: model))
         .onChange(of: focus) { (field: BoardModel.Field?) in model.focused = field }
         .onChange(of: model.focusRequest) { (request: BoardModel.FocusRequest?) in focus = request?.field }
+        .onAppear { model.appeared() }
+        .sheet(isPresented: reviewing) {
+            if let review = model.review {
+                WeeklyReviewSheet(model: review)
+            }
+        }
+    }
+
+    /// The weekly review's sheet is open.
+    private var reviewing: Binding<Bool> {
+        Binding(
+            get: { model.review != nil },
+            set: { (open: Bool) in
+                if !open && model.review != nil {
+                    model.endWeeklyReview()
+                }
+            })
     }
 }
 
@@ -66,16 +83,14 @@ struct BoardSidebar: View {
             }
 
             Spacer(minLength: 0)
-            if let review = model.weeklyReview {
-                // Phase 4 hook: the weekly review's sheet.
-                Button {
-                    review()
-                } label: {
-                    Label("Weekly review", systemImage: "checklist")
-                }
-                .buttonStyle(.borderless)
-                .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 8))
+            Button {
+                model.startWeeklyReview()
+            } label: {
+                Label("Weekly review", systemImage: "checklist")
             }
+            .buttonStyle(.borderless)
+            .help("Sort the Inbox, check what's due, and tidy Anytime and Someday (“Hey Jarvis, weekly review”)")
+            .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 8))
 
             Text(verbatim: "⌘F search · ⌘1 list · ⌘2 board")
                 .font(.caption)
@@ -346,8 +361,8 @@ struct BoardFilterMenu: View {
     }
 }
 
-/// The open list's symbol, name and count; Today's Plan your day; the board's grouping. Under it, Today's daily
-/// brief (phase 4).
+/// The open list's symbol, name and count; Today's Plan your day; Ideas & Brainstorms' Summarize; the board's
+/// grouping. Under it, Today's daily brief.
 struct BoardHeader: View {
     @ObservedObject var model: BoardModel
 
@@ -383,8 +398,7 @@ struct BoardHeader: View {
             }
 
             if let brief = model.brief, model.list == .today, !searching {
-                // Phase 4 hook: the daily brief, once the brain writes it.
-                BoardBriefCard(text: brief)
+                BoardBriefCard(brief: brief, regenerate: model.ai == nil ? nil : { model.regenerateBrief() })
             }
         }
     }
@@ -407,6 +421,24 @@ extension BoardHeader {
                 .help("Columns by stage or by kind")
             }
 
+            if model.list == .ideas && !model.searching && model.canSummarize {
+                Button {
+                    model.summarizeIdeas()
+                } label: {
+                    if model.summarizingIdeas {
+                        ProgressView().controlSize(.small)
+                    } else if labels {
+                        Label("Summarize", systemImage: "sparkles")
+                    } else {
+                        Image(systemName: "sparkles")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.summarizingIdeas)
+                .help("The AI brain sums up your ideas and brainstorms; nothing changes until you accept it")
+                .accessibilityLabel(Text(verbatim: model.summarizingIdeas ? "Summarizing" : "Summarize"))
+            }
+
             if model.list == .today && !model.searching {
                 let title = model.planning ? "Done planning" : "Plan your day"
                 Button {
@@ -427,25 +459,96 @@ extension BoardHeader {
     }
 }
 
-/// Phase 4 placeholder: Today's daily brief.
+/// Today's daily brief: 2 to 4 sentences over Today, who wrote them and when, and Regenerate.
 struct BoardBriefCard: View {
-    let text: String
+    let brief: BoardModel.BriefCard
+    /// Regenerate; nil: no button.
+    var regenerate: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "sparkles")
-                .foregroundStyle(Color.accentColor)
+            Image(systemName: "sun.horizon.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .frame(width: 20)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: "Daily brief").font(.callout.weight(.semibold))
-                Text(verbatim: text)
+                Text(verbatim: brief.text)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Text(verbatim: brief.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+            if let regenerate {
+                Button(action: regenerate) {
+                    if brief.working {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(brief.working)
+                .help("Regenerate the brief from your board now")
+                .accessibilityLabel(Text(verbatim: "Regenerate the brief"))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: 12)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "Daily brief: " + brief.text))
+    }
+}
+
+/// The Ideas & Brainstorms list's summary from the brain, kept only on Accept (as a new brainstorm).
+struct BoardIdeasSummaryCard: View {
+    @ObservedObject var model: BoardModel
+    let summary: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                Text(verbatim: "Suggested summary").font(.headline)
+                Spacer(minLength: 8)
+                Button {
+                    model.acceptIdeasSummary()
+                } label: {
+                    Label("Accept", systemImage: "checkmark")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Keep it as a new brainstorm in Anytime")
+                Button {
+                    model.rejectIdeasSummary()
+                } label: {
+                    Label("Reject", systemImage: "xmark")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            Text(verbatim: summary)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(verbatim: "Accept keeps it as a new brainstorm; nothing else changes.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(shape.fill(Color.accentColor.opacity(0.08)))
+        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "Suggested summary: " + summary))
     }
 }
 
@@ -488,6 +591,11 @@ struct BoardListView: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if model.planning && model.list == .today && !model.searching {
                         BoardPlanPanel(model: model).padding(.bottom, 10)
+                    }
+
+                    if let summary = model.ideasSummary, model.list == .ideas, !model.searching {
+                        BoardIdeasSummaryCard(model: model, summary: summary)
+                            .padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
                     }
 
                     ForEach(model.sections) { (section: BoardModel.Section) in

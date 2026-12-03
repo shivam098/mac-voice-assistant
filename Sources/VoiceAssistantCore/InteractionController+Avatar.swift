@@ -28,6 +28,8 @@ extension InteractionController {
     public func runAvatarRequest(_ request: String, plan: Bool) async throws -> AvatarRequestOutcome {
         guard beginCall("runAvatarRequest") else { throw ControllerBusy(call: "runAvatarRequest") }
         defer { calls.leave() }
+        avatarRequestRunning = true
+        defer { avatarRequestRunning = false }
         let parsed = parser.parse(request, .command)
         let answers = !parsed.commands.isEmpty
             && parsed.commands.allSatisfy { $0.kind == .confirm || $0.kind == .cancel || $0.kind == .choose }

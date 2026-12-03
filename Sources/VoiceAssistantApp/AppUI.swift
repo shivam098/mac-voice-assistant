@@ -39,6 +39,9 @@ protocol AppWindow: AnyObject {
     func bring()
     func open(_ page: AppPage)
     func showBoard(_ list: BoardList?)
+
+    /// Opens the window at the board's weekly review.
+    func showWeeklyReview()
     func showStatus(_ update: AssistantStatus)
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     func brainChanged()
@@ -69,6 +72,8 @@ protocol AppWindow: AnyObject {
 }
 
 extension AppWindow {
+    func showWeeklyReview() {}
+
     func addedToWordList(_ word: String) {}
 
     func setShowGuide(_ show: @escaping @MainActor () -> Void) {}
@@ -153,6 +158,9 @@ final class AppUI {
 
         /// Quick Entry's panel, made the first time it opens; nil: none.
         var quickEntry: (@MainActor (QuickEntryModel) -> QuickEntryShowing)? = nil
+
+        /// Says something aloud (the daily brief) and calls back once it's said; nil: nothing is said.
+        var speak: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)? = nil
     }
 
     /// What the first-run guide tells the app.
@@ -206,6 +214,14 @@ final class AppUI {
     /// Quick Entry's draft and what it does; its panel, once it has opened.
     let quickEntryModel: QuickEntryModel
     private(set) var quickEntry: QuickEntryShowing?
+
+    /// The weekly review's reminder, when Settings has it on.
+    private(set) var weeklyReminder: WeeklyReviewReminder?
+
+    /// How long after the brief is said the microphone's sound is still taken for its echo.
+    static let speechTail: TimeInterval = 0.8
+    /// Counts what was said aloud, so only the latest speech's end lets listening back.
+    private var speeches = 0
 
     /// How long the card stays unless it's answered.
     static let suggestionTime: TimeInterval = 15
@@ -269,6 +285,35 @@ final class AppUI {
         subscribeToHost(clickRipples: settings.wakeAndClickEffects)
         subscribeToApp(app)
         reminders.start()
+        if settings.weeklyReviewReminder {
+            let time = WeeklyReviewTime.parse(settings.weeklyReviewTime) ?? .standard
+            let reminder = WeeklyReviewReminder(
+                time: time, clock: { board.now }, timeZone: board.timeZone, makeCard: parts.card,
+                open: { [weak self] in self?.window.showWeeklyReview() })
+            weeklyReminder = reminder
+            reminder.start()
+            Log.info("weekly review reminder on")
+        }
+    }
+
+    /// Says the daily brief aloud ("what's on today"), dropping what the microphone hears until just after. However
+    /// the speech ends, listening comes back: at the latest after about a tenth of a second a character, plus 5 s.
+    func speak(_ text: String) {
+        guard let speak = parts.speak else { return }
+        speeches += 1
+        let speech = speeches
+        host.setSpeaking(true)
+        let quiet = { [weak self] (after: TimeInterval) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                MainActor.assumeIsolated {
+                    guard let self, self.speeches == speech else { return }
+                    self.host.setSpeaking(false)
+                }
+            }
+        }
+
+        quiet(5 + Double(text.count) / 10)
+        speak(text) { quiet(Self.speechTail) }
     }
 
     /// The keys the UI names, as macOS writes them: the dictation key, and the hotkeys as the Mac registers them.
@@ -371,6 +416,7 @@ final class AppUI {
         window.finishEditing()
         window.closeAvatar()
         reminders.stop()
+        weeklyReminder?.stop()
         guide?.close()
         quickEntry?.close()
         for subscription in subscriptions {
@@ -451,6 +497,12 @@ final class AppUI {
         })
         keep(host.showBoardRequested.subscribe { [weak self] list in
             MainActor.assumeIsolated { self?.window.showBoard(list) }
+        })
+        keep(host.weeklyReviewRequested.subscribe { [weak self] _ in
+            MainActor.assumeIsolated { self?.window.showWeeklyReview() }
+        })
+        keep(host.speakRequested.subscribe { [weak self] text in
+            MainActor.assumeIsolated { self?.speak(text) }
         })
         keep(host.wordSuggested.subscribe { [weak self] suggestion in
             MainActor.assumeIsolated { self?.suggest(suggestion) }
@@ -582,7 +634,7 @@ extension AppUI.Parts {
 
     static func standard(
         settings: AppSettings, paths: AppPaths, board: BoardStore, host: AssistantHost,
-        desktop: DesktopParts? = nil,
+        desktop: DesktopParts? = nil, boardAI: BoardAssistant? = nil,
         restart: @escaping @MainActor (_ windowVisible: Bool) -> Void
     ) -> AppUI.Parts {
         let startAtLogin = StartAtLogin(isEnabled: { LoginItem.isEnabled }, set: { LoginItem.set($0) })
@@ -600,7 +652,7 @@ extension AppUI.Parts {
                 return MainWindow(
                     settings: settings, paths: paths, board: board, assistant: host, brain: brain, keys: keys,
                     startAtLogin: startAtLogin, restart: restart, notice: notice, history: history,
-                    desktop: desktop, chatBrain: host.brain)
+                    desktop: desktop, chatBrain: host.brain, boardAI: boardAI)
             },
             card: { item, answer in ReminderCardPanel(item, answer: answer) },
             sound: { NSSound.beep() },
@@ -621,6 +673,7 @@ extension AppUI.Parts {
                 model.openSettings = events.openSettings
                 return GuideWindow(model: model, closed: events.closed)
             },
-            quickEntry: { model in QuickEntryPanel(model: model) })
+            quickEntry: { model in QuickEntryPanel(model: model) },
+            speak: { text, said in BriefSpeaker.shared.speak(text, said: said) })
     }
 }

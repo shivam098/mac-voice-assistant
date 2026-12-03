@@ -560,6 +560,8 @@ final class AppUIRig {
     private(set) var sounds = 0
     private(set) var quits = 0
     private(set) var quickEntries: [QuickEntryRecorder] = []
+    /// What was said aloud; each is said at once.
+    private(set) var spoken: [String] = []
 
     /// - Parameter board: The idea board; an empty one in memory by default.
     init(brain: FakeBrain? = nil, board: BoardStore? = nil) throws {
@@ -665,6 +667,10 @@ final class AppUIRig {
                 let entry = QuickEntryRecorder()
                 self?.quickEntries.append(entry)
                 return entry
+            },
+            speak: { [weak self] text, said in
+                self?.spoken.append(text)
+                said()
             })
     }
 }
@@ -736,6 +742,7 @@ final class WindowRecorder: AppWindow {
     private(set) var brainChanges = 0
     private(set) var permissionChecks = 0
     private(set) var finishedEditing = 0
+    private(set) var weeklyReviews = 0
 
     func bring() {
         brought += 1
@@ -747,6 +754,10 @@ final class WindowRecorder: AppWindow {
 
     func showBoard(_ list: BoardList?) {
         boards.append(list)
+    }
+
+    func showWeeklyReview() {
+        weeklyReviews += 1
     }
 
     func showStatus(_ update: AssistantStatus) {
