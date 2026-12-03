@@ -102,6 +102,47 @@ final class BoardAITests: XCTestCase {
         }
     }
 
+    func testADuplicateWithNothingToRepeatIsIgnoredNotACrash() {
+        XCTAssertNil(parse(#"{"duplicateOf": 1}"#, candidates: []), "the first note: there's nothing it can repeat")
+        XCTAssertNil(parse(#"{"duplicateOf": "1"}"#, candidates: []))
+        for huge in ["-9223372036854775808", "9223372036854775807", "1e300", "-1e300", "1.0e2"] {
+            XCTAssertNil(parse(#"{"duplicateOf": \#(huge)}"#, candidates: ["aaa"]), huge)
+        }
+
+        XCTAssertNil(parse(#"{"duplicateOf": "99999999999999999999999"}"#, candidates: ["aaa"]))
+        XCTAssertEqual(parse(#"{"duplicateOf": 1.0}"#, candidates: ["aaa"])?.duplicateOf, "aaa")
+        XCTAssertEqual(
+            parse(#"{"duplicateOf": 1, "kind": "task"}"#, candidates: []), BoardSuggestion(kind: .task, stage: .anytime),
+            "the rest of the reply still counts")
+    }
+
+    func testAcceptingASuggestedTimeThatHasPassedPutsTheNoteOnTodayWithoutIt() throws {
+        let board = try board()
+        let late = try board.capture(.ideas, "call the bank", due: nil, as: BoardCapture(source: .voice))
+        try board.setSuggestion(
+            late.id, BoardSuggestion(kind: .task, stage: .anytime, due: moment(2026, 12, 3, 9, 30)))
+        try board.acceptSuggestion(late.id)
+        let accepted = try XCTUnwrap(board.entry(late.id))
+        XCTAssertNil(accepted.item.due, "a reminder in the past would pop up at once")
+        XCTAssertEqual(accepted.item.list, .todo)
+        XCTAssertEqual(accepted.extras.stage, .today)
+        XCTAssertEqual(accepted.extras.todayDate, BoardDay(now, in: india))
+        XCTAssertNil(accepted.extras.suggestion)
+
+        let atNow = try board.capture(.ideas, "pay the rent", due: nil, as: BoardCapture(source: .voice))
+        try board.setSuggestion(atNow.id, BoardSuggestion(kind: .task, due: now))
+        try board.acceptSuggestion(atNow.id)
+        XCTAssertNil(board.entry(atNow.id)?.item.due, "due right now has passed too")
+        XCTAssertEqual(board.entry(atNow.id)?.extras.stage, .today)
+
+        let soon = try board.capture(.ideas, "book flights", due: nil, as: BoardCapture(source: .voice))
+        try board.setSuggestion(soon.id, BoardSuggestion(kind: .task, stage: .anytime, due: moment(2026, 12, 4, 9)))
+        try board.acceptSuggestion(soon.id)
+        XCTAssertEqual(board.entry(soon.id)?.item.due, moment(2026, 12, 4, 9), "a time to come is kept")
+        XCTAssertEqual(board.entry(soon.id)?.item.list, .reminders)
+        XCTAssertEqual(board.entry(soon.id)?.extras.stage, .anytime)
+    }
+
     func testTheSuggestionPromptNumbersTheNewestOpenNotes() throws {
         let board = try board()
         let old = try board.add(.todo, "Renew passport")

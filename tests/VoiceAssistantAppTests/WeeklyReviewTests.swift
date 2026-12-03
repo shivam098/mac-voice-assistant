@@ -130,6 +130,63 @@ final class WeeklyReviewTests: XCTestCase {
         reminder.stop()
     }
 
+    func testAnAnsweredCardStaysAnsweredAfterARestart() {
+        let folder = TempFolder()
+        defer { folder.remove() }
+        let path = folder.file("app-state.json")
+        let now = Locked(PageRig.date("2026-11-27 17:00"))
+        var cards: [CardRecorder] = []
+        let launch = {
+            WeeklyReviewReminder(
+                time: .standard, clock: { now.value }, timeZone: PageRig.timeZone,
+                makeCard: { item, answer in
+                    let card = CardRecorder(text: item.text, answer: answer)
+                    cards.append(card)
+                    return card
+                },
+                area: { nil }, state: AppState(path: path), open: {})
+        }
+
+        let first = launch()
+        first.check()
+        XCTAssertEqual(cards.count, 1)
+        first.stop()
+        let reopened = launch()
+        reopened.check()
+        XCTAssertEqual(cards.count, 2, "a card still open when the app quit comes again")
+        cards[1].answer(.done)
+        reopened.stop()
+
+        now.value = PageRig.date("2026-11-27 18:00")
+        let restarted = launch()
+        restarted.check()
+        XCTAssertEqual(cards.count, 2, "Done is remembered: a restart within the window doesn't bring it back")
+        restarted.stop()
+
+        let snoozing = WeeklyReviewReminder(
+            time: .standard, clock: { now.value }, timeZone: PageRig.timeZone,
+            makeCard: { item, answer in
+                let card = CardRecorder(text: item.text, answer: answer)
+                cards.append(card)
+                return card
+            },
+            area: { nil }, state: AppState(path: path), open: {})
+        now.value = PageRig.date("2026-12-04 17:00")
+        snoozing.check()
+        XCTAssertEqual(cards.count, 3, "next week")
+        cards[2].answer(.snooze(.oneHour))
+        snoozing.stop()
+        let afterSnooze = launch()
+        XCTAssertEqual(afterSnooze.snoozedUntil, PageRig.date("2026-12-04 18:00"))
+        now.value = PageRig.date("2026-12-04 17:30")
+        afterSnooze.check()
+        XCTAssertEqual(cards.count, 3, "still snoozed after a restart")
+        now.value = PageRig.date("2026-12-04 18:00")
+        afterSnooze.check()
+        XCTAssertEqual(cards.count, 4, "back when its snooze ends")
+        afterSnooze.stop()
+    }
+
     func testTheSettingIsOffUntilSwitchedOnAndItsTimeIsChecked() {
         let rig = PageRig()
         defer { rig.folder.remove() }

@@ -92,9 +92,9 @@ extension BoardStore {
     }
 
     /// Applies the note's waiting suggestion and clears it: a duplicate is archived; otherwise its title, kind, due
-    /// time, stage and notes are set, and a split makes it several notes (`parts` picks which of the split's titles;
-    /// all by default). Returns the notes that result (none for a duplicate; nothing happens to a rejected or missing
-    /// suggestion, and it returns just the note).
+    /// time (unless it has passed: then it's on Today with no time), stage and notes are set, and a split makes it
+    /// several notes (`parts` picks which of the split's titles; all by default). Returns the notes that result (none
+    /// for a duplicate; nothing happens to a rejected or missing suggestion, and it returns just the note).
     @discardableResult
     public func acceptSuggestion(_ id: String, parts: IndexSet? = nil) throws -> [BoardItem] {
         guard let entry = entry(id) else { return [] }
@@ -111,6 +111,9 @@ extension BoardStore {
         }
 
         let titles = suggestion.split.enumerated().filter { parts?.contains($0.offset) ?? true }.map(\.element)
+        // A suggested time that has passed while the suggestion waited would remind at once: it goes on Today instead,
+        // with no time (as "make it today" does).
+        let stale = suggestion.due.map { $0 <= clock() } ?? false
         var result: [BoardItem] = []
         try mutate { items, extras in
             guard let index = items.firstIndex(where: { $0.id == id }), var extra = extras[id] else { return }
@@ -119,7 +122,7 @@ extension BoardStore {
                 item.text = BoardStore.tidy(title)
             }
 
-            if let due = suggestion.due {
+            if let due = suggestion.due, !stale {
                 item.due = due
                 item.notified = false
             }
@@ -133,6 +136,10 @@ extension BoardStore {
 
             if let stage = suggestion.stage {
                 self.apply(stage, to: &extra, mustDo: extra.mustDo, done: item.done)
+            }
+
+            if stale {
+                self.apply(.today, to: &extra, mustDo: extra.mustDo, done: item.done)
             }
 
             if let notes = Self.nonBlank(suggestion.notes) {

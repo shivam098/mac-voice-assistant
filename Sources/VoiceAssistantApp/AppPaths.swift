@@ -69,6 +69,10 @@ public struct AppPaths: Equatable, Sendable {
     /// Present while Hindi + English dictation uses the larger, more accurate (slower) model.
     public var hinglishAccurateFlag: String { file("dictation-hinglish-accurate") }
 
+    /// What the app remembers between launches that isn't a setting (app-state.json): when the weekly review's card
+    /// last came and its snooze, and today's daily brief.
+    public var appStateFile: String { file("app-state.json") }
+
     /// Human avatar mode settings (avatar.json), kept separate from settings.json so Windows settings stay unchanged.
     public var avatarSettingsFile: String { file("avatar.json") }
 

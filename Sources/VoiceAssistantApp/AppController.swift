@@ -238,7 +238,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
         // The board asks the brain only while nothing else uses it; "what's on today" says its brief.
         let boardAI = BoardAssistant(
             board: board, brain: host.brain, brainFree: { [weak host] in host?.brainIsFree ?? false },
-            report: { [weak self] message in self?.ui?.menuBar.showBalloon(message, warning: true) })
+            report: { [weak self] message in self?.ui?.menuBar.showBalloon(message, warning: true) },
+            statePath: paths.appStateFile)
         self.boardAI = boardAI
         host.dailyBrief = { [weak boardAI] in boardAI?.spokenBrief() }
 

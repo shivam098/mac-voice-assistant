@@ -15,7 +15,8 @@ import VoiceAssistantCore
 ///   Brainstorms list, a summary card whose Accept files it as a new brainstorm. These the owner asks for, so they may
 ///   wait for the brain to load.
 /// - The daily brief: the board's template (`BoardBrief`) at once, worded by the brain when it's loaded and free; made
-///   on the first look at Today each day, and again on Regenerate. "What's on today" says the brain's wording while
+///   on the first look at Today each day (kept in app-state.json, so a restart doesn't make it again), and again on
+///   Regenerate. "What's on today" says the brain's wording while
 ///   the board still says the same, and the template otherwise.
 ///
 /// Main thread, but for `spokenBrief`, which the voice command calls from the host's queue.
@@ -60,6 +61,8 @@ public final class BoardAssistant: ObservableObject {
     private let report: @MainActor (String) -> Void
     /// The brief's facts and wording last made: what "what's on today" says while the facts are the same.
     private nonisolated let lastBrief = Locked<(facts: BoardBrief, text: String)?>(nil)
+    /// Where today's brief is kept, so it's made once a day across launches.
+    private let state: AppState
     private var asking = false
     private var asked: Set<String> = []
     private var timer: Timer?
@@ -71,10 +74,11 @@ public final class BoardAssistant: ObservableObject {
     ///   - timeout: How long a suggestion or the brief's wording may take.
     ///   - summaryTimeout: How long a summary may take.
     ///   - report: Says why a summary couldn't be made, by the menu bar icon.
+    ///   - statePath: app-state.json, where today's brief is kept between launches; nil keeps it in memory only.
     public init(
         board: BoardStore, brain: BrainModel?, brainFree: @escaping @Sendable () -> Bool = { true },
         timeout: TimeInterval = BoardAssistant.timeout, summaryTimeout: TimeInterval = BoardAssistant.summaryTimeout,
-        report: @escaping @MainActor (String) -> Void = { _ in }
+        report: @escaping @MainActor (String) -> Void = { _ in }, statePath: String? = nil
     ) {
         self.board = board
         self.brain = brain
@@ -82,6 +86,12 @@ public final class BoardAssistant: ObservableObject {
         self.timeout = timeout
         self.summaryTimeout = summaryTimeout
         self.report = report
+        state = AppState(path: statePath)
+        // Today's brief, if it was made in an earlier launch today (an older one is left for `ensureBrief` to replace).
+        let today = BoardDay(board.now, in: board.timeZone)
+        if let saved = state.values.brief, let day = BoardDay(saved.day), day == today {
+            brief = Brief(text: saved.text, byBrain: saved.byBrain, day: day, at: saved.at)
+        }
     }
 
     /// Starts watching the board for captures (and looking again every `retryInterval`).
@@ -281,6 +291,7 @@ public final class BoardAssistant: ObservableObject {
         let made = Brief(text: template, byBrain: false, day: facts.day, at: now)
         brief = made
         lastBrief.value = (facts, template)
+        save(made)
         guard !briefing, let brain, brainLoaded else { return }
         briefing = true
         let prompt = BoardAI.briefPrompt(facts, timeZone: board.timeZone)
@@ -296,8 +307,15 @@ public final class BoardAssistant: ObservableObject {
         // Only onto the brief it was asked for: not after a regenerate or a new day.
         guard brief == made, let text = reply.flatMap({ BoardAI.parseBrief($0, facts, timeZone: board.timeZone) })
         else { return }
-        brief = Brief(text: text, byBrain: true, day: made.day, at: made.at)
+        let worded = Brief(text: text, byBrain: true, day: made.day, at: made.at)
+        brief = worded
         lastBrief.value = (facts, text)
+        save(worded)
+    }
+
+    private func save(_ brief: Brief) {
+        let saved = AppState.Brief(day: brief.day.description, text: brief.text, byBrain: brief.byBrain, at: brief.at)
+        state.update { $0.brief = saved }
     }
 
     /// What "Hey Jarvis, what's on today" says: the brief last made while the board still says the same, else the

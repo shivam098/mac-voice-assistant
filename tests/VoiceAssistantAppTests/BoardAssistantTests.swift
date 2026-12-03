@@ -228,6 +228,44 @@ final class BoardAssistantTests: XCTestCase {
         XCTAssertEqual(careful.brief?.byBrain, false, "wording with made-up numbers is dropped")
     }
 
+    func testTodaysBriefIsMadeOnceADayAcrossLaunches() async throws {
+        let folder = TempFolder()
+        defer { folder.remove() }
+        let path = folder.file("app-state.json")
+        let board = try board()
+        try board.add(.reminders, "Call mom", due: PageRig.date("2026-11-26 18:30"))
+        let wording = "Just one thing today: call mom at 6:30 PM."
+        let first = BoardAssistant(board: board, brain: ScriptedBrain { _ in wording }, statePath: path)
+        first.ensureBrief()
+        let worded = await eventually { first.brief?.byBrain == true }
+        XCTAssertTrue(worded)
+
+        let brain = ScriptedBrain { _ in "Something else entirely at 6:30 PM." }
+        let relaunched = BoardAssistant(board: board, brain: brain, statePath: path)
+        XCTAssertEqual(relaunched.brief?.text, wording, "today's brief, as it was made")
+        XCTAssertEqual(relaunched.brief?.byBrain, true)
+        relaunched.ensureBrief()
+        XCTAssertEqual(brain.prompts, [], "not made again today")
+
+        now.update { $0 = $0.addingTimeInterval(86_400) }
+        let tomorrow = BoardAssistant(board: board, brain: nil, statePath: path)
+        XCTAssertNil(tomorrow.brief, "yesterday's isn't today's")
+        tomorrow.ensureBrief()
+        XCTAssertEqual(tomorrow.brief?.day, BoardDay(now.value, in: PageRig.timeZone))
+    }
+
+    func testTheChipSaysASuggestedTimeHasPassed() throws {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let board = try rig.board()
+        let note = try capture(board, "call the bank")
+        try board.setSuggestion(
+            note.id, BoardSuggestion(kind: .task, stage: .anytime, due: PageRig.date("2026-11-26 15:00")))
+        let model = rig.ideas(board)
+        model.show(.inbox)
+        XCTAssertEqual(model.rows.first?.suggestion?.summary, "Task · Today, no time (its time has passed)")
+    }
+
     func testSummarizeSuggestsASummaryAndChangesNothingUntilAccepted() async throws {
         let board = try board()
         let storm = try board.add(.brainstorm, "Pricing")

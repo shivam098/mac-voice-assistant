@@ -84,7 +84,9 @@ public struct WeeklyReviewTime: Equatable, Sendable {
 /// The weekly review's reminder (Settings › Idea board, off until switched on): when its time comes round, a card like
 /// a reminder's, "Time for your weekly review", in the top-right corner (reminder cards stack in the bottom-right).
 /// Open board opens the review; Snooze brings the card back later; Done puts it away until next week. It's checked
-/// every minute while the app runs.
+/// every minute while the app runs. Once the card is answered, that (and a snooze's end) is kept in app-state.json, so
+/// a restart within its window (every Settings change is one) doesn't bring it back; a card still open when the app
+/// quits comes again.
 @MainActor
 final class WeeklyReviewReminder {
     static let checkInterval: TimeInterval = 60
@@ -96,24 +98,30 @@ final class WeeklyReviewReminder {
     private let makeCard: ReminderCards.MakeCard
     private let area: @MainActor () -> CGRect?
     private let open: @MainActor () -> Void
+    private let state: AppState
     private(set) var card: ReminderCardWindow?
     /// The time the card last showed for.
     private(set) var shown: Date?
     private(set) var snoozedUntil: Date?
     private var timer: Timer?
 
+    /// - Parameter state: Where the card's last time and its snooze are kept between launches; none by default.
     init(
         time: WeeklyReviewTime, clock: @escaping () -> Date, timeZone: TimeZone,
         makeCard: @escaping ReminderCards.MakeCard,
         area: @escaping @MainActor () -> CGRect? = { (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame },
-        open: @escaping @MainActor () -> Void
+        state: AppState = AppState(path: nil), open: @escaping @MainActor () -> Void
     ) {
         self.time = time
         self.clock = clock
         self.timeZone = timeZone
         self.makeCard = makeCard
         self.area = area
+        self.state = state
         self.open = open
+        let saved = state.values
+        shown = saved.weeklyReviewShown
+        snoozedUntil = saved.weeklyReviewSnoozedUntil
     }
 
     func start() {
@@ -172,13 +180,18 @@ final class WeeklyReviewReminder {
     private func answered(_ answer: ReminderAnswer) {
         card?.close()
         card = nil
-        switch answer {
-        case .openBoard:
-            open()
-        case .snooze(let choice):
+        if case .snooze(let choice) = answer {
             snoozedUntil = choice.until(clock(), timeZone: timeZone)
-        case .done:
-            break
+        }
+
+        let shown = self.shown, until = snoozedUntil
+        state.update { values in
+            values.weeklyReviewShown = shown
+            values.weeklyReviewSnoozedUntil = until
+        }
+
+        if answer == .openBoard {
+            open()
         }
     }
 }

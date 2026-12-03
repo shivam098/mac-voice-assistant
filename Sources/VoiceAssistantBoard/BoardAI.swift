@@ -311,7 +311,10 @@ public enum BoardAI {
     private static func duplicate(_ value: Any?, _ candidates: [String]) -> String? {
         let number: Int?
         if let given = value as? NSNumber, CFGetTypeID(given) != CFBooleanGetTypeID() {
-            number = Double(given.intValue) == given.doubleValue ? given.intValue : nil
+            // Read as a double and bounded first: converting a huge or fractional number isn't safe.
+            let double = given.doubleValue
+            let whole = double.rounded() == double && double >= 1 && double <= Double(candidates.count)
+            number = whole ? Int(double) : nil
         } else if let text = (value as? String).map({ DotNet.trim($0, [" ", "#", "."]) }) {
             if candidates.contains(text) {
                 return text
@@ -322,7 +325,9 @@ public enum BoardAI {
             number = nil
         }
 
-        guard let number, (1...candidates.count).contains(number) else { return nil }
+        // No range built from the count (there may be no candidates at all: the first note), and no arithmetic before
+        // the number is known to be positive (Int.min - 1 traps).
+        guard let number, number > 0, candidates.indices.contains(number - 1) else { return nil }
         return candidates[number - 1]
     }
 

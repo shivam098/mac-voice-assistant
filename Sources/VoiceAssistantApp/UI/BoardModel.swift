@@ -1383,12 +1383,14 @@ public final class BoardModel: ObservableObject {
             parts.append(Self.name(kind))
         }
 
-        if let stage = suggestion.stage {
+        // A time that has passed isn't kept on accept: the note goes on Today, with no time.
+        let passed = suggestion.due.map { $0 <= clock() } ?? false
+        if let stage = suggestion.stage, !passed {
             parts.append(Self.name(stage))
         }
 
         if let due = suggestion.due {
-            parts.append(dueText(due, views()))
+            parts.append(passed ? "Today, no time (its time has passed)" : dueText(due, views()))
         }
 
         if let title = suggestion.title {

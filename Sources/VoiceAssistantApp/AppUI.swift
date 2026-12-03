@@ -289,7 +289,7 @@ final class AppUI {
             let time = WeeklyReviewTime.parse(settings.weeklyReviewTime) ?? .standard
             let reminder = WeeklyReviewReminder(
                 time: time, clock: { board.now }, timeZone: board.timeZone, makeCard: parts.card,
-                open: { [weak self] in self?.window.showWeeklyReview() })
+                state: AppState(path: paths.appStateFile), open: { [weak self] in self?.window.showWeeklyReview() })
             weeklyReminder = reminder
             reminder.start()
             Log.info("weekly review reminder on")

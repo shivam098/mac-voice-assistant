@@ -75,7 +75,10 @@ This page records the Mac decisions made since, the shape of the code, and the o
   Regenerate; "Hey Jarvis, what's on today" says it aloud (`AVSpeechSynthesizer`; the microphone's sound meanwhile is
   dropped). The weekly review (`BoardReview`, `WeeklyReviewSheet`) goes Inbox → Overdue & upcoming (7 days) → Anytime
   → Someday with counts and one-key actions; it opens from the board's sidebar or "Hey Jarvis, weekly review", and a
-  weekly card can remind you (`weeklyReviewReminder`, `weeklyReviewTime`, Friday 5:00 PM; off by default). History,
+  weekly card can remind you (`weeklyReviewReminder`, `weeklyReviewTime`, Friday 5:00 PM; off by default). When the
+  card was last answered, its snooze and today's brief are kept in `app-state.json` (`AppState`), so a restart (every
+  Settings change is one) neither brings the card back nor makes the brief again. A suggested due time that has passed
+  by Accept isn't kept: the note goes on Today with no time, as the chip says. History,
   the last 30 days of what the dictation key typed, is in `Dictations.noindex/history.txt` there, in ThumbFree's format, out of Spotlight and Time
   Machine; Keep history off deletes it and keeps nothing. As ThumbFree does (its `PrivateWindows`), it leaves out
   browser windows that are or may be private: Chrome's, Brave's and Firefox's private windows by their titles, Tor
