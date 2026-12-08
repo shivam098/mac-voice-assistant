@@ -1688,10 +1688,26 @@ public final class InteractionController {
         do {
             _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
         } catch let failure
-            where safetyNet && !(failure is CancellationError) && !desktop.refusedForPassword(failure) {
-            trace("dictation typing failed: \(type(of: failure))")
+            where safetyNet && !(failure is CancellationError)
+                && !desktop.refusedForPassword(TypingInterrupted.cause(failure)) {
+            trace("dictation typing failed: \(type(of: TypingInterrupted.cause(failure)))")
             heldFullStop = nil
-            try rescueDictation(formatted, heard, .typingFailed(Self.typingRefusal(failure)))
+            let reason = Self.typingRefusal(failure)
+            guard let partial = failure as? TypingInterrupted else {
+                try rescueDictation(formatted, heard, .typingFailed(reason))
+                return
+            }
+
+            // Its first lines went in: only the lines after them are filed, never what's in the box already; "paste
+            // last" has all of it.
+            let rest = DotNet.trim(DotNet.split(toType, ["\n"]).dropFirst(partial.typedLines).joined(separator: "\n"))
+            if rest.isEmpty {
+                report(.warning, reason, heard)
+            } else {
+                try rescueDictation(rest, heard, .rest(reason))
+            }
+
+            lastTranscript = text
             return
         }
 

@@ -266,9 +266,9 @@ extension MacDesktop {
         }
     }
 
-    /// PasteTyper's refusals while a password is being typed, or when that can't be told.
+    /// PasteTyper's refusals while a password is being typed, or when that can't be told, also part way through.
     public func refusedForPassword(_ error: Error) -> Bool {
-        guard let failure = error as? PasteTyper.Failure else { return false }
+        guard let failure = TypingInterrupted.cause(error) as? PasteTyper.Failure else { return false }
         return failure == .secureInput || failure == .secureInputUnknown
     }
 

@@ -126,6 +126,28 @@ public struct TypingProbe {
     }
 }
 
+/// A typing with line breaks (`JarvisDesktop.typeText(_:newLineKeys:)`) failed after some of it went in: its first
+/// `typedLines` lines did (with the line breaks between them), the rest didn't. A typing that fails before anything
+/// goes out throws its error as it is. Its message is the failure's.
+public struct TypingInterrupted: Error, LocalizedError {
+    public var typedLines: Int
+    public var failure: Error
+
+    public init(typedLines: Int, failure: Error) {
+        self.typedLines = typedLines
+        self.failure = failure
+    }
+
+    public var errorDescription: String? {
+        (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
+    }
+
+    /// The error that stopped a typing, whether some of it went in or not.
+    public static func cause(_ error: Error) -> Error {
+        (error as? TypingInterrupted)?.failure ?? error
+    }
+}
+
 /// How a window is shown.
 public enum WindowShow: Sendable {
     case normal
@@ -193,7 +215,8 @@ public protocol JarvisDesktop: AnyObject {
     /// Types `text`, pressing `newLineKeys` for each line break. Every typing with line breaks comes here, and the "new
     /// line" command too, so a desktop can refuse a whole typing, its line breaks included (the Mac's does while secure
     /// input is on); keys asked for by name stay with `pressKeys`. Default: `typeText` for each line's text and
-    /// `pressKeys` for each line break, in order, as the C# does.
+    /// `pressKeys` for each line break, in order, as the C# does. A failure after some of it went in throws
+    /// `TypingInterrupted` with the lines that did (each `typeText` of a line goes in whole or not at all).
     func typeText(_ text: String, newLineKeys: String) throws
 
     /// Presses a chord such as "Shift+Enter" or one from a `ShortcutKeys`.
@@ -310,13 +333,21 @@ public protocol JarvisDesktop: AnyObject {
 
 extension JarvisDesktop {
     public func typeText(_ text: String, newLineKeys: String) throws {
+        var wentOut = false
         for (i, line) in DotNet.split(text, ["\n"]).enumerated() {
-            if i > 0 {
-                try pressKeys(newLineKeys)
-            }
+            do {
+                if i > 0 {
+                    try pressKeys(newLineKeys)
+                    wentOut = true
+                }
 
-            if !line.isEmpty {
-                try typeText(line)
+                if !line.isEmpty {
+                    try typeText(line)
+                    wentOut = true
+                }
+            } catch {
+                guard wentOut else { throw error }
+                throw TypingInterrupted(typedLines: i, failure: error)
             }
         }
     }

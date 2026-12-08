@@ -15,6 +15,9 @@ private final class LiveDesktop: JarvisDesktop {
     var focused = true
     var refuses: Error?
     var probe: TypingProbe?
+
+    /// A typing with more lines than this fails after that many went in, as the Mac's does (`TypingInterrupted`).
+    var failsAfterLines: Int?
     var brainPlatform: BrainPlatform { .mac }
 
     func typingProbe() -> TypingProbe? { probe }
@@ -55,12 +58,22 @@ private final class LiveDesktop: JarvisDesktop {
             throw refuses
         }
 
+        let lines = text.components(separatedBy: "\n")
+        if let failsAfterLines, lines.count > failsAfterLines {
+            actions.append("lines(\(newLineKeys)):" + lines.prefix(failsAfterLines).joined(separator: "\n"))
+            throw TypingInterrupted(typedLines: failsAfterLines, failure: KeysGone())
+        }
+
         actions.append("lines(\(newLineKeys)):\(text)")
     }
 
     func pressKeys(_ chord: String) throws { actions.append("keys:\(chord)") }
 
     func backspace(_ count: Int) throws { actions.append("backspace:\(count)") }
+}
+
+private struct KeysGone: LocalizedError {
+    var errorDescription: String? { "The keys couldn't be sent." }
 }
 
 private struct SecureInputOn: LocalizedError {
@@ -289,6 +302,57 @@ final class LiveDictationTests: XCTestCase {
             "You moved to another window or text box, so typing stopped there. I saved the rest to your Inbox: "
                 + "“The demo needs subtitles. And a shorter intro”.")
         XCTAssertEqual(controller.lastTranscript, "Hello there. The demo needs subtitles. And a shorter intro.")
+    }
+
+    /// The final phrases don't begin with those typed (the first one rewritten, against `LiveTyping`'s contract, which
+    /// the controller keeps by spelling each phrase once: so it's rewritten in place here): only the phrase after the
+    /// typed ones is filed, never the typed ones again. With none after them, nothing is filed and the text is kept to
+    /// copy.
+    func testChangedPhrasesFileOnlyThePhrasesNotTyped() throws {
+        let board = try BoardStore(path: nil)
+        let (desktop, controller) = make(board: board)
+        let live = try XCTUnwrap(try controller.startLiveDictation())
+        let said = ["Hello there.", "The demo needs subtitles.", "And a shorter intro."]
+        _ = try controller.updateLiveDictation(live, phrases: said, partial: "")
+        XCTAssertEqual(desktop.actions, ["lines(Shift+Enter):Hello there. The demo needs subtitles."])
+
+        live.spelled[0] = "Hi there."
+        XCTAssertTrue(try controller.finishLiveDictation(live, phrases: said))
+        XCTAssertTrue(live.typing.phrasesChanged)
+        XCTAssertEqual(desktop.actions.count, 1, "nothing more is typed")
+        XCTAssertEqual(board.items.map(\.text), ["And a shorter intro"])
+        XCTAssertEqual(
+            statuses.last?.message,
+            "The words changed after some were typed. I saved the rest to your Inbox: “And a shorter intro”.")
+
+        let (other, again) = make(board: board)
+        let second = try XCTUnwrap(try again.startLiveDictation())
+        _ = try again.updateLiveDictation(second, phrases: Array(said.prefix(3)), partial: "")
+        XCTAssertEqual(other.actions.count, 1)
+        second.spelled[0] = "Hi there."
+        second.spelled.removeLast()
+        XCTAssertTrue(try again.finishLiveDictation(second, phrases: Array(said.prefix(2))))
+        XCTAssertEqual(board.items.count, 1, "nothing after the typed phrases: nothing filed")
+        XCTAssertEqual(again.untypedText, "Hi there. The demo needs subtitles.")
+    }
+
+    /// A piece whose first lines went in before typing failed: only the lines after them are filed, and the dictation
+    /// counts as typed (it isn't typed again from the whole recording).
+    func testAPieceThatFailsPartWayFilesOnlyItsLinesNotTyped() throws {
+        let board = try BoardStore(path: nil)
+        let (desktop, controller) = make(board: board)
+        let live = try XCTUnwrap(try controller.startLiveDictation())
+        desktop.failsAfterLines = 1
+        let said = ["Hello there.", "New line.", "See you soon.", "Bye."]
+        _ = try controller.updateLiveDictation(live, phrases: said, partial: "")
+        XCTAssertTrue(live.typedAny, String(describing: desktop.actions))
+        XCTAssertTrue(try controller.finishLiveDictation(live, phrases: said))
+        XCTAssertEqual(board.items.count, 1)
+        let filed = try XCTUnwrap(board.items.first?.text)
+        XCTAssertFalse(filed.contains("Hello"), filed)
+        XCTAssertTrue(filed.contains("See you soon"), filed)
+        XCTAssertEqual(
+            statuses.last?.message.hasPrefix("The keys couldn't be sent. I saved the rest to your Inbox"), true)
     }
 
     /// Typing refused because a password is being typed: nothing is filed (kept to copy, as before); Esc files

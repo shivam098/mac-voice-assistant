@@ -165,9 +165,12 @@ This page records the Mac decisions made since, the shape of the code, and the o
     can't be read (a custom view, a window) is typed into as before and never filed, so nothing is saved twice; "paste
     last" has it.
   - The final pass heard nothing, or found no speech, but the live preview showed words: those are typed instead.
-  - Typing threw (no permission to send keys, the pasteboard): the dictation is filed and the reason said.
+  - Typing threw (no permission to send keys, the pasteboard): the dictation is filed and the reason said. A typing
+    goes line by line, so one that fails after its first lines went in says how many (`TypingInterrupted`), and only
+    the lines after them are filed; "paste last" has all of it.
   - Type as I speak: no text box when it starts means nothing is typed as it's spoken (the end files it), and the
-    words that couldn't be typed after it stopped go to the Inbox as one note.
+    words that couldn't be typed after it stopped go to the Inbox as one note: never words already typed (when the
+    phrases changed after some were typed, only the phrases after those; with none, it's kept to copy as before).
 - **"Hey Jarvis" and commands** start on whisper.cpp with the same `small.en` model and Silero filter as Windows, so the
   command measurements in
   [BENCHMARKS.md](https://github.com/shivam098/windows-voice-assistant/blob/main/docs/BENCHMARKS.md) carry over.

@@ -158,8 +158,14 @@ extension InteractionController {
 
         var rest = live.typing.finish(all)
         var text = live.typing.finalText
+
+        // The phrases given before changed, so nothing more is typed: what may be filed is only the phrases after
+        // those already typed (never typed text again); without a board the whole final text is kept to copy.
+        var changedRest: String?
         if live.typing.phrasesChanged {
             live.stopped = live.stopped ?? .changed
+            let after = Array(all.dropFirst(live.typing.typedPhrases))
+            changedRest = DotNet.trim(live.untyped + " " + formatter.format(LiveText.join(after, "")))
             live.untyped = text
         }
 
@@ -198,9 +204,10 @@ extension InteractionController {
                 why = nil
             }
 
-            if let why, !untyped.isEmpty, board != nil, !live.passwordRefused {
+            let toFile = changedRest ?? untyped
+            if let why, !toFile.isEmpty, board != nil, !live.passwordRefused {
                 // The safety net: the words that didn't go in go on the idea board, as one note.
-                try rescueDictation(untyped, heard, .rest(why))
+                try rescueDictation(toFile, heard, .rest(why))
                 lastTranscript = text
             } else if let why {
                 if !untyped.isEmpty {
@@ -257,8 +264,21 @@ extension InteractionController {
             live.typed += text
         } catch {
             live.stopped = .refused(Self.typingRefusal(error))
-            live.passwordRefused = desktop.refusedForPassword(error)
-            live.untyped += piece
+            live.passwordRefused = desktop.refusedForPassword(TypingInterrupted.cause(error))
+            guard let partial = error as? TypingInterrupted else {
+                live.untyped += piece
+                return
+            }
+
+            // Its first lines went in: only the lines after them are left.
+            let lines = DotNet.split(text, ["\n"])
+            if !live.typedAny {
+                forgetPhrases()
+                typedTail = nil
+            }
+
+            live.typed += lines.prefix(partial.typedLines).joined(separator: "\n") + "\n"
+            live.untyped += lines.dropFirst(partial.typedLines).joined(separator: "\n")
         }
     }
 

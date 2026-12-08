@@ -34,6 +34,9 @@ private final class TypingDesktop: JarvisDesktop {
     var landed: Bool?
     var landedAsked = 0
     var typingFailure: Error?
+
+    /// Typing fails from this line's text on (0: the first), the lines before it typed.
+    var failsFromLine: Int?
     var brainPlatform: BrainPlatform { .windows }
 
     func typingProbe() -> TypingProbe? { probe }
@@ -64,6 +67,10 @@ private final class TypingDesktop: JarvisDesktop {
     func typeText(_ text: String) throws {
         if let typingFailure {
             throw typingFailure
+        }
+
+        if let failsFromLine, typed.count >= failsFromLine {
+            throw MayNotType()
         }
 
         typed.append(text)
@@ -407,6 +414,27 @@ final class BoardVoiceTests: XCTestCase {
         try plain.controller.insertDictation("The demo went well.")
         XCTAssertEqual(plain.board.entries.first?.extras.stage, .inbox)
         XCTAssertEqual(plain.board.entries.first?.item.list, .ideas)
+    }
+
+    /// A typing that fails after its first lines went in (the default `typeText(_:newLineKeys:)` says how many) files
+    /// only the lines after them, never what's in the box already; "paste last" has all of it.
+    func testATypingThatFailsPartWayFilesOnlyTheRest() throws {
+        desktop.failsFromLine = 1
+        try controller.insertDictation("Buy milk new line call the plumber about the leak")
+        XCTAssertEqual(desktop.typed.count, 1)
+        let typedLine = try XCTUnwrap(desktop.typed.first)
+        XCTAssertEqual(board.items.count, 1)
+        let note = try XCTUnwrap(board.entries.first)
+        XCTAssertFalse(note.item.text.contains(DotNet.trimEnd(typedLine, ["."])), note.item.text)
+        XCTAssertTrue(note.item.text.lowercased().contains("plumber"), note.item.text)
+        XCTAssertEqual(note.extras.stage, .inbox)
+        XCTAssertEqual(note.extras.source, .dictation)
+        XCTAssertEqual(
+            statuses.last?.message.hasPrefix(
+                "Voice Assistant may not type: it needs the Accessibility permission. I saved the rest to your Inbox"),
+            true, statuses.last?.message ?? "")
+        XCTAssertEqual(controller.lastTranscript?.contains(typedLine), true)
+        XCTAssertEqual(controller.lastTranscript?.contains("plumber"), true)
     }
 
     /// A password box is refused and nothing is saved anywhere; nor is a dictation refused because a password is
