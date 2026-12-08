@@ -105,6 +105,7 @@ extension AssistantHost {
         let serial = liveSerial
         livePhrases.value = ([], 0)
         previewWords.value = 0
+        previewText.value = ""
         if settings.liveTyping && capturePractice.value == nil, let model = captureModel,
            model !== accurateModel.value {
             liveDictation = try? controller.startLiveDictation()
@@ -183,21 +184,38 @@ extension AssistantHost {
 
         // Nothing was typed while it was spoken: the whole recording is heard again, as for any dictation.
         session?.close()
+        let previewed = previewText.value
+        let previewHeard = Self.wordCount(previewed)
+        let practice = capturePractice.value
         guard let pieces = try await transcribePieces(audio, model) else {
             Log.info("dictation result: no speech found audio=\(audio.count * 1000 / Self.sampleRate)ms "
-                + "preview-words=\(previewWords.value)")
-            report(.info, "I didn't hear any speech.")
+                + "preview-words=\(previewWords.value)"
+                + (practice == nil && previewHeard > 0 ? " (typing the preview's \(previewHeard) words)" : ""))
+            guard practice == nil, previewHeard > 0 else {
+                report(.info, "I didn't hear any speech.")
+                return
+            }
+
+            try await typeOrRewrite(previewed)
+            correctionCheckAt.value = parts.clock() + Self.correctionCheckDelay
             return
         }
 
-        let text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
+        var text = pieces.filter { !$0.isEmpty }.joined(separator: " ")
         let words = Self.wordCount(TranscriptText.clean(text))
         let shown = previewWords.value
+        let usesPreview = words == 0 && practice == nil && previewHeard > 0
         Log.info("dictation result: words=\(words) preview-words=\(shown)"
-            + (words == 0 ? " (nothing to type)" : words < shown ? " (fewer than the preview)" : ""))
-        if let box = capturePractice.value {
+            + (usesPreview ? " (typing the preview's \(previewHeard) words)" : words == 0 ? " (nothing to type)"
+                : words < shown ? " (fewer than the preview)" : ""))
+        if let box = practice {
             try practiceDictation(text, box)
             return
+        }
+
+        if usesPreview {
+            // The final pass heard nothing, but the preview showed words: they're typed (or filed) rather than lost.
+            text = previewed
         }
 
         if try await rewroteDictation(text) {
@@ -253,6 +271,7 @@ extension AssistantHost {
                 let phrases = session.finished.map { TranscriptText.clean($0) }.filter { !$0.isEmpty }
                 let partial = TranscriptText.clean(session.partial)
                 livePhrases.value = (phrases, session.acceptedSamples)
+                notePreview(Self.joined(phrases, partial))
                 if !Task.isCancelled {
                     enqueue { [self] in try typeLive(serial, phrases, partial) }
                 }
@@ -515,6 +534,7 @@ extension AssistantHost {
                     let phrases = preview.phrases
                     let partial = preview.tentative
                     livePhrases.value = (phrases, preview.committedSamples)
+                    notePreview(Self.joined(phrases, partial))
                     if !Task.isCancelled {
                         enqueue { [self] in try typeLive(serial, phrases, partial) }
                     }
@@ -526,6 +546,7 @@ extension AssistantHost {
                 if !Task.isCancelled && formatted != shown {
                     shown = formatted
                     previewWords.value = Self.wordCount(formatted)
+                    notePreview(text)
                     raise(dictationPreview, formatted)
                     capturePractice.value?.showLive(formatted.isEmpty ? nil : formatted)
                 }
@@ -656,6 +677,19 @@ extension AssistantHost {
     var vocabularyPrompt: String? {
         let words = settings.dictationVocabulary.map { DotNet.trim($0) }.filter { !$0.isEmpty }.prefix(40)
         return words.isEmpty ? nil : words.joined(separator: ", ")
+    }
+
+    /// Keeps what the preview heard, unless it's nothing: words it showed are typed even if a later pass, or the final
+    /// one, hears none.
+    func notePreview(_ heard: String) {
+        if !DotNet.isNullOrWhiteSpace(heard) {
+            previewText.value = heard
+        }
+    }
+
+    /// The phrases and the words being said after them, one space apart.
+    static func joined(_ phrases: [String], _ partial: String) -> String {
+        (phrases + [partial]).filter { !DotNet.isNullOrWhiteSpace($0) }.joined(separator: " ")
     }
 
     /// Words in `text`, for the log's counts.

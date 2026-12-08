@@ -106,6 +106,26 @@ public enum AssistantFieldCheck: Sendable {
     case notText
 }
 
+/// The focused element as a dictation is about to be typed into it (`JarvisDesktop.typingProbe`), so whether the text
+/// went in can be told after (`JarvisDesktop.typingLanded`).
+public struct TypingProbe {
+    /// The element, to tell it still has the focus.
+    public var element: AnyObject?
+
+    /// It positively takes typed text (an editable box, or a terminal's text): typing there isn't checked.
+    public var confirmed: Bool
+
+    /// Its text, length and selection in a form only the desktop reads; nil when they can't be read, and then whether
+    /// the text went in can't be told.
+    public var fingerprint: String?
+
+    public init(element: AnyObject?, confirmed: Bool, fingerprint: String?) {
+        self.element = element
+        self.confirmed = confirmed
+        self.fingerprint = fingerprint
+    }
+}
+
 /// How a window is shown.
 public enum WindowShow: Sendable {
     case normal
@@ -200,6 +220,19 @@ public protocol JarvisDesktop: AnyObject {
 
     /// Whether `box` (from `focusedBox`) has the focus now; nil when that can't be told in time. Default: nil.
     func isStillFocused(_ box: AnyObject) -> Bool?
+
+    /// The focused element, read just before a dictation is typed; nil when nothing has the focus, for a password box,
+    /// or when it can't be read in time. Default: nil (nothing is checked after typing).
+    func typingProbe() -> TypingProbe?
+
+    /// After typing at `before`'s element: true when its text changed, false when it can still be read and stayed the
+    /// same (after a short wait for the app to take the text in), nil when that can't be told (no fingerprint, the
+    /// focus moved, or no answer). Default: nil.
+    func typingLanded(_ before: TypingProbe) -> Bool?
+
+    /// What a typing threw means a password is being typed (secure input): the text is then kept nowhere. Default:
+    /// false.
+    func refusedForPassword(_ error: Error) -> Bool
 
     /// Presses the chord `count` times (arrow keys for edits). Default: `pressKeys`, `count` times.
     func pressKeysRepeated(_ chord: String, _ count: Int) throws
@@ -297,6 +330,12 @@ extension JarvisDesktop {
     public func focusedBox() -> AnyObject? { nil }
 
     public func isStillFocused(_ box: AnyObject) -> Bool? { nil }
+
+    public func typingProbe() -> TypingProbe? { nil }
+
+    public func typingLanded(_ before: TypingProbe) -> Bool? { nil }
+
+    public func refusedForPassword(_ error: Error) -> Bool { false }
 
     public func pressKeysRepeated(_ chord: String, _ count: Int) throws {
         for _ in 0..<max(0, count) {

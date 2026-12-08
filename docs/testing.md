@@ -276,6 +276,9 @@ the dictation engine in much more depth (microphones, keyboard layouts, the clip
 
 - [ ] **Tap Fn, say "add to my ideas, a voice game for kids", and tap Fn.** It goes on the Idea board instead of being
   typed, and the pill says so.
+- [ ] **The safety net: dictate with Finder's file list, the App Store, a Brave page with no box clicked, and VS Code
+  with its file tree focused in front.** Each dictation goes to the Inbox ("No text box, so I saved it to your Inbox:
+  …"); in TextEdit and Terminal it's typed, and nothing goes on the board.
 - [ ] **"Hey Jarvis, add renew passport to my to-do list", and "Hey Jarvis, note down that the demo needs
   subtitles".** The first is on the To-do list, the second in Ideas.
 - [ ] **"Hey Jarvis, show my ideas", and "show my reminders".** The window opens on the board, and that list's outline

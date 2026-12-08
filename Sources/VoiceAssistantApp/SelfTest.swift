@@ -261,6 +261,10 @@ public enum SelfTest {
             // The app only: window titles can hold the names of the user's documents and pages.
             let front = try await onQueue(host, "") { host.parts.desktop.foregroundWindow()?.processName ?? "" }
             output.add("   foreground: \(front)")
+        } else if line == "field" {
+            // What the dictation safety net sees: the focus check and the typing probe, never the text.
+            let seen = try await onQueue(host, "") { fieldLine(host.parts.desktop) }
+            output.add("   field: \(seen)")
         } else if line == "braindownload" {
             // Downloads what's missing of the AI brain (resuming) and waits; records only whether it worked: its files
             // are all here and the download didn't fail. A model that downloaded but couldn't start did download.
@@ -379,6 +383,17 @@ public enum SelfTest {
     /// The text after a line's command, trimmed.
     private static func rest(_ line: String, _ command: String) -> String {
         DotNet.trim(String(line.dropFirst(command.count)))
+    }
+
+    /// `field`'s line: what `checkFocusedField` says (`notText`, `safe`…), then whether the focused element positively
+    /// takes text (`confirmed`), or not and whether its text can be read, which says if a dictation there is checked
+    /// after typing (`unconfirmed readable`); `none` when nothing is focused, or for a password box.
+    static func fieldLine(_ desktop: JarvisDesktop) -> String {
+        let check = desktop.checkFocusedField()
+        let probe = desktop.typingProbe().map { probe in
+            probe.confirmed ? "confirmed" : probe.fingerprint == nil ? "unconfirmed unreadable" : "unconfirmed readable"
+        }
+        return "\(check) probe=\(probe ?? "none")"
     }
 
     /// A whole number, as C#'s `int.Parse` reads it.

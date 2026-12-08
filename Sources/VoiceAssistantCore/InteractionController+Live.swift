@@ -47,8 +47,11 @@ public final class LiveDictation {
     /// What went into the box, in order: the joining space, a chat message's held full stop, the pieces.
     var typed = ""
 
-    /// Pieces that couldn't be typed after it stopped, kept to copy.
+    /// Pieces that couldn't be typed after it stopped, filed on the idea board (else kept to copy).
     var untyped = ""
+
+    /// Typing stopped because a password is being typed: what's left isn't filed on the idea board.
+    var passwordRefused = false
 
     init(
         window: WindowInfo, focus: AnyObject?, box: DictationTarget, target: DictationTarget, resumes: Bool,
@@ -72,9 +75,10 @@ public final class LiveDictation {
 
 extension InteractionController {
     /// Starts a dictation that's typed into the focused box as it's spoken, phrase by phrase. Nil when it's typed at
-    /// the end, as any dictation: there's no window or box to type into, or no box can be read, it's a password box,
-    /// a code editor or terminal ("camel case" can run across phrases), or text is selected (the dictation may say how
-    /// to rewrite it).
+    /// the end, as any dictation: there's no window or box to type into (the end files it on the idea board), or no
+    /// box can be read, it's a password box, a code editor or terminal ("camel case" can run across phrases), text is
+    /// selected (the dictation may say how to rewrite it), or, with the idea board, the focus isn't positively a text
+    /// box but its text can be read (the end checks whether the text went in, and files it if it didn't).
     public func startLiveDictation() throws -> LiveDictation? {
         guard beginCall("startLiveDictation") else { throw ControllerBusy(call: "startLiveDictation") }
         defer { calls.leave() }
@@ -91,6 +95,10 @@ extension InteractionController {
         }
 
         guard let box = desktop.dictationTarget(), !box.code else { return nil }
+        if board != nil, let probe = desktop.typingProbe(), !probe.confirmed, probe.fingerprint != nil {
+            return nil
+        }
+
         var target = box
         let resumes = resumesChatMessage(box)
         if resumes, let before = box.textBefore {
@@ -133,9 +141,9 @@ extension InteractionController {
     /// The dictation is over: `phrases` are all of it, those given before and then the rest. False when none of it
     /// was typed while it was spoken: it's then typed as any dictation is (`insertDictation`). Else types the rest into
     /// the same box (a chat message without its final full stop), keeps it in History and for "paste last", and says
-    /// what happened; what couldn't be typed is kept to copy. With `endsSentence` (a streaming model's phrases, which
-    /// a pause may cut after a comma or nothing), the last phrase with words ends a sentence: it's never typed before
-    /// the end.
+    /// what happened; what couldn't be typed goes on the idea board as one note (without a board, or while a password
+    /// is being typed, it's kept to copy instead). With `endsSentence` (a streaming model's phrases, which a pause may
+    /// cut after a comma or nothing), the last phrase with words ends a sentence: it's never typed before the end.
     public func finishLiveDictation(_ live: LiveDictation, phrases: [String], endsSentence: Bool = false) throws
         -> Bool {
         guard live.typedAny else { return false }
@@ -178,21 +186,30 @@ extension InteractionController {
 
         if let stop = live.stopped {
             let untyped = DotNet.trim(live.untyped)
-            if !untyped.isEmpty {
-                keepUntyped(untyped)
-            }
-
-            let place = desktop.brainPlatform.keptTextPlace
-            let kept = untyped.isEmpty ? "" : " The rest is in \(place) to copy."
+            let why: String?
             switch stop {
             case .movedAway:
-                report(.warning, "You moved to another window or text box, so typing stopped there.\(kept)", heard)
+                why = "You moved to another window or text box, so typing stopped there."
             case .refused(let reason):
-                report(.warning, "\(reason)\(kept)", heard)
+                why = reason
             case .changed:
-                report(.warning, "The words changed after some were typed.\(kept)", heard)
+                why = "The words changed after some were typed."
             case .cancelled:
-                break
+                why = nil
+            }
+
+            if let why, !untyped.isEmpty, board != nil, !live.passwordRefused {
+                // The safety net: the words that didn't go in go on the idea board, as one note.
+                try rescueDictation(untyped, heard, .rest(why))
+                lastTranscript = text
+            } else if let why {
+                if !untyped.isEmpty {
+                    keepUntyped(untyped)
+                }
+
+                let place = desktop.brainPlatform.keptTextPlace
+                let kept = untyped.isEmpty ? "" : " The rest is in \(place) to copy."
+                report(.warning, "\(why)\(kept)", heard)
             }
         } else {
             report(.success, "Typed.", heard)
@@ -240,6 +257,7 @@ extension InteractionController {
             live.typed += text
         } catch {
             live.stopped = .refused(Self.typingRefusal(error))
+            live.passwordRefused = desktop.refusedForPassword(error)
             live.untyped += piece
         }
     }

@@ -540,6 +540,32 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// Safety net, gap 3: the final pass hears nothing (or finds no speech), but the preview showed words: they're
+    /// typed, as any dictation is, rather than dropped.
+    func testThePreviewsWordsAreTypedWhenTheFinalPassHearsNothing() async throws {
+        for noSpeech in [false, true] {
+            let rig = HostRig()
+            _ = await rig.startListening()
+            rig.speech.english.always = "hello there"
+            rig.host.beginDictationCapture(1)
+            _ = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+            rig.microphone.feed(TestAudio.tone(1))
+
+            let expected = DictationFormatter(HostRig.settings().dictationOptions).format("hello there")
+            let shown = await eventually { rig.log.previews.contains(expected) }
+            XCTAssertTrue(shown)
+
+            rig.speech.english.always = ""
+            rig.speech.detector.findsSpeech = !noSpeech
+            rig.host.endDictationCapture(cancel: false)
+            let typed = await eventually { rig.desktop.typed == [expected] }
+            try await rig.settle()
+            XCTAssertTrue(typed, "no speech: \(noSpeech)")
+            XCTAssertFalse(rig.log.messages.contains("I didn't hear any speech."))
+            await rig.close()
+        }
+    }
+
     func testHindiAndEnglishLoadsItsModelAndTypesWithIt() async throws {
         var settings = HostRig.settings()
         settings.livePreview = false
