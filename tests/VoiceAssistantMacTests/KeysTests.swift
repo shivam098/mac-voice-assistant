@@ -255,6 +255,44 @@ final class TypingTests: XCTestCase {
         XCTAssertEqual("copied", rig.pasteboard.text)
     }
 
+    /// A typing that fails after a line went in says how many did (`TypingInterrupted`); one that fails before anything
+    /// went out throws PasteTyper's failure as it is.
+    func testATypingThatFailsPartWaySaysHowManyLinesWentIn() {
+        let rig = Rig()
+        rig.keys.onPost = { [unowned rig] chord in
+            if chord == rig.keys.pasteChord {
+                rig.keys.failure = PasteTyper.Failure.keysUnavailable
+            }
+        }
+
+        XCTAssertThrowsError(try rig.desktop.typeText("Hi\nthere\nyou", newLineKeys: "Enter")) { error in
+            let partial = error as? TypingInterrupted
+            XCTAssertEqual(partial?.typedLines, 1, "the new-line keys after the first line failed")
+            XCTAssertEqual(partial?.failure as? PasteTyper.Failure, .keysUnavailable)
+            XCTAssertTrue(rig.desktop.refusedForPassword(error) == false)
+        }
+
+        XCTAssertEqual(rig.pasteboard.writes, ["Hi"])
+
+        let nothing = Rig()
+        nothing.keys.failure = PasteTyper.Failure.notAllowed
+        XCTAssertThrowsError(try nothing.desktop.typeText("\nHi\nthere", newLineKeys: "Enter")) { error in
+            XCTAssertEqual(error as? PasteTyper.Failure, .notAllowed)
+        }
+
+        let secure = Rig()
+        secure.keys.onPost = { [unowned secure] chord in
+            if chord == secure.keys.pasteChord {
+                secure.keys.secureInput = .on
+            }
+        }
+
+        XCTAssertThrowsError(try secure.desktop.typeText("Hi\nthere", newLineKeys: "Enter")) { error in
+            XCTAssertTrue(error is TypingInterrupted)
+            XCTAssertTrue(secure.desktop.refusedForPassword(error), "secure input part way is still a password case")
+        }
+    }
+
     /// New-line keys outside the Mac's grammar: nothing goes out.
     func testUnknownNewLineKeysTypeNothing() {
         let rig = Rig()

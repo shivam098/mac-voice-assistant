@@ -139,13 +139,38 @@ This page records the Mac decisions made since, the shape of the code, and the o
     still change it. Nothing typed is ever taken back; lists and emails are typed whole at the end. The bubble shows
     the words not typed yet.
   - The text goes only into the box the dictation started in (same window, same focused element). If the focus
-    moves, or typing fails, nothing more is typed and the rest is kept for "Copy the untyped text". Esc and pausing
-    stop it; what's typed stays.
+    moves, or typing fails, nothing more is typed and the rest goes to the Inbox as one note (the safety net, below;
+    kept for "Copy the untyped text" without a board or while a password is being typed). Esc and pausing stop it;
+    what's typed stays.
   - It's typed at the end, as before, when text is selected (it may be a rewrite instruction), when it starts the way
     a request to the idea board does (add, put, save, write, note or jot), in code editors and terminals (code
     casing runs across phrases), when the box can't be read, in the guide's practice boxes, and with the accurate
-    Hindi + English model (its preview runs on the fast one). A dictation with nothing typed while it was spoken ends
+    Hindi + English model (its preview runs on the fast one), and where the focus isn't positively a text box but its
+    text can be read (the end checks whether it went in). A dictation with nothing typed while it was spoken ends
     exactly as before, from the whole recording.
+- **The safety net:** a dictation the dictation key can't put into a text box goes to the idea board's Inbox (source
+  dictation, its words kept, so the board's AI suggests what it is; "remind me …" and a named list are honoured as
+  ever), and the pill says so ("No text box, so I saved it to your Inbox: …"). Password boxes are still refused, and a
+  dictation refused because a password is being typed (secure input) isn't filed; "paste last", the practice boxes and
+  rewrites are unchanged. It covers:
+  - Nothing that takes text has the focus (`AssistantFieldCheck.notText`). An app built on Chromium (Electron apps,
+    browsers) says nothing has the focus until it's asked to describe its pages: `checkFocusedField` asks it
+    (`wake`: AXManualAccessibility or AXEnhancedUserInterface) and checks again for up to 2.5 s; once its window is
+    described, nothing focused, or the focus on its window or a pane that takes no text, is no text box. Elsewhere
+    the focus on a window still gets the text (some terminals draw their own).
+  - Typed, but it didn't go in: where the focus isn't positively a text box (an editable box, or a terminal's text:
+    Terminal's AXTextArea can't be set but its value, length and cursor can be read, measured) and its text can be
+    read, a fingerprint of it (length, selection, a hash of the value; never the text) is taken before typing and
+    watched for 0.6 s after (`typingProbe`, `typingLanded`); unchanged, the dictation is filed. A focus whose text
+    can't be read (a custom view, a window) is typed into as before and never filed, so nothing is saved twice; "paste
+    last" has it.
+  - The final pass heard nothing, or found no speech, but the live preview showed words: those are typed instead.
+  - Typing threw (no permission to send keys, the pasteboard): the dictation is filed and the reason said. A typing
+    goes line by line, so one that fails after its first lines went in says how many (`TypingInterrupted`), and only
+    the lines after them are filed; "paste last" has all of it.
+  - Type as I speak: no text box when it starts means nothing is typed as it's spoken (the end files it), and the
+    words that couldn't be typed after it stopped go to the Inbox as one note: never words already typed (when the
+    phrases changed after some were typed, only the phrases after those; with none, it's kept to copy as before).
 - **"Hey Jarvis" and commands** start on whisper.cpp with the same `small.en` model and Silero filter as Windows, so the
   command measurements in
   [BENCHMARKS.md](https://github.com/shivam098/windows-voice-assistant/blob/main/docs/BENCHMARKS.md) carry over.

@@ -146,4 +146,10 @@ enum AXRoles {
     /// role) and a label. Not a window: apps that draw their own text area (some terminals, VM consoles) leave the
     /// focus on their window while typing there works.
     static let readOnlyAreas: Set<String> = [AXName.webArea, kAXStaticTextRole]
+
+    /// A window and the panes that hold a page's parts: in an app built on Chromium, whose boxes are all described,
+    /// they take no text (`MacDesktop.pageFrame`).
+    static let pageFrames: Set<String> = [
+        kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXSplitGroupRole, kAXUnknownRole,
+    ]
 }

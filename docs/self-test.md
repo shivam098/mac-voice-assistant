@@ -60,6 +60,7 @@ lines starting `#` are skipped.
 | `wait <ms>` | Waits. |
 | `fg` | Records the bundle identifier of the app with the keyboard focus. |
 | `read` | Records the focused element's Accessibility role, its text's length and a hash of it, never the text. |
+| `field` | Records what the dictation safety net sees: the focus check (`safe`, `notText`, `unknown`, `password`) and whether the focused element positively takes text (`probe=confirmed`), or not and whether its text can be read (`probe=unconfirmed readable`: a dictation there is checked after typing); `probe=none` when nothing is focused. Never the text. |
 | `expect: <text>` | PASS when the focused element's text contains `<text>` (`\n` is a line break). |
 | `expectvalue: <text>` | PASS when the focused element's whole text, trailing white space aside, is `<text>` (`\n` is a line break). |
 | `expecttitle: <text>` | PASS when the front window's title contains `<text>`; the title isn't written. |
@@ -102,6 +103,7 @@ leaves what it did, and once more whole at the end.
 | `   choices shown: <n> at <x>,<y> <w>x<h>; …` | Number badges on the screen, never what they label. |
 | `   foreground: <bundle identifier>` | `fg`. |
 | `   focused: <role> len=<n> hash=<hex>` | `read` (below). |
+| `   field: <check> probe=<confirmed\|unconfirmed readable\|unconfirmed unreadable\|none>` | `field`. |
 | `   PASS: …` and `   FAIL: …` | A check, with lengths but never the text. |
 | `   clipboard fingerprint: formats=[…] textHash=<hex> len=<n>` | `clipboard`. |
 | `   brain download: ok` or `failed`, `   brain: <state>` | `braindownload` and `brainwait`. |

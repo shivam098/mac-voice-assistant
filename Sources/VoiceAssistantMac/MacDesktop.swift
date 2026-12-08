@@ -224,10 +224,33 @@ public final class MacDesktop: JarvisDesktop, @unchecked Sendable {
     /// password is being typed somewhere, or Terminal's Secure Keyboard Entry is on, nothing goes out, not even the
     /// new-line keys of a text that starts with a line break, and PasteTyper's `Failure.secureInput` comes through as
     /// it is. Keys asked for by name (`pressKeys`) still go out then, as on Windows.
+    ///
+    /// It goes line by line as `PasteTyper.type` does, so a failure after a line went in throws `TypingInterrupted`
+    /// with the lines that did. A line's paste that fails sends nothing of it: every failure of a paste comes before
+    /// its ⌘V goes out, and key typing's (the permission to post events, making the events) fail on its first key;
+    /// secure input turning on part way is a password case, which nothing files.
     public func typeText(_ text: String, newLineKeys: String) throws {
         let newLine = try presser.resolve(newLineKeys)
         useInsertMethod()
-        try typer.type(text, newLine: newLine)
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        var wentOut = false
+        for (index, line) in lines.enumerated() {
+            do {
+                if index > 0 {
+                    try typer.press(newLine)
+                    wentOut = true
+                }
+
+                if !line.isEmpty {
+                    try typer.paste(String(line))
+                    wentOut = true
+                }
+            } catch {
+                guard wentOut else { throw error }
+                throw TypingInterrupted(typedLines: index, failure: error)
+            }
+        }
     }
 
     /// The insertMethod setting, read before each typing: "Paste", or "Type" for key events.

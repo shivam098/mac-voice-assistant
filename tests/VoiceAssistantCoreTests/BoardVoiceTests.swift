@@ -16,12 +16,37 @@ private func indiaTime(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ min
 private let boardNow = indiaTime(2026, 11, 11, 14, 30)
 private let editor = windowRef(10, 1, "Notepad", "Untitled - Notepad")
 
-/// BoardVoiceTests.cs's desktop: it keeps what was typed.
+/// What typing throws while a password is being typed (secure input).
+private struct PasswordBeingTyped: Error {}
+
+/// What typing throws when this app may not type (no Accessibility permission).
+private struct MayNotType: LocalizedError {
+    var errorDescription: String? { "Voice Assistant may not type: it needs the Accessibility permission." }
+}
+
+/// BoardVoiceTests.cs's desktop: it keeps what was typed. For the safety net, the focused element as typing finds it
+/// (`probe`), whether typing changed its text (`landed`), and what typing throws.
 private final class TypingDesktop: JarvisDesktop {
     var typed: [String] = []
     var foreground: WindowInfo? = editor
     var field = AssistantFieldCheck.safe
+    var probe: TypingProbe?
+    var landed: Bool?
+    var landedAsked = 0
+    var typingFailure: Error?
+
+    /// Typing fails from this line's text on (0: the first), the lines before it typed.
+    var failsFromLine: Int?
     var brainPlatform: BrainPlatform { .windows }
+
+    func typingProbe() -> TypingProbe? { probe }
+
+    func typingLanded(_ before: TypingProbe) -> Bool? {
+        landedAsked += 1
+        return landed
+    }
+
+    func refusedForPassword(_ error: Error) -> Bool { error is PasswordBeingTyped }
 
     func foregroundWindow() -> WindowInfo? { foreground }
 
@@ -39,7 +64,17 @@ private final class TypingDesktop: JarvisDesktop {
 
     func focusedTextEndsWithNonWhitespace() -> Bool? { false }
 
-    func typeText(_ text: String) throws { typed.append(text) }
+    func typeText(_ text: String) throws {
+        if let typingFailure {
+            throw typingFailure
+        }
+
+        if let failsFromLine, typed.count >= failsFromLine {
+            throw MayNotType()
+        }
+
+        typed.append(text)
+    }
 
     func pressKeys(_ chord: String) throws {}
 
@@ -300,6 +335,135 @@ final class BoardVoiceTests: XCTestCase {
         let entry = try XCTUnwrap(board.entries.first)
         XCTAssertEqual(entry.extras.stage, .anytime)
         XCTAssertEqual(statuses.last?.message.hasPrefix("No text box, so I saved it. Reminder"), true)
+    }
+
+    // ---- the safety net: a dictation that doesn't go into a text box goes to the Inbox ----
+
+    private static let unconfirmed = TypingProbe(element: nil, confirmed: false, fingerprint: "15 15,0 42")
+
+    /// Gap 2: typed where the focus isn't positively a text box, and its text, which can be read, didn't change.
+    func testADictationThatDidntChangeAReadableElementGoesToTheInbox() throws {
+        desktop.probe = Self.unconfirmed
+        desktop.landed = false
+        try controller.insertDictation("A voice game where kids guess animal sounds.")
+        XCTAssertEqual(desktop.typed, ["A voice game where kids guess animal sounds."], "it was tried")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.item.list, .ideas)
+        XCTAssertEqual(entry.extras.stage, .inbox)
+        XCTAssertEqual(entry.extras.source, .dictation)
+        XCTAssertEqual(entry.extras.transcript, "A voice game where kids guess animal sounds.")
+        XCTAssertEqual(
+            statuses.last?.message,
+            "It didn't go into a text box, so I saved it to your Inbox: “A voice game where kids guess animal sounds”.")
+        XCTAssertEqual(controller.lastTranscript, "A voice game where kids guess animal sounds.")
+    }
+
+    /// Terminal and TextEdit (a box that positively takes text) aren't checked after typing; an element whose text
+    /// changed isn't filed either.
+    func testTypingIntoATerminalOrTextEditStillTypesAndIsntFiled() throws {
+        desktop.probe = TypingProbe(element: nil, confirmed: true, fingerprint: nil)
+        desktop.landed = false
+        try controller.insertDictation("Run the tests again.")
+        XCTAssertEqual(desktop.typed, ["Run the tests again."])
+        XCTAssertEqual(desktop.landedAsked, 0)
+        XCTAssertEqual(board.items.count, 0)
+        XCTAssertEqual(statuses.last?.message, "Typed.")
+
+        let changed = try makeFixture()
+        changed.desktop.probe = Self.unconfirmed
+        changed.desktop.landed = true
+        try changed.controller.insertDictation("Run the tests again.")
+        XCTAssertEqual(changed.desktop.typed, ["Run the tests again."])
+        XCTAssertEqual(changed.desktop.landedAsked, 1)
+        XCTAssertEqual(changed.board.items.count, 0)
+    }
+
+    /// A focus whose text can't be read (a custom view, a window) is typed into as before and never filed, so nothing
+    /// is saved twice; "paste last" still has it.
+    func testAnUnreadableElementIsntFiledAndPasteLastHasIt() throws {
+        for probe in [TypingProbe(element: nil, confirmed: false, fingerprint: nil), nil] {
+            let fixture = try makeFixture()
+            fixture.desktop.field = .unknown
+            fixture.desktop.probe = probe
+            try fixture.controller.insertDictation("Hello there.")
+            XCTAssertEqual(fixture.desktop.landedAsked, 0)
+            XCTAssertEqual(fixture.board.items.count, 0)
+            XCTAssertEqual(fixture.desktop.typed, ["Hello there."])
+
+            try fixture.controller.repeatLastTranscript()
+            XCTAssertEqual(fixture.desktop.typed, ["Hello there.", "Hello there."])
+            XCTAssertEqual(fixture.board.items.count, 0)
+        }
+    }
+
+    /// Gap 4: typing that fails (no permission to type) files the dictation and says why.
+    func testADictationThatCantBeTypedGoesToTheInbox() throws {
+        desktop.typingFailure = MayNotType()
+        try controller.insertDictation("Call the bank tomorrow at 11 am.")
+        let entry = try XCTUnwrap(board.entries.first)
+        XCTAssertEqual(entry.extras.stage, .inbox)
+        XCTAssertEqual(entry.extras.source, .dictation)
+        XCTAssertEqual(entry.item.due, indiaTime(2026, 11, 12, 11), "a task with a time is still a reminder")
+        XCTAssertEqual(
+            statuses.last?.message,
+            "Couldn't type it, so I saved it to your Inbox. Reminder set for Thu 12 Nov, 11:00 AM: “Call the bank”. "
+                + "Voice Assistant may not type: it needs the Accessibility permission.")
+
+        let plain = try makeFixture()
+        plain.desktop.typingFailure = MayNotType()
+        try plain.controller.insertDictation("The demo went well.")
+        XCTAssertEqual(plain.board.entries.first?.extras.stage, .inbox)
+        XCTAssertEqual(plain.board.entries.first?.item.list, .ideas)
+    }
+
+    /// A typing that fails after its first lines went in (the default `typeText(_:newLineKeys:)` says how many) files
+    /// only the lines after them, never what's in the box already; "paste last" has all of it.
+    func testATypingThatFailsPartWayFilesOnlyTheRest() throws {
+        desktop.failsFromLine = 1
+        try controller.insertDictation("Buy milk new line call the plumber about the leak")
+        XCTAssertEqual(desktop.typed.count, 1)
+        let typedLine = try XCTUnwrap(desktop.typed.first)
+        XCTAssertEqual(board.items.count, 1)
+        let note = try XCTUnwrap(board.entries.first)
+        XCTAssertFalse(note.item.text.contains(DotNet.trimEnd(typedLine, ["."])), note.item.text)
+        XCTAssertTrue(note.item.text.lowercased().contains("plumber"), note.item.text)
+        XCTAssertEqual(note.extras.stage, .inbox)
+        XCTAssertEqual(note.extras.source, .dictation)
+        XCTAssertEqual(
+            statuses.last?.message.hasPrefix(
+                "Voice Assistant may not type: it needs the Accessibility permission. I saved the rest to your Inbox"),
+            true, statuses.last?.message ?? "")
+        XCTAssertEqual(controller.lastTranscript?.contains(typedLine), true)
+        XCTAssertEqual(controller.lastTranscript?.contains("plumber"), true)
+    }
+
+    /// A password box is refused and nothing is saved anywhere; nor is a dictation refused because a password is
+    /// being typed (secure input), which fails as before.
+    func testAPasswordIsNeverFiled() throws {
+        desktop.field = .password
+        try controller.insertDictation("Hunter two.")
+        XCTAssertEqual(desktop.typed, [])
+        XCTAssertEqual(board.items.count, 0)
+        XCTAssertEqual(statuses.last?.kind, .warning)
+
+        let secure = try makeFixture()
+        secure.desktop.typingFailure = PasswordBeingTyped()
+        XCTAssertThrowsError(try secure.controller.insertDictation("Hunter two."))
+        XCTAssertEqual(secure.board.items.count, 0)
+        XCTAssertNil(secure.controller.lastTranscript)
+    }
+
+    /// Without the idea board nothing is checked or filed: typing fails as before.
+    func testWithoutABoardTheSafetyNetIsOff() throws {
+        controller.board = nil
+        desktop.probe = Self.unconfirmed
+        desktop.landed = false
+        try controller.insertDictation("Hello there.")
+        XCTAssertEqual(desktop.landedAsked, 0)
+        XCTAssertEqual(statuses.last?.message, "Typed.")
+
+        desktop.typingFailure = MayNotType()
+        XCTAssertThrowsError(try controller.insertDictation("Hello again."))
     }
 
     func testWithoutABoardNoWindowStillWarns() throws {

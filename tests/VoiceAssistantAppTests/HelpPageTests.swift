@@ -27,8 +27,8 @@ final class HelpPageTests: XCTestCase {
         XCTAssertEqual(
             help.sections.first?.lines,
             [
-                "Fn dictation with no text box in focus (desktop, a list) → saved to your Inbox: a task with a time → "
-                    + "Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
+                "Fn dictation with no text box in focus (desktop, a list, a page), or that doesn't go in → saved to "
+                    + "your Inbox: a task with a time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
                 "⌃⇧N (or Quick capture… in the menu bar) → type a note, a time like “tomorrow 5 pm” and Task / Idea / "
                     + "Brainstorm; ⏎ saves to your Inbox (or sets the reminder), ⌘⏎ to Today, Esc closes",
                 "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → “Reminder set for Thu 4 Dec, 5:00 PM”, and a "

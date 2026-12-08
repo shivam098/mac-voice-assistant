@@ -1112,12 +1112,67 @@ public final class InteractionController {
         }
     }
 
+    /// Why a dictation went on the idea board instead of into a box (the safety net), as its status line starts.
+    enum Rescue {
+        /// Nothing that takes text had the focus, or there was no window.
+        case noTextBox
+
+        /// It was typed, and the focused element's text, which can be read, didn't change.
+        case didntGoIn
+
+        /// Typing it failed, for this reason (a sentence).
+        case typingFailed(String)
+
+        /// Live typing stopped part way (this sentence says why); the rest was filed.
+        case rest(String)
+
+        var lead: String {
+            switch self {
+            case .noTextBox: return "No text box, so I saved it"
+            case .didntGoIn: return "It didn't go into a text box, so I saved it"
+            case .typingFailed: return "Couldn't type it, so I saved it"
+            case .rest(let why): return DotNet.trimEnd(why) + " I saved the rest"
+            }
+        }
+
+        /// After the status line: why typing failed.
+        var after: String {
+            if case .typingFailed(let reason) = self, !DotNet.isNullOrWhiteSpace(reason) {
+                return " " + DotNet.trim(reason)
+            }
+
+            return ""
+        }
+
+        var traced: String {
+            switch self {
+            case .noTextBox: return "no text box"
+            case .didntGoIn: return "didn't go in"
+            case .typingFailed: return "typing failed"
+            case .rest: return "rest of live typing"
+            }
+        }
+    }
+
+    /// The safety net: files a dictation that didn't go into a box on the idea board (`BoardGrammar.forDictation`: a
+    /// "remind me" or a named list is honoured, anything else waits in the Inbox, with its words) and says so. It's
+    /// kept for "paste last" too.
+    func rescueDictation(_ text: String, _ heard: String?, _ why: Rescue) throws {
+        guard let note = BoardGrammar.forDictation(text, now: boardNow(), timeZone: parser.boardTimeZone) else {
+            report(.info, "I didn't catch anything to save.", heard)
+            return
+        }
+
+        _ = try executeBoard(note, heard ?? text, rescued: why)
+        lastTranscript = text
+    }
+
     /// Adds to the idea board, opens it, or ticks an item off; says what happened. An add whose words named where it
     /// goes (`BoardIntent.triaged`: "add to my ideas …", "remind me … at 5") is filed there, already triaged; anything
     /// else ("note down …", dictation with no text box) goes to the Inbox. Either way the words heard are kept with it.
-    /// `noTextBox`: dictation filed because there was nowhere to type it (so `source` is dictation).
+    /// `rescued`: dictation filed because it didn't go into a box (so `source` is dictation), and why.
     func executeBoard(
-        _ intent: BoardIntent, _ heard: String, noTextBox: Bool = false, source: BoardSource = .voice
+        _ intent: BoardIntent, _ heard: String, rescued: Rescue? = nil, source: BoardSource = .voice
     ) throws -> Bool {
         guard let board else {
             report(.warning, "The idea board isn't available.", heard)
@@ -1132,28 +1187,29 @@ public final class InteractionController {
             // rather than popping up at once. A clock time said ("today at 9 am") is kept as said.
             let late = intent.due.map { $0 <= boardNow() && !BoardGrammar.hasClockTime(heard) } ?? false
             let capture = BoardCapture(
-                stage: late ? .today : inbox ? .inbox : .anytime, source: noTextBox ? .dictation : source,
+                stage: late ? .today : inbox ? .inbox : .anytime, source: rescued == nil ? source : .dictation,
                 transcript: heard)
             let item = try board.capture(list, intent.text, due: late ? nil : intent.due, as: capture)
             let timed = item.due == nil ? "" : " with time"
-            let filed = (inbox ? " to the inbox" : "") + (noTextBox ? " (no text box)" : "")
+            let filed = (inbox ? " to the inbox" : "") + (rescued.map { " (\($0.traced))" } ?? "")
             trace("board add \(list.rawValue)\(timed)\(filed)")
             let quoted = "“\(Self.short(item.text, 50))”."
-            let message: String
+            let lead = rescued?.lead
+            var message: String
             if let due = item.due {
-                let lead = noTextBox ? "No text box, so I saved it\(inbox ? " to your Inbox" : ""). " : ""
-                message = lead + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
+                let saved = lead.map { $0 + (inbox ? " to your Inbox" : "") + ". " } ?? ""
+                message = saved + Self.readBack(due, boardNow(), parser.boardTimeZone) + ": " + quoted
             } else if late, let passed = intent.due {
-                message = (noTextBox ? "No text box, so I saved it. " : "") + "Saved to Today with no time ("
+                message = lead.map { $0 + ". " } ?? ""
+                message += "Saved to Today with no time ("
                     + Self.invariantDate(passed, "h:mm a", parser.boardTimeZone) + " has passed): " + quoted
             } else if inbox {
-                message = (noTextBox ? "No text box, so I saved it to your Inbox: " : "Saved to your Inbox: ") + quoted
+                message = (lead.map { $0 + " to your Inbox: " } ?? "Saved to your Inbox: ") + quoted
             } else {
-                message = (noTextBox ? "No text box, so I saved it. " : "") + "Added to \(Self.listName(list)): "
-                    + quoted
+                message = (lead.map { $0 + ". " } ?? "") + "Added to \(Self.listName(list)): " + quoted
             }
 
-            report(.success, message, heard)
+            report(.success, message + (rescued?.after ?? ""), heard)
             return true
         case .show:
             onShowBoardRequested?(intent.list)
@@ -1592,16 +1648,10 @@ public final class InteractionController {
     ) throws {
         let front = desktop.foregroundWindow()
         let check = front == nil ? nil : desktop.checkFocusedField()
-        if fileIfNoTextBox && board != nil && (front == nil || check == .notText) {
+        let safetyNet = fileIfNoTextBox && board != nil
+        if safetyNet && (front == nil || check == .notText) {
             // Nowhere to type: keep the thought on the idea board rather than lose it.
-            guard let note = BoardGrammar.forDictation(formatted, now: boardNow(), timeZone: parser.boardTimeZone)
-            else {
-                report(.info, "I didn't catch anything to save.", heard)
-                return
-            }
-
-            _ = try executeBoard(note, heard ?? formatted, noTextBox: true)
-            lastTranscript = formatted
+            try rescueDictation(formatted, heard, .noTextBox)
             return
         }
 
@@ -1631,7 +1681,43 @@ public final class InteractionController {
             toType = leadingSpace ? " " + text : text
         }
 
-        _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
+        // The safety net: what doesn't go into a box goes on the idea board. Where the focus isn't positively a text
+        // box but its text can be read, whether the text went in is checked after typing; where it can't be read, it's
+        // typed as before and kept for "paste last" only, so nothing is ever filed that may be in the box too.
+        let probe = safetyNet ? desktop.typingProbe() : nil
+        do {
+            _ = try typeWithNewLines(toType, profile?.newLineKeys ?? "Shift+Enter")
+        } catch let failure
+            where safetyNet && !(failure is CancellationError)
+                && !desktop.refusedForPassword(TypingInterrupted.cause(failure)) {
+            trace("dictation typing failed: \(type(of: TypingInterrupted.cause(failure)))")
+            heldFullStop = nil
+            let reason = Self.typingRefusal(failure)
+            guard let partial = failure as? TypingInterrupted else {
+                try rescueDictation(formatted, heard, .typingFailed(reason))
+                return
+            }
+
+            // Its first lines went in: only the lines after them are filed, never what's in the box already; "paste
+            // last" has all of it.
+            let rest = DotNet.trim(DotNet.split(toType, ["\n"]).dropFirst(partial.typedLines).joined(separator: "\n"))
+            if rest.isEmpty {
+                report(.warning, reason, heard)
+            } else {
+                try rescueDictation(rest, heard, .rest(reason))
+            }
+
+            lastTranscript = text
+            return
+        }
+
+        if let probe, !probe.confirmed, probe.fingerprint != nil, desktop.typingLanded(probe) == false {
+            trace("dictation didn't change the focused element's text")
+            heldFullStop = nil
+            lastDictation = nil
+            try rescueDictation(formatted, heard, .didntGoIn)
+            return
+        }
 
         // Push-to-talk text isn't part of the voice "scratch that" history.
         forgetPhrases()

@@ -1,4 +1,5 @@
 import ApplicationServices
+import ThumbFreeMac
 import VoiceAssistantCore
 import XCTest
 @testable import VoiceAssistantMac
@@ -24,8 +25,9 @@ final class FocusTests: XCTestCase {
     }
 
     /// Nothing focused in a window that describes what's in it is a window with no box: the text would be lost, so it
-    /// isn't text (the dictation goes to the idea board). A window showing only a few empty groups (Chromium-based
-    /// apps until asked), an Electron app, and a question that gets no answer can't be told: they stay unknown.
+    /// isn't text (the dictation goes to the idea board), in an Electron app that has been asked to describe its pages
+    /// too. A window showing only a few empty groups (Chromium-based apps until asked) and a question that gets no
+    /// answer can't be told: they stay unknown.
     func testNothingFocusedIsNoTextUnlessItCantBeTold() {
         let rig = Rig()
         let window = rig.front()
@@ -33,18 +35,178 @@ final class FocusTests: XCTestCase {
         window.children = [FakeElement(role: kAXGroupRole)]
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField(), "a shallow window may just not be described yet")
 
-        let pane = FakeElement(role: kAXSplitGroupRole)
-        pane.children = (0..<12).map { _ in FakeElement(role: kAXButtonRole) }
-        window.children = [pane]
+        window.children = [Self.describedPane()]
         XCTAssertEqual(.notText, rig.desktop.checkFocusedField())
 
         rig.workspace.electronApps = [42]
-        XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
+        XCTAssertEqual(.notText, rig.desktop.checkFocusedField(), "an Electron app woken already")
+        XCTAssertEqual(rig.ax.apps[42]?.tried, [], "a described window isn't asked again")
 
         rig.workspace.electronApps = []
         rig.front(focus: .textField())
         rig.ax.answers = false
         XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
+    }
+
+    /// A pane with a dozen buttons: a window that describes what's in it.
+    private static func describedPane(pid: pid_t = 42) -> FakeElement {
+        let pane = FakeElement(pid: pid, role: kAXSplitGroupRole)
+        pane.children = (0..<12).map { _ in FakeElement(pid: pid, role: kAXButtonRole) }
+        return pane
+    }
+
+    /// An Electron app in front with nothing focused and its window not described yet: asked to describe its pages
+    /// (AXManualAccessibility), and checked again while it does.
+    private func unwokenElectron(_ rig: Rig) -> FakeElement {
+        let window = rig.front(42, "com.microsoft.VSCode", "Code")
+        rig.workspace.front = rig.workspace.app(42)
+        rig.workspace.electronApps = [42]
+        window.children = [FakeElement(role: kAXGroupRole)]
+        return window
+    }
+
+    /// Safety net, gap 1: an Electron app (VS Code, Slack, Teams, Discord) says nothing has the focus until it's
+    /// asked to describe its pages. It's asked, once, and once its window is described with still nothing focused,
+    /// there's positively no text box: the dictation goes to the idea board.
+    func testAnElectronAppWithNothingFocusedIsWokenAndThenHasNoTextBox() throws {
+        let rig = Rig()
+        let window = unwokenElectron(rig)
+        rig.ax.onSet = { element, attribute, value in
+            guard attribute == "AXManualAccessibility", value, element.pid == 42 else { return }
+            rig.time.advance(1.5)
+            window.children = [Self.describedPane()]
+        }
+
+        XCTAssertEqual(.notText, rig.desktop.checkFocusedField())
+        XCTAssertEqual(rig.ax.apps[42]?.tried, ["AXManualAccessibility=true"])
+        XCTAssertEqual(.notText, rig.desktop.checkFocusedField())
+        XCTAssertEqual(rig.ax.apps[42]?.tried.count, 1, "asked once")
+    }
+
+    /// Once woken, the box that had the focus all along is described: it's typed into.
+    func testAWokenElectronAppsFocusedBoxIsSafe() {
+        let rig = Rig()
+        let window = unwokenElectron(rig)
+        let box = FakeElement.textArea(name: "Message")
+        rig.ax.onSet = { _, attribute, _ in
+            guard attribute == "AXManualAccessibility" else { return }
+            window.children = [Self.describedPane(), box]
+            rig.ax.focused = box
+        }
+
+        XCTAssertEqual(.safe, rig.desktop.checkFocusedField())
+    }
+
+    /// An app that never describes its window, or a browser that doesn't answer, still can't be told after
+    /// `wakeWait`: unknown, so it's typed as before and checked after typing.
+    func testAnAppThatStaysUndescribedStaysUnknown() {
+        let rig = Rig()
+        _ = unwokenElectron(rig)
+        let started = rig.time.now
+        XCTAssertEqual(.unknown, rig.desktop.checkFocusedField())
+        XCTAssertGreaterThanOrEqual(rig.time.now - started, MacDesktop.wakeWait - 0.25)
+        XCTAssertEqual(rig.ax.apps[42]?.tried, ["AXManualAccessibility=true"])
+
+        // A Chromium browser is asked with AXEnhancedUserInterface.
+        let brave = Rig()
+        let window = brave.front(9, "com.brave.Browser", "Brave Browser")
+        brave.workspace.front = brave.workspace.app(9)
+        window.children = [FakeElement(pid: 9, role: kAXGroupRole)]
+        XCTAssertEqual(.unknown, brave.desktop.checkFocusedField())
+        XCTAssertEqual(brave.ax.apps[9]?.tried, ["AXEnhancedUserInterface=true"])
+    }
+
+    /// In an app built on Chromium, the focus on its window or a pane that takes no text is no text box; in an editor
+    /// (AXEditableAncestor) it is. Elsewhere a window with the focus still gets the text (`testAnythingElseIsSafe`).
+    func testAChromiumWindowOrPaneWithTheFocusTakesNoText() {
+        for role in [kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXSplitGroupRole, kAXUnknownRole] {
+            let rig = Rig()
+            rig.workspace.electronApps = [42]
+            rig.front(42, "com.tinyspeck.slackmacgap", "Slack", focus: element(role))
+            XCTAssertEqual(.notText, rig.desktop.checkFocusedField(), role)
+        }
+
+        let rig = Rig()
+        let editor = FakeElement(pid: 9, role: kAXGroupRole)
+        editor["AXEditableAncestor"] = editor
+        rig.front(9, "com.google.Chrome", "Google Chrome", focus: editor)
+        XCTAssertEqual(.safe, rig.desktop.checkFocusedField())
+    }
+
+    // MARK: Whether typing went in
+
+    /// An editable box and a terminal's text positively take text; a read-only text view or a window doesn't, and its
+    /// text can be read, or not.
+    func testTheTypingProbeTellsBoxesThatPositivelyTakeText() throws {
+        let rig = Rig()
+        let note = FakeElement.textArea()
+        note.holds("Dear")
+        rig.front(focus: note)
+        let editable = try XCTUnwrap(rig.desktop.typingProbe())
+        XCTAssertTrue(editable.confirmed)
+        XCTAssertNil(editable.fingerprint, "a confirmed box isn't read")
+
+        let terminal = FakeElement.textArea(pid: 7, editable: false)
+        terminal.holds("$ ")
+        rig.front(7, "com.apple.Terminal", "Terminal", focus: terminal)
+        XCTAssertEqual(rig.desktop.typingProbe()?.confirmed, true, "Terminal's text area can't be set but takes text")
+
+        let log = FakeElement.textArea(pid: 8, editable: false)
+        log.holds("Build succeeded")
+        rig.front(8, "com.example.Console", "Console", focus: log)
+        let readOnly = try XCTUnwrap(rig.desktop.typingProbe())
+        XCTAssertFalse(readOnly.confirmed)
+        XCTAssertNotNil(readOnly.fingerprint)
+
+        rig.front(8, "com.example.Console", "Console", focus: element(kAXWindowRole))
+        let window = try XCTUnwrap(rig.desktop.typingProbe())
+        XCTAssertFalse(window.confirmed)
+        XCTAssertNil(window.fingerprint, "a window's text can't be read")
+
+        let password = FakeElement.textField()
+        password[kAXSubroleAttribute] = kAXSecureTextFieldSubrole
+        password.holds("secret")
+        rig.front(focus: password)
+        XCTAssertNil(rig.desktop.typingProbe(), "a password box is never read")
+    }
+
+    /// After typing: the text changed (true), stayed the same for `typingSettle` (false), or can't be told (nil): the
+    /// focus moved, or the text can't be read now.
+    func testTypingLandedComparesTheFocusedElementsText() throws {
+        let rig = Rig()
+        let log = FakeElement.textArea(pid: 8, editable: false)
+        log.holds("Build succeeded")
+        rig.front(8, "com.example.Console", "Console", focus: log)
+        let before = try XCTUnwrap(rig.desktop.typingProbe())
+
+        let started = rig.time.now
+        XCTAssertEqual(rig.desktop.typingLanded(before), false)
+        XCTAssertGreaterThanOrEqual(rig.time.now - started, MacDesktop.typingSettle - 0.05)
+
+        log.holds("Build succeeded. Hello", cursor: 22)
+        XCTAssertEqual(rig.desktop.typingLanded(before), true)
+
+        log.holds("Build succeeded")
+        log.selection = CFRange(location: 3, length: 0)
+        XCTAssertEqual(rig.desktop.typingLanded(before), true, "the cursor moved")
+
+        log.holds("Build succeeded")
+        rig.ax.focused = FakeElement.textField(pid: 8)
+        XCTAssertNil(rig.desktop.typingLanded(before), "another element has the focus: it may have taken the text")
+
+        rig.ax.focused = log
+        log[kAXValueAttribute] = nil
+        log[kAXNumberOfCharactersAttribute] = nil
+        XCTAssertNil(rig.desktop.typingLanded(before))
+        XCTAssertNil(rig.desktop.typingLanded(TypingProbe(element: log, confirmed: false, fingerprint: nil)))
+    }
+
+    func testOnlySecureInputIsAPasswordRefusal() {
+        let rig = Rig()
+        XCTAssertTrue(rig.desktop.refusedForPassword(PasteTyper.Failure.secureInput))
+        XCTAssertTrue(rig.desktop.refusedForPassword(PasteTyper.Failure.secureInputUnknown))
+        XCTAssertFalse(rig.desktop.refusedForPassword(PasteTyper.Failure.notAllowed))
+        XCTAssertFalse(rig.desktop.refusedForPassword(CancellationError()))
     }
 
     func testWhatPositivelyTakesNoTextIsNotText() {

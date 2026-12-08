@@ -20,7 +20,9 @@ only when you add your own API key and start an avatar session).
   own, spoken lists become lists ("things to do today: order groceries, go on a walk, and call mom"), "3 pm… actually
   4 pm" types 4 pm, and the words you list in Settings are spelled your way. In chat apps a message ends without a
   full stop, and in code editors and terminals "camel case user name" types `userName`. Fix a name it got wrong and
-  it offers to remember your spelling. History keeps 30 days of what you dictate, only on this Mac and never from
+  it offers to remember your spelling. A dictation that can't go into a text box (nothing focused, a list, a page
+  with no box chosen, an app that won't take it) is saved to your Idea board's Inbox instead, and the pill says so.
+  History keeps 30 days of what you dictate, only on this Mac and never from
   private browser windows, to search and copy again. English is heard with NVIDIA's Parakeet (Settings also has its
   larger, more accurate model, Kroko, which hears words as you say them, and Whisper). This is ThumbFree's dictation,
   from

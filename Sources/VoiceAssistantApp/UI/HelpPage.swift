@@ -28,8 +28,8 @@ enum HelpText {
         let quick = keys.hotkeys.quickCapture
         var board = [
             "Tap \(key): “Add to my ideas, a voice game for kids”, tap again → filed on the board, not typed",
-            "\(key) dictation with no text box in focus (desktop, a list) → saved to your Inbox: a task with a "
-                + "time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
+            "\(key) dictation with no text box in focus (desktop, a list, a page), or that doesn't go in → saved to "
+                + "your Inbox: a task with a time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
             "“Add renew passport to my to-do list” · “Add to brainstorming, pricing ideas”",
             "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → “Reminder set for Thu 4 Dec, 5:00 PM”, and a "
                 + "reminder pops up then (Done · Snooze 10 min / 1 hour / tomorrow 9 AM · Open board)",

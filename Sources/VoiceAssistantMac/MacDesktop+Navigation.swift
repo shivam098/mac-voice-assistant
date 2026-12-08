@@ -481,8 +481,14 @@ extension MacDesktop {
 
     /// The window's app when it needs asking to describe its pages; nil for one that doesn't, or this app.
     func wakeable(_ window: WindowInfo) -> Wakeable? {
-        guard let pid = pid_t(exactly: window.processId), pid != ownProcess, let app = workspace.app(pid),
-              let attribute = wakeAttribute(app) else { return nil }
+        guard let pid = pid_t(exactly: window.processId), let app = workspace.app(pid) else { return nil }
+        return wakeable(app)
+    }
+
+    /// `app` when it needs asking to describe its pages; nil for one that doesn't, or this app.
+    func wakeable(_ app: RunningApp) -> Wakeable? {
+        let pid = app.processIdentifier
+        guard pid != ownProcess, let attribute = wakeAttribute(app) else { return nil }
         return Wakeable(pid: pid, key: "\(pid) \(app.processName)", attribute: attribute)
     }
 
