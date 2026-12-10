@@ -128,6 +128,13 @@ The bubble disappears when the interaction ends; ambient speech doesn't bring it
 below the middle of the menu bar. Reduce Motion keeps the reflection still. Menu › **Show expanded notch details**
 adds what Jarvis heard and where it acted. Settings › General can turn off the glass, click-to-wake and click ripples.
 
+**AirPods and Beats.** While Jarvis listens with their microphone, macOS 14 and later turn a press of the stem or of
+AirPods Max's Digital Crown into "mute the microphone", so it no longer plays or pauses music. Jarvis takes that press
+and, by default, plays or pauses what's playing while it keeps listening. Settings › Microphone › **Crown/stem press
+with headphones** can make it mute Jarvis instead (shown as paused until you press again, resume or dictate), and
+**Listen with** can choose this Mac's built-in microphone, which leaves the headphones' microphone and press alone
+(with the lid closed, Jarvis uses the selected input and says so). Neither changes the Mac's input or output.
+
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab
 runs the voice navigation acceptance tests (N1–N9) on its pages in Chrome or Safari, so leave the Mac alone while they

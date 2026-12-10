@@ -215,6 +215,14 @@ public final class AssistantHost: @unchecked Sendable {
     let brainDownloadFailure = Locked<String?>(nil)
     let hadUntypedText = Locked(false)
 
+    /// The headphones' press muted Jarvis ("Mute Jarvis's microphone"): the microphone's samples are dropped and
+    /// listening shows as paused until the next press, a resume or a dictation.
+    let headphoneMuted = Locked(false)
+    /// Counts `cancelPendingWork`'s calls, so the headphones' mute can tell whether another pause came after it.
+    let pauseSerial = Locked(0)
+    /// Sets the app's input back to unmuted (`HeadphonePress.releaseMute`), given why.
+    let inputMuteRelease = Locked<(@Sendable (String) -> Void)?>(nil)
+
     /// The Hindi + English models' loads, and English dictation's, behind `hinglishGate`.
     let hinglishGate = NSLock()
     var hinglishLoad: Task<Void, Never>?
@@ -368,6 +376,7 @@ public final class AssistantHost: @unchecked Sendable {
         parts.microphone.setHandlers(
             samples: { [weak self] samples in self?.onSamples(samples) },
             failure: { [weak self] error in self?.microphoneFailed(error) })
+        parts.microphone.setNotice { [weak self] notice in self?.report(.info, notice) }
     }
 
     // MARK: State for the UI
@@ -559,6 +568,7 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         cancelPendingWork()
+        releaseHeadphoneMute("Live Avatar")
         if loading {
             return
         }
@@ -629,6 +639,73 @@ public final class AssistantHost: @unchecked Sendable {
         let capturing = capturing, requested = captureRequested
         return { capturing.value || requested.value }
     }
+
+    // MARK: Headphones
+
+    /// What sets the app's input back to unmuted after the headphones' press muted it (`HeadphonePress.releaseMute`).
+    /// Set before `start`.
+    public var releaseInputMute: (@Sendable (String) -> Void)? {
+        get { inputMuteRelease.value }
+        set { inputMuteRelease.value = newValue }
+    }
+
+    /// The headphones' press, set to "Mute Jarvis's microphone": mutes (true) or unmutes Jarvis while it listens with
+    /// their microphone. Muted, the microphone stays open (so the next press reaches Jarvis) but what it hears is
+    /// dropped, and listening shows as paused. False when it can't now: Live Avatar has the microphone.
+    @discardableResult
+    public func headphoneMute(_ muted: Bool) -> Bool {
+        if avatarHold.value.suspended {
+            Log.info("headphones: Live Avatar has the microphone; not \(muted ? "muted" : "unmuted")")
+            return false
+        }
+
+        guard muted else {
+            if headphoneMuted.exchange(false) {
+                enqueue { [self] in
+                    // Paused by the mute, or about to be: the mute's own work may not have run yet.
+                    if (controller.mode == .paused || pausePending.value) && !avatarHold.value.suspended {
+                        await startListening()
+                    }
+                }
+            }
+
+            return true
+        }
+
+        if headphoneMuted.exchange(true) {
+            return true
+        }
+
+        cancelPendingWork()
+        let serial = pauseSerial.value
+        enqueue { [self] in
+            guard headphoneMuted.value else {
+                // Unmuted (a press, the dictation key) before this ran: what `cancelPendingWork` stopped carries on,
+                // unless something else has asked for a pause since.
+                if pauseSerial.value == serial && controller.mode != .paused && !avatarHold.value.suspended {
+                    pausePending.value = false
+                }
+
+                return
+            }
+
+            postVoiceActivity(nil)
+            setListening(false)
+            report(.info, Self.headphoneMutedMessage)
+        }
+
+        return true
+    }
+
+    /// Jarvis listens again (a resume, a dictation, Live Avatar): the headphones' mute ends, and the app's input is
+    /// unmuted if a press muted it.
+    func releaseHeadphoneMute(_ reason: String) {
+        guard headphoneMuted.exchange(false) else { return }
+        Log.info("headphones: mute ended (\(reason))")
+        inputMuteRelease.value?(reason)
+    }
+
+    static let headphoneMutedMessage = "Muted with your headphones. Press again to listen."
 
     /// The notch button is pause-only, including during a tap recording that started with voice listening off.
     func pauseFromNotch() {
@@ -759,6 +836,7 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// Drops queued speech and cancels a voice action in progress, at once, from any thread.
     func cancelPendingWork() {
+        pauseSerial.update { $0 += 1 }
         pausePending.value = true
         generation.update { $0 += 1 }
         actions.cancel()
@@ -927,6 +1005,7 @@ public final class AssistantHost: @unchecked Sendable {
             return
         }
 
+        releaseHeadphoneMute("listening")
         resetSegmenter()
         listeningSilence.value = AudioCapture.SilenceWatch(sampleRate: Self.sampleRate)
         do {
@@ -983,6 +1062,10 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// The capture thread's samples: a dictation's recording, or voice listening's segmenter.
     private func onSamples(_ samples: [Float]) {
+        if headphoneMuted.value {
+            return
+        }
+
         if capturing.value {
             let recorded = captured.update { audio -> Int in
                 audio.append(contentsOf: samples)
