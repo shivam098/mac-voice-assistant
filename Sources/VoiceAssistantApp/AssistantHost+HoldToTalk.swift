@@ -20,8 +20,12 @@ struct HeldCommand: Equatable, Sendable {
 // (the microphone starts then) and during a Live Avatar session, as the dictation key does. Also the fast English
 // model for commands, and the timing line.
 extension AssistantHost {
-    /// The label the pill shows while the hold-to-talk key is held.
-    public static let holdToTalkLabel = "Listening, release to send"
+    /// The label the pill shows while the hold-to-talk key is held: its own state, with the level meter and the words
+    /// heard so far (`heardSoFar`).
+    public static let holdToTalkLabel = StatusPill.holdToTalk
+
+    /// How often the words heard so far are updated while the key is held.
+    static let heldPreviewInterval: UInt64 = 600_000_000
 
     /// The most of a held command that's heard: Whisper's window (`audioContextSize` 768 covers 15 s).
     static let maxHeldSeconds = 15
@@ -135,6 +139,37 @@ extension AssistantHost {
         currentMode.value = controller.mode
         sounds.play(.wake)
         postActivity(Self.holdToTalkLabel)
+        if settings.livePreview, let (model, _) = commandRecognizer() {
+            heldPreview.value = Task.detached { [self] in await runHeldPreview(model, id) }
+        }
+    }
+
+    /// The words heard so far, every `heldPreviewInterval` while the hold `id` records, for the pill (`heardSoFar`).
+    private func runHeldPreview(_ model: SpeechModel, _ id: Int) async {
+        var heard = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: Self.heldPreviewInterval)
+            guard !Task.isCancelled, heldCommand.value?.id == id else { return }
+            let audio = captured.value
+            guard audio.count - heard >= Self.sampleRate * 3 / 10, audio.count >= Self.sampleRate / 2 else { continue }
+            heard = audio.count
+            let samples = Array(audio.prefix(Self.maxHeldSeconds * Self.sampleRate))
+
+            // Never cancelled mid-run: the command's own transcription waits for it.
+            guard let result = try? await transcribe(model, samples, cancellable: false) else { continue }
+            let text = TranscriptText.clean(result.text)
+            if !Task.isCancelled && !(samples.count < Self.sampleRate * 5 / 2 && Self.isHallucination(text)) {
+                raise(heardSoFar, text.isEmpty ? nil : text)
+            }
+        }
+    }
+
+    /// Stops the words heard so far, waiting for a pass in progress so the model is free.
+    private func stopHeldPreview() async {
+        if let task = heldPreview.exchange(nil) {
+            task.cancel()
+            await task.value
+        }
     }
 
     /// The held recording reached `heldLimitSeconds` (capture thread): the hold is stopped and thrown away, the key's
@@ -155,6 +190,7 @@ extension AssistantHost {
         guard let held = heldCommand.exchange(nil) else { return }
         captureRequested.value = false
         capturing.value = false
+        await stopHeldPreview()
         let audio = captured.exchange([])
         if captureStartedMicrophone || pausePending.value || controller.mode == .paused {
             captureStartedMicrophone = false
@@ -179,6 +215,7 @@ extension AssistantHost {
 
             currentMode.value = controller.mode
             postActivity(nil)
+            raise(heardSoFar, nil)
         }
 
         if cancel {

@@ -101,6 +101,8 @@ leaves what it did, and once more whole at the end.
 | `> <line>` | A script line, as it starts. |
 | `   [<Mode>] <Kind>: <message>` | A status line from the assistant: `[Command] Success: Typed.` |
 | `   choices shown: <n> at <x>,<y> <w>x<h>; …` | Number badges on the screen, never what they label. |
+| `   pointer: Click “…”`, `   pointer (show): …` | Where the pointer went before an action, or (show) only pointed; the caption without names. |
+| `   steps: ✓ Open “…” · ✕ Click “…” · ○ …` | A task with several steps once it ended: ✓ done, ✕ failed, ? waiting for an answer, ○ not run. |
 | `   foreground: <bundle identifier>` | `fg`. |
 | `   focused: <role> len=<n> hash=<hex>` | `read` (below). |
 | `   field: <check> probe=<confirmed\|unconfirmed readable\|unconfirmed unreadable\|none>` | `field`. |

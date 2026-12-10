@@ -161,6 +161,9 @@ final class AppUI {
 
         /// Says something aloud (the daily brief) and calls back once it's said; nil: nothing is said.
         var speak: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)? = nil
+
+        /// The pointer on what Jarvis acts on and the checklist of a task's steps; nil: neither shows.
+        var actionCues: (@MainActor () -> ActionCues)? = nil
     }
 
     /// What the first-run guide tells the app.
@@ -233,6 +236,7 @@ final class AppUI {
     /// settings.json said the guide was done, at launch.
     private let guideDone: Bool
     private var badges: NumberBadges?
+    private var actionCues: ActionCues?
     private var subscriptions: [HostSubscription] = []
     private var closed = false
 
@@ -269,6 +273,7 @@ final class AppUI {
             sound: parts.sound,
             makeCard: parts.card)
         badges = parts.badges?()
+        actionCues = parts.actionCues?()
         pill.onMinimizedChanged = { [weak self] minimized in
             MainActor.assumeIsolated { self?.pillMinimizedChanged(minimized) }
         }
@@ -303,6 +308,7 @@ final class AppUI {
         speeches += 1
         let speech = speeches
         host.setSpeaking(true)
+        pill.showPhase(.speaking)
         let quiet = { [weak self] (after: TimeInterval) in
             DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 MainActor.assumeIsolated {
@@ -488,6 +494,9 @@ final class AppUI {
         keep(host.dictationPreview.subscribe { [weak self] text in
             MainActor.assumeIsolated { self?.pill.showPreview(text) }
         })
+        keep(host.heardSoFar.subscribe { [weak self] text in
+            MainActor.assumeIsolated { self?.pill.showHeardSoFar(text) }
+        })
         keep(host.inputLevel.subscribe { [weak self] level in
             MainActor.assumeIsolated { self?.pill.showInputLevel(level) }
         })
@@ -519,13 +528,33 @@ final class AppUI {
             MainActor.assumeIsolated { self?.badges?.showBadges(badges) }
         })
         keep(host.highlight.subscribe { [weak self] rect in
-            MainActor.assumeIsolated { self?.badges?.flash(rect) }
+            MainActor.assumeIsolated {
+                // The pointer's glowing box is on it already.
+                guard let self, self.actionCues?.isPointing(at: rect) != true else { return }
+                self.badges?.flash(rect)
+            }
         })
         if clickRipples {
             keep(host.clicked.subscribe { [weak self] rect in
-                MainActor.assumeIsolated { self?.badges?.ripple(rect) }
+                MainActor.assumeIsolated {
+                    guard let self, self.actionCues?.isPointing(at: rect) != true else { return }
+                    self.badges?.ripple(rect)
+                }
             })
         }
+
+        keep(host.pointer.subscribe { [weak self] cue in
+            MainActor.assumeIsolated { self?.point(cue) }
+        })
+        keep(host.steps.subscribe { [weak self] checklist in
+            MainActor.assumeIsolated { self?.actionCues?.showSteps(checklist) }
+        })
+    }
+
+    /// The pointer flies to what Jarvis acts on or points at, and the pill says which.
+    private func point(_ cue: PointerCue) {
+        pill.showPhase(cue.intent == .act ? .acting : .pointing)
+        actionCues?.point(cue, from: pill.pointerOrigin)
     }
 
     /// The app's events: notices as balloons, ThumbFree's warning in the menu while it holds, permissions for Home, and
@@ -676,6 +705,7 @@ extension AppUI.Parts {
                 return GuideWindow(model: model, closed: events.closed)
             },
             quickEntry: { model in QuickEntryPanel(model: model) },
-            speak: { text, said in BriefSpeaker.shared.speak(text, said: said) })
+            speak: { text, said in BriefSpeaker.shared.speak(text, said: said) },
+            actionCues: { ActionCueOverlay() })
     }
 }

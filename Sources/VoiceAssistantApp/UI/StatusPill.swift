@@ -17,6 +17,12 @@ public enum StatusPill {
     /// The activity once a recording has stopped, while its speech is turned into text (`DictationLabels.Transcribing`).
     public static let transcribing = "Transcribing…"
 
+    /// The activity while the hold-to-talk key is held: the level meter shows, and letting go sends what was said.
+    public static let holdToTalk = AssistantPhase.listeningUntilRelease.label
+
+    /// The activity while speech is heard before it's a command (`AssistantHost`'s "Hearing you…").
+    public static let hearing = "Hearing you…"
+
     /// What the app says once the pill is minimized (Windows' tray balloon; the Mac's is `MenuBar.showBalloon`).
     public static let minimizedNote =
         "The status pill now appears only while you dictate or give a command. "
@@ -69,6 +75,12 @@ public enum StatusPill {
         public let messageColour: Colour
         /// "Heard: “…”".
         public let heard: String?
+        /// What Jarvis is doing, in a word: "Listening", "Thinking", "Pointing", "Acting", "Speaking", "Done" or
+        /// "Couldn't" (`AssistantPhase.label`); nil when the mode says it all.
+        public var state: AssistantPhase? = nil
+        /// What was said: “open Mail”, as it's heard (`youSaidIsPartial`, dimmed) and then as it was understood.
+        public var youSaid: String? = nil
+        public var youSaidIsPartial = false
     }
 
     /// What the pill shows: Windows' OverlayWindow without the window, so it can be tested. The panel calls
@@ -114,6 +126,12 @@ public enum StatusPill {
         public private(set) var messageKind = StatusKind.info
         public private(set) var heard: String?
         public private(set) var place: String?
+        /// What the latest status, the pointer or the voice said Jarvis is doing (`showPhase`); goes with the message.
+        public private(set) var phase: AssistantPhase?
+        /// What was said, for the "you said" line: the words so far while they're heard (`showHeardSoFar`), then the
+        /// words the latest status was about.
+        public private(set) var youSaid: String?
+        public private(set) var youSaidIsPartial = false
         public private(set) var hinglish = false
         public private(set) var accurate = false
         public private(set) var minimized: Bool
@@ -135,7 +153,7 @@ public enum StatusPill {
         /// the resting state), an activity, the words heard, a message or what was heard.
         public var isBusy: Bool {
             mode == .dictation || (mode == .command && !commandModeIsIdle) || activity != nil || preview != nil
-                || message != nil || heard != nil || avatar != nil
+                || message != nil || heard != nil || avatar != nil || youSaid != nil
         }
 
         /// "Transcribing" with its moving dots is showing.
@@ -193,6 +211,7 @@ public enum StatusPill {
             }
 
             let wasListening = self.activity == StatusPill.listening
+            let wasHeld = self.activity == StatusPill.holdToTalk
             let wasTranscribing = self.activity == StatusPill.transcribing
             let wasDictationTranscribing = dictating && wasTranscribing
             if self.mode == .command && mode == .standby && message != nil && messageMode == .command {
@@ -210,7 +229,8 @@ public enum StatusPill {
 
             // Only the Transcribing that follows a dictation's recording belongs to it (commands are transcribed too).
             dictating = listening || (transcribing && dictating)
-            if listening && !wasListening {
+            let held = activity == StatusPill.holdToTalk
+            if (listening && !wasListening) || (held && !wasHeld) {
                 level = 0
                 bars = Self.heights(0) { 1 }
                 listeningSeconds = 0
@@ -231,7 +251,7 @@ public enum StatusPill {
         /// Moves the level meter while a dictation records (`level` from 0 to 1). `jitter` (0 to 1) wobbles the bars a
         /// little.
         public mutating func showInputLevel(_ level: Float, jitter: () -> Double = { Double.random(in: 0..<1) }) {
-            guard activity == StatusPill.listening else { return }
+            guard activity == StatusPill.listening || activity == StatusPill.holdToTalk else { return }
 
             // Rise at once, fall back gently, like a VU meter.
             let now = Double(level)
@@ -251,6 +271,9 @@ public enum StatusPill {
             message = update.message.isEmpty ? nil : update.message
             messageKind = update.kind
             heard = update.heard.flatMap { (words: String) -> String? in words.isEmpty ? nil : "Heard: “\(words)”" }
+            youSaid = update.heard.flatMap { (words: String) -> String? in words.isEmpty ? nil : words }
+            youSaidIsPartial = false
+            phase = update.phase ?? Self.phase(of: update.kind)
             // The place shows with the message that put the assistant there, so it is never stale.
             place = update.place.flatMap { (spot: String) -> String? in spot.isEmpty ? nil : "📍 \(spot)" }
             updateVisibility()
@@ -262,7 +285,54 @@ public enum StatusPill {
             heard = nil
             place = nil
             resultLingers = false
+            phase = nil
+            youSaid = nil
+            youSaidIsPartial = false
             updateVisibility()
+        }
+
+        /// What Jarvis is doing now, from something other than a status line: acting or pointing as the pointer flies,
+        /// speaking. It goes with the message (`fadeStatus`), or with the next status.
+        public mutating func showPhase(_ phase: AssistantPhase) {
+            self.phase = phase
+            updateVisibility()
+        }
+
+        /// The words heard so far while a request is spoken (hold-to-talk streams them), dimmed until the status says
+        /// what was heard; nil or empty clears them.
+        public mutating func showHeardSoFar(_ text: String?) {
+            guard let text, !text.isEmpty else {
+                if youSaidIsPartial {
+                    youSaid = nil
+                    youSaidIsPartial = false
+                }
+
+                updateVisibility()
+                return
+            }
+
+            youSaid = Self.latestWords(text)
+            youSaidIsPartial = true
+            updateVisibility()
+        }
+
+        /// A status's kind as what came of it, when the status doesn't say: done, or couldn't.
+        static func phase(of kind: StatusKind) -> AssistantPhase? {
+            switch kind {
+            case .success: return .done
+            case .warning, .error: return .failed
+            case .info: return nil
+            }
+        }
+
+        /// What Jarvis is doing now, in a word: from the activity while there's one, else from `phase`.
+        var state: AssistantPhase? {
+            switch activity {
+            case StatusPill.listening?, StatusPill.hearing?: return .listening
+            case StatusPill.holdToTalk?: return .listeningUntilRelease
+            case StatusPill.transcribing?: return .thinking
+            default: return phase
+            }
         }
 
         /// The "HI + EN" badge while dictation is in Hindi + English ("HI + EN · accurate" with the larger model).
@@ -325,7 +395,20 @@ public enum StatusPill {
         }
 
         public var display: Display {
-            let listening = activity == StatusPill.listening
+            var shown = baseDisplay
+            if avatar != nil && !dictating {
+                // The live session's own words say what it's doing.
+                return shown
+            }
+
+            shown.state = state
+            shown.youSaid = youSaid.map { "“\($0)”" }
+            shown.youSaidIsPartial = youSaidIsPartial
+            return shown
+        }
+
+        private var baseDisplay: Display {
+            let listening = activity == StatusPill.listening || activity == StatusPill.holdToTalk
             let transcribing = activity == StatusPill.transcribing
             var text: String
             var dot: Colour
@@ -373,7 +456,7 @@ public enum StatusPill {
             let language: String = accurate ? "HI + EN · accurate" : "HI + EN"
             let badge: String? = hinglish ? language : nil
             let previewOpacity: Double = transcribing ? 0.6 : 1
-            let hint: String? = listening
+            let hint: String? = activity == StatusPill.listening
                 ? "\(Self.elapsed(listeningSeconds)) · \(keyName) to finish · Esc to cancel" : nil
             return Display(
                 mode: text, dots: dots, dot: shownDot, dotPulses: transcribing, bars: shownBars, badge: badge,

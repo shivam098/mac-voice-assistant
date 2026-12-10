@@ -213,8 +213,8 @@ This page records the Mac decisions made since, the shape of the code, and the o
   press under 0.3 s (a tap); with Secure Input on (a password box hides the other keys of a shortcut), a press never
   starts and a hold is cancelled at key-up, as `FnTapKeys` does. Until the hold is confirmed (0.3 s, no other key)
   nothing changes: a paused microphone isn't started, and with listening on the segmenter carries on as ever while the
-  audio is also kept for the command. Once confirmed, the pill shows "Listening, release to send" (an activity, as
-  "Listening…" is for dictation), the microphone starts if it was paused, and the half-heard phrase is dropped. A hold
+  audio is also kept for the command. Once confirmed, the pill shows its "Listening, release to send" state (the level
+  meter, and with Live preview on the words heard so far, `heardSoFar`, every 0.6 s), the microphone starts if it was paused, and the half-heard phrase is dropped. A hold
   recording past 17 s (15 s heard, plus a margin: its key-up may have been lost) is stopped and thrown away, the keys
   forget the press, and the pill says so. The recording is the dictation's (`capturing`), so the wake word isn't
   listened for meanwhile, Live Avatar's dictation gate covers it, and it works while listening is paused (paused
@@ -272,6 +272,21 @@ The porting guide's capability map is the plan. These are the points it leaves o
   above other
   windows that clicks go through, that never takes the focus, and that stays when Jarvis hides (closing its window
   hides the app), as the pill and the reminder cards do.
+- **Showing what Jarvis does:** before a click, a press, focusing a box to type, a menu item, a link or a tab, the
+  controller sends the control's rectangle and a caption (`onPointer`, a `PointerCue`: "Click “Don't Save”", "Type in
+  “Subject”") and waits at most 150 ms (`pointerLead`, 120 ms in the app) so the pointer is landing as it acts. The
+  app's pointer is the logo's gold beacon flying 300 ms (eased out) from the pill along a thin teal tether, then a
+  glowing box on the control and a glass caption under it, for 1.2 s; Reduce Motion skips the flight. It's a
+  borderless, non-activating panel on the control's display, above other windows, that clicks go through
+  (`ClickThroughWindows`, so the desktop's own clicks land past it). Accessibility's rectangles are points from the main
+  display's top left, so they turn into AppKit's by the main display's height, on any display, Retina or not
+  (`PointerGeometry`). "Where is …", "how do I …", "show me how to / where …", "point to …" and "show me the … button"
+  (`PointGrammar`) find the control as a click would, the AI brain's plan too when the name isn't on screen, and only
+  point (3 s); "show me" on its own still switches apps, tabs and the board's lists. A plan of the brain's, or
+  chained commands, sends its steps as they're planned and run (`onSteps`): a small glass checklist beside the front
+  window's top right corner (inside it when there's no room) with a spinner, ✓ and ✕, gone 2 s after the task ends.
+  The pill names the phase in a word (`AssistantStatus.phase`, else the status's kind) and shows what was said; hold to
+  talk will show "Listening, release to send" (`StatusPill.holdToTalk`) and stream its words (`showHeardSoFar`).
 - **The AI brain's windows** (`listWindows`, `activateWindow`): the standard windows of the apps in the Dock, and of
   the app in front, front-most first with the one taking the keys first of all, at most 12, as on Windows. Minimized
   windows count, and a hidden app's too, as minimized; so does a window without a title, which Windows skips (a Mac

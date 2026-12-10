@@ -269,6 +269,8 @@ extension InteractionController {
     }
 
     func activateTab(_ tab: BrowserTab, _ heard: String) async throws -> Bool {
+        let tabTitle = Self.short(NameMatcher.cleanTabTitle(tab.title), 40)
+        try await pointBeforeActing(tab.rect, tabTitle.isEmpty ? "Go to this tab" : "Go to “\(tabTitle)”")
         let result = try await desktop.selectTab(tab)
         trace("tab select \(result.success ? "ok" : "failed")")
         if !result.success {
@@ -404,10 +406,11 @@ extension InteractionController {
             pendingClick = (element, window, options.clock())
             if !element.rect.isEmpty {
                 onHighlight?(element.rect)
+                pointWithoutActing(element.rect, PointerCue.caption(for: element) + "?")
             }
 
             trace("click needs confirmation")
-            report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard)
+            report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard, phase: .confirming)
             return false
         }
 
@@ -421,6 +424,7 @@ extension InteractionController {
             return false
         }
 
+        try await pointBeforeActing(element.rect, PointerCue.caption(for: element))
         let result = try await desktop.click(element)
         trace("click \(DotNet.upperFirst("\(element.role)")) \(result.success ? "ok" : "failed")")
         if !result.success {
@@ -570,6 +574,7 @@ extension InteractionController {
             return false
         }
 
+        try await pointBeforeActing(box.rect, PointerCue.caption(for: box))
         let focused = try await desktop.focusTextBox(box)
         trace("text box focus \(focused.success ? "ok" : "failed")")
         if !focused.success {

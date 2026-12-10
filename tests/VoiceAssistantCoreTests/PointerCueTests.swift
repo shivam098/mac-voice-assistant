@@ -1,0 +1,345 @@
+import Foundation
+import ThumbFreeCore
+import XCTest
+@testable import VoiceAssistantCore
+
+private let mail = WindowInfo(handle: 40, processId: 4, processName: "mail", title: "New Message")
+private let notepad = WindowInfo(handle: 50, processId: 5, processName: "notepad", title: "Untitled - Notepad")
+
+private func box(_ x: Double, _ y: Double, _ width: Double = 120, _ height: Double = 30) -> ScreenRect {
+    ScreenRect(x: x, y: y, width: width, height: height)
+}
+
+private let dontSave = UiElement(id: 1, name: "Don't Save", role: .button, rect: box(400, 300))
+private let cancel = UiElement(id: 2, name: "Cancel", role: .button, rect: box(530, 300))
+private let docs = UiElement(id: 3, name: "Docs", role: .link, rect: box(20, 80, 60, 20))
+private let archive = UiElement(id: 4, name: "Archive", role: .button, rect: box(700, 40, 80, 24))
+private let discard = UiElement(id: 5, name: "Delete draft", role: .button, rect: box(800, 40, 90, 24))
+private let saveMenu = UiElement(id: 6, name: "Save As…", role: .menuItem, rect: box(30, 2, 60, 20))
+private let subject = UiElement(id: 7, name: "Subject", role: .textBox, rect: box(100, 160, 600, 24))
+
+/// A desktop with Mail's new message in front: what's clicked, focused and opened goes into `log`, as do the pointer
+/// cues (`cue:…`), so their order can be checked.
+private final class CueDesktop: JarvisDesktop {
+    var foreground: WindowInfo? = mail
+    var log: [String] = []
+    var clickable: [Int: [UiElement]] = [mail.handle: [dontSave, cancel, docs, archive, discard]]
+    var boxes: [Int: [UiElement]] = [mail.handle: [subject]]
+    var menus: [UiElement] = [saveMenu]
+    /// Runs as each click happens (a test cancels the plan there).
+    var onClick: (() -> Void)?
+    var brainPlatform: BrainPlatform { .windows }
+
+    func foregroundWindow() -> WindowInfo? { foreground }
+
+    func openOrActivate(_ app: AppEntry, newWindow: Bool) async throws -> DesktopResult {
+        log.append("open:\(app.name)")
+        foreground = notepad
+        return .ok("ok", window: notepad)
+    }
+
+    func prepareTextTarget(_ window: WindowInfo, profile: AppEntry?) async throws -> TextTargetResult {
+        TextTargetResult(success: true, message: "", hasTrailingText: false, focusIsEditable: true)
+    }
+
+    func focusSearchBox(_ window: WindowInfo) async throws -> TextTargetResult {
+        TextTargetResult(success: true, message: "")
+    }
+
+    func checkFocusedField() -> AssistantFieldCheck { .safe }
+
+    func focusedTextEndsWithNonWhitespace() -> Bool? { false }
+
+    func typeText(_ text: String) throws { log.append("type:\(text)") }
+
+    func pressKeys(_ chord: String) throws { log.append("keys:\(chord)") }
+
+    func backspace(_ count: Int) throws {}
+
+    func windowRect(_ window: WindowInfo) -> ScreenRect? { ScreenRect(x: 0, y: 0, width: 1000, height: 700) }
+
+    func listClickable(_ window: WindowInfo) async throws -> [UiElement] { clickable[window.handle] ?? [] }
+
+    func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] { window.handle == mail.handle ? menus : [] }
+
+    func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] { boxes[window.handle] ?? [] }
+
+    func click(_ element: UiElement) async throws -> DesktopResult {
+        log.append("click:\(element.id)")
+        onClick?()
+        return .ok("ok")
+    }
+
+    func focusTextBox(_ box: UiElement) async throws -> TextTargetResult {
+        log.append("focus:\(box.id)")
+        return TextTargetResult(success: true, message: "", hasTrailingText: false, focusIsEditable: true)
+    }
+}
+
+/// A model that answers with the queued plans.
+private final class PlanBrain: BrainModel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [String] = []
+    var availability = BrainAvailability.ready
+
+    func enqueue(_ reply: String) { lock.withLock { replies.append(reply) } }
+
+    func complete(_ messages: [ChatTurn]) async throws -> String {
+        try lock.withLock {
+            guard !replies.isEmpty else { throw CancellationError() }
+            return replies.removeFirst()
+        }
+    }
+}
+
+/// What Jarvis shows of what it does: the pointer's target and caption before each action (`onPointer`), "show me"
+/// requests that only point (their grammar too), and the steps of a task with several (`onSteps`).
+final class PointerCueTests: XCTestCase {
+    private var desktop: CueDesktop!
+    private var controller: InteractionController!
+    private var statuses: StatusLog!
+    private var cues: Recorder<PointerCue>!
+    private var steps: Recorder<StepChecklist>!
+    private var brain: PlanBrain!
+    private let parser = CommandParser()
+
+    override func setUp() {
+        super.setUp()
+        desktop = CueDesktop()
+        controller = makeController()
+    }
+
+    private func makeController(lead: TimeInterval = 0, brain withBrain: Bool = false) -> InteractionController {
+        let notepadApp = AppEntry(name: "Notepad", launch: "notepad.exe", processNames: ["notepad"])
+        let controller = InteractionController(
+            desktop, AppCatalog([notepadApp]), CommandParser(),
+            options: ControllerOptions(wakeWordEnabled: false, pointerLead: lead))
+        statuses = StatusLog()
+        cues = Recorder<PointerCue>()
+        steps = Recorder<StepChecklist>()
+        controller.onStatus = statuses.add
+        controller.onPointer = { [desktop, cues] cue in
+            desktop?.log.append("cue:\(cue.caption)")
+            cues?.add(cue)
+        }
+        controller.onSteps = steps.add
+        if withBrain {
+            brain = PlanBrain()
+            controller.brain = brain
+        }
+
+        controller.setListening(true)
+        return controller
+    }
+
+    private func say(_ text: String) async throws {
+        try await controller.handleTranscript(text, 0.9)
+    }
+
+    private func point(_ heard: String, mode: InteractionMode = .command) -> VoiceCommand? {
+        let commands = parser.parse(heard, mode).commands
+        return commands.count == 1 && commands[0].kind == .pointTo ? commands[0] : nil
+    }
+
+    // MARK: The grammar
+
+    func testShowMeQuestionsPointAtTheControlNamed() {
+        let cases = [
+            ("Where is the Save button?", "save"), ("Where's Don't Save?", "dont save"),
+            ("Show me where the subject field is.", "subject"), ("Point to Archive.", "archive"),
+            ("Point at the send button", "send"), ("Show me the Send button.", "send"),
+            ("Can you show me the archive icon please", "archive"), ("How do I save this file?", "save"),
+            ("How do I click Don't Save?", "dont save"), ("Show me how to archive this email.", "archive"),
+            ("Where can I find the Docs link?", "docs"), ("Hey Jarvis, where is the Cancel button?", "cancel"),
+        ]
+        for (heard, name) in cases {
+            XCTAssertEqual(point(heard)?.target?.name, name, heard)
+        }
+
+        XCTAssertTrue(CommandParser.isHowQuestion(point("How do I save this file?")?.argument ?? ""))
+        XCTAssertFalse(CommandParser.isHowQuestion(point("Where is the Save button?")?.argument ?? ""))
+        XCTAssertEqual(point("Where is the second Reply button on the left?")?.target,
+                       ElementTarget(name: "reply", region: .left, ordinal: 2))
+    }
+
+    func testShowMeDoesNotStealOtherCommands() {
+        let board = parser.parse("Show me my reminders.", .command).commands
+        XCTAssertEqual(board.map(\.kind), [.board])
+        XCTAssertEqual(parser.parse("Show the board.", .command).commands.map(\.kind), [.board])
+        XCTAssertEqual(parser.parse("Show me Notepad.", .command).commands, [VoiceCommand(.switchToApp, "notepad")])
+        XCTAssertEqual(parser.parse("Show me the numbers.", .command).commands, [VoiceCommand(.showNumbers)])
+        XCTAssertEqual(parser.parse("Show me the second tab.", .command).commands.map(\.kind), [.selectTab])
+        XCTAssertNil(point("Show me what was above."))
+        XCTAssertNil(point("How do I"))
+
+        // While typing, only after the wake word.
+        let typed = parser.parse("Where is the Save button?", .dictation)
+        XCTAssertEqual(typed.commands, [])
+        XCTAssertEqual(typed.dictationText, "Where is the Save button?")
+        XCTAssertNotNil(point("Hey Jarvis, where is the Save button?", mode: .dictation))
+    }
+
+    // MARK: The pointer before actions
+
+    func testAClickFliesThePointerThereFirst() async throws {
+        try await say("Click Cancel.")
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+        XCTAssertEqual(cues.all, [PointerCue(rect: cancel.rect, caption: "Click “Cancel”", intent: .act)])
+    }
+
+    func testCaptionsSayWhatJarvisDoes() async throws {
+        try await say("Click Docs.")
+        try await say("Click Save As.")
+        try await say("Start typing in the subject box.")
+        XCTAssertEqual(cues.all.map(\.caption), ["Open “Docs”", "Choose “Save As…”", "Type in “Subject”"])
+        XCTAssertEqual(cues.all.map(\.rect), [docs.rect, saveMenu.rect, subject.rect])
+        XCTAssertEqual(desktop.log, ["cue:Open “Docs”", "click:3", "cue:Choose “Save As…”", "click:6",
+                                     "cue:Type in “Subject”", "focus:7"])
+    }
+
+    func testAClickWaitingForYesOnlyPoints() async throws {
+        try await say("Click delete draft.")
+        XCTAssertEqual(desktop.log, ["cue:Click “Delete draft”?"])
+        XCTAssertEqual(cues.all.last?.intent, .show)
+        XCTAssertEqual(statuses.last?.kind, .warning)
+        XCTAssertEqual(statuses.last?.phase, .confirming, "waiting for yes, not a failure")
+        try await say("Yes.")
+        XCTAssertEqual(desktop.log.suffix(2), ["cue:Click “Delete draft”", "click:5"])
+        XCTAssertEqual(cues.all.last?.intent, .act)
+    }
+
+    func testThePointerHoldsTheActionBackOnlyBriefly() async throws {
+        controller = makeController(lead: 10)
+        let started = Date()
+        try await say("Click Cancel.")
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1, "the lead is capped at 150 ms")
+        XCTAssertEqual(InteractionController.maxPointerLead, 0.15)
+    }
+
+    func testNoPointerForAControlWithoutAPlace() async throws {
+        desktop.clickable[mail.handle] = [UiElement(id: 9, name: "Send", role: .button, rect: box(0, 0, 0, 0))]
+        try await say("Click send.")
+        XCTAssertEqual(desktop.log, ["click:9"])
+    }
+
+    // MARK: Show me
+
+    func testShowMePointsWithoutClicking() async throws {
+        try await say("Where is the Don't Save button?")
+        XCTAssertEqual(desktop.log, ["cue:Click “Don't Save”"])
+        XCTAssertEqual(cues.all.last?.intent, .show)
+        XCTAssertEqual(cues.all.last?.hold, 3)
+        XCTAssertEqual(statuses.last?.kind, .success)
+        XCTAssertEqual(statuses.last?.phase, .pointing)
+        XCTAssertEqual(statuses.last?.message, "Click “Don't Save” — I'm pointing at it.")
+    }
+
+    func testShowMeFindsTextBoxesAndMenuItemsToo() async throws {
+        try await say("Show me where the subject field is.")
+        XCTAssertEqual(cues.all.last?.caption, "Type in “Subject”")
+        desktop.menus = [UiElement(id: 8, name: "Export as PDF…", role: .menuItem, rect: box(0, 0, 0, 0))]
+        try await say("How do I export as PDF?")
+        XCTAssertEqual(cues.all.count, 1, "a closed menu has no place to point at")
+        XCTAssertEqual(statuses.last?.message, "Choose “Export as PDF…” in the menu bar.")
+        XCTAssertEqual(desktop.log, ["cue:Type in “Subject”"], "nothing is clicked or focused")
+    }
+
+    func testShowMeSaysSoWhenNothingMatches() async throws {
+        try await say("Where is the Publish button?")
+        XCTAssertEqual(desktop.log, [])
+        XCTAssertEqual(statuses.last?.kind, .warning)
+        XCTAssertEqual(statuses.last?.message, "I couldn't find “publish” on this screen.")
+    }
+
+    func testShowMeAsksTheBrainWhenTheNameIsntOnScreen() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("Archive it with this button.", [("click", "Archive", "")]))
+        try await say("How do I get rid of this email?")
+        XCTAssertEqual(statuses.all.first { $0.message == "Thinking…" }?.phase, .thinking)
+        XCTAssertEqual(desktop.log, ["cue:Click “Archive”"], "the plan only points")
+        XCTAssertEqual(statuses.last?.message, "Archive it with this button.")
+        XCTAssertEqual(statuses.last?.phase, .pointing)
+
+        brain.enqueue(planReply("", [("click", "Publish", "")]))
+        try await say("How do I publish this?")
+        XCTAssertEqual(statuses.last?.message, "I couldn't find that on this screen.")
+        XCTAssertEqual(desktop.log.count, 1)
+    }
+
+    // MARK: Steps
+
+    func testAPlanShowsItsStepsAsTheyRun() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("Archived.", [("click", "Cancel", ""), ("click", "Archive", "")]))
+        try await say("Cancel that and archive the email.")
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2", "cue:Click “Archive”", "click:4"])
+        XCTAssertEqual(steps.all.map { $0.steps.map(\.state) }, [
+            [.pending, .pending], [.running, .pending], [.done, .pending], [.done, .running], [.done, .done],
+            [.done, .done],
+        ])
+        XCTAssertEqual(steps.all.last?.steps.map(\.title), ["Click “Cancel”", "Click “Archive”"])
+        XCTAssertEqual(steps.all.map(\.finished), [false, false, false, false, false, true])
+        XCTAssertEqual(steps.all.first?.window, ScreenRect(x: 0, y: 0, width: 1000, height: 700))
+    }
+
+    func testAFailedStepIsMarkedAndEndsTheChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Cancel", ""), ("click", "Publish", ""), ("click", "Archive", "")]))
+        try await say("Cancel, publish and archive it.")
+        let last = try XCTUnwrap(steps.all.last)
+        XCTAssertTrue(last.finished)
+        XCTAssertEqual(last.steps.map(\.state), [.done, .failed, .pending])
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+    }
+
+    func testAPlanCancelledBetweenStepsStillEndsItsChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Cancel", ""), ("click", "Archive", "")]))
+        desktop.onClick = { cancelCurrentTask() }
+        let request = Task { try await self.say("Cancel that and archive the email.") }
+        try await request.value
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+        XCTAssertEqual(statuses.last?.message, "Stopped.")
+        let last = try XCTUnwrap(steps.all.last)
+        XCTAssertTrue(last.finished, "so the checklist goes")
+        XCTAssertEqual(last.steps.map(\.state), [.done, .failed])
+    }
+
+    func testAPlanCancelledAfterYesStillEndsItsChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Cancel", ""), ("click", "Delete draft", ""), ("click", "Archive", "")]))
+        try await say("Cancel, delete the draft and archive it.")
+        XCTAssertEqual(statuses.last?.phase, .confirming)
+        XCTAssertEqual(steps.all.last?.steps.map(\.state), [.done, .waiting, .pending])
+        XCTAssertEqual(steps.all.last?.finished, true)
+
+        desktop.onClick = { cancelCurrentTask() }
+        let yes = Task { try await self.say("Yes.") }
+        try await yes.value
+        XCTAssertEqual(desktop.log.suffix(1), ["click:5"])
+        let last = try XCTUnwrap(steps.all.last)
+        XCTAssertTrue(last.finished)
+        XCTAssertEqual(last.steps.map(\.state), [.done, .done, .failed])
+    }
+
+    func testAOneStepPlanHasNoChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Archive", "")]))
+        try await say("Archive the email.")
+        XCTAssertEqual(steps.all, [])
+    }
+
+    func testChainedCommandsShowTheirSteps() async throws {
+        try await say("Open Notepad and start typing.")
+        XCTAssertEqual(steps.all.last?.steps, [TaskStep("Open “notepad”", .done), TaskStep("Start typing", .done)])
+        XCTAssertEqual(steps.all.last?.finished, true)
+        XCTAssertEqual(steps.all.first?.steps.map(\.state), [.pending, .pending])
+    }
+
+    func testAvatarRequestsGetThePointerToo() async throws {
+        let outcome = try await controller.runAvatarRequest("click cancel", plan: false)
+        XCTAssertEqual(outcome, .done("Clicked “Cancel”."))
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+    }
+}

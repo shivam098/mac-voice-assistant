@@ -47,6 +47,9 @@ public final class AssistantHost: @unchecked Sendable {
     static let sampleRate = Decoding.sampleRate
     static let previewInterval: UInt64 = 600_000_000
 
+    /// How long an action waits for the pointer flying to it (`ControllerOptions.pointerLead`): it's nearly there.
+    static let pointerLead: TimeInterval = 0.12
+
     /// A pause this long ends a phrase of a dictation typed as it's spoken, as in ThumbFree.
     static let phrasePauseMs = 700
 
@@ -87,6 +90,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// The live transcript while a dictation records; nil clears it.
     public let dictationPreview = HostEvent<String?>()
 
+    /// The words heard so far while the hold-to-talk key is held (the pill's live words); nil clears them.
+    public let heardSoFar = HostEvent<String?>()
+
     /// The dictation language changed.
     public let dictationLanguageChanged = HostEvent<DictationLanguage>()
 
@@ -98,6 +104,12 @@ public final class AssistantHost: @unchecked Sendable {
 
     public let clicked = HostEvent<ScreenRect>()
     public let woke = HostEvent<Void>()
+
+    /// A control Jarvis is about to act on, or only points at: the pointer flies there (`InteractionController.onPointer`).
+    public let pointer = HostEvent<PointerCue>()
+
+    /// The steps of a task with several, as they're planned and run (`InteractionController.onSteps`).
+    public let steps = HostEvent<StepChecklist>()
 
     /// "Show my ideas" and the like: open the window on the idea board (that list, or the whole board for nil).
     public let showBoardRequested = HostEvent<BoardList?>()
@@ -234,6 +246,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// kept for the command too.
     let holdBuffering = Locked(false)
 
+    /// Transcribes the held command as it's said, for `heardSoFar` (`livePreview`).
+    let heldPreview = Locked<Task<Void, Never>?>(nil)
+
     /// Parakeet 110M for commands (Settings › Command recognition › Fast English model) when English dictation uses
     /// another model; with English dictation's Standard model, that one (`dictationModel`) hears commands too.
     let commandModel = Locked<SpeechModel?>(nil)
@@ -324,7 +339,7 @@ public final class AssistantHost: @unchecked Sendable {
                 brainPlanLimit: settings.speed == .fast ? Self.fastPlanLimit : 60, brainFollowUpTimeout: 10,
                 smartFormatting: settings.smartFormatting,
                 vocabulary: Self.wordList(settings.dictationVocabulary),
-                casualChat: settings.casualChatStyle, speed: settings.speed),
+                casualChat: settings.casualChatStyle, speed: settings.speed, pointerLead: Self.pointerLead),
             formatter: formatter,
             memory: memory)
         segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: settings.endSilenceMs))
@@ -365,6 +380,8 @@ public final class AssistantHost: @unchecked Sendable {
         controller.onHighlight = { [unowned self] rect in self.raise(self.highlight, rect) }
         controller.onClicked = { [unowned self] rect in self.raise(self.clicked, rect) }
         controller.onWake = { [unowned self] in self.raise(self.woke, ()) }
+        controller.onPointer = { [unowned self] cue in self.raise(self.pointer, cue) }
+        controller.onSteps = { [unowned self] checklist in self.raise(self.steps, checklist) }
         controller.board = board
         controller.onShowBoardRequested = { [unowned self] list in self.raise(self.showBoardRequested, list) }
         controller.onWeeklyReviewRequested = { [unowned self] in self.raise(self.weeklyReviewRequested, ()) }

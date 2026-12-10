@@ -95,6 +95,8 @@ enum HelpText {
                     "“Click New on the left” · “Click Library” · “Select Bibhash Morang” (chat lists)",
                     "“Start typing in YouTube” · “Start typing in the message box”",
                     "“Show numbers” → say a number · “Hide numbers”",
+                    "Show me, without clicking: “Where is the Save button?” · “How do I archive this?” · “Show me "
+                        + "the Send button” · “Point to Subject” → the pointer and a glowing box show where",
                     "Delete / merge / sign out / pay → say “yes” to confirm",
                 ]),
             HelpSection(

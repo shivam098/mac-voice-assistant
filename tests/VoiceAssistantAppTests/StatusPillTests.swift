@@ -134,7 +134,7 @@ final class StatusPillTests: XCTestCase {
         func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
         pill.showMode(.standby)
         pill.woke()
-        pill.showMode(.command, activity: AssistantHost.holdToTalkLabel)
+        pill.showMode(.command, activity: StatusPill.holdToTalk)
         XCTAssertEqual(surface(), .glass)
         pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened TextEdit.", heard: "open TextEdit"))
         pill.showMode(.standby)
@@ -424,6 +424,68 @@ final class StatusPillTests: XCTestCase {
         let panel = FloatingPanel.make(FirstClickHostingView(rootView: StatusPill.MinimizeButton(action: {})))
         XCTAssertTrue(panel.allowsToolTipsWhenApplicationIsInactive)
         XCTAssertFalse(panel.canBecomeKey, "and they never take the keyboard")
+    }
+
+    /// The state word: from what's heard, the status's phase or kind, and the pointer; it goes with the message.
+    func testTheStateWordSaysWhatJarvisIsDoing() {
+        var pill = StatusPill.Model()
+        pill.showMode(.command)
+        XCTAssertNil(pill.display.state)
+        pill.showMode(.command, activity: StatusPill.hearing)
+        XCTAssertEqual(pill.display.state, .listening)
+        pill.showMode(.command, activity: StatusPill.transcribing)
+        XCTAssertEqual(pill.display.state, .thinking)
+        pill.showMode(.command)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .info, message: "Thinking…", heard: "open mail",
+                                        phase: .thinking))
+        XCTAssertEqual(pill.display.state, .thinking)
+        pill.showPhase(.acting)
+        XCTAssertEqual(pill.display.state, .acting)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Done.", heard: "open mail"))
+        XCTAssertEqual(pill.display.state?.label, "Done")
+        pill.showStatus(AssistantStatus(mode: .command, kind: .warning, message: "I couldn't find it."))
+        XCTAssertEqual(pill.display.state?.label, "Couldn't")
+        pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Click “Save” — I'm pointing at it.",
+                                        phase: .pointing))
+        XCTAssertEqual(pill.display.state, .pointing)
+        pill.showStatus(AssistantStatus(
+            mode: .command, kind: .warning, message: "“Delete” can't be undone. Say “yes” to click it, or “no”.",
+            phase: .confirming))
+        XCTAssertEqual(pill.display.state?.label, "Say yes?", "a question isn't a failure")
+        pill.showStatus(AssistantStatus(mode: .command, kind: .info, message: "Opening Mail…"))
+        XCTAssertNil(pill.display.state)
+        pill.showPhase(.speaking)
+        XCTAssertEqual(pill.display.state?.label, "Speaking")
+        pill.fadeStatus()
+        XCTAssertNil(pill.display.state)
+    }
+
+    /// The "you said" line: the words as they're heard, dimmed, then as the status heard them.
+    func testYouSaidShowsTheWordsAsHeardThenAsUnderstood() {
+        var pill = StatusPill.Model(minimized: true)
+        pill.showMode(.command, activity: StatusPill.holdToTalk)
+        XCTAssertEqual(pill.display.state, .listeningUntilRelease)
+        XCTAssertEqual(pill.display.mode, "Listening, release to send")
+        XCTAssertNotNil(pill.display.bars, "the level meter shows while the key is held")
+        XCTAssertNil(pill.display.hint)
+        XCTAssertFalse(pill.dictating, "a held key's request isn't a dictation")
+        pill.showInputLevel(1) { 0.5 }
+        XCTAssertGreaterThan(pill.display.bars?[2] ?? 0, 4)
+
+        pill.showHeardSoFar("open ma")
+        XCTAssertEqual(pill.display.youSaid, "“open ma”")
+        XCTAssertTrue(pill.display.youSaidIsPartial)
+        pill.showMode(.command)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened Mail.", heard: "open Mail"))
+        XCTAssertEqual(pill.display.youSaid, "“open Mail”")
+        XCTAssertFalse(pill.display.youSaidIsPartial)
+        XCTAssertTrue(pill.isShown, "a minimized pill stays while it shows what was said")
+        pill.fadeStatus()
+        XCTAssertNil(pill.display.youSaid)
+
+        pill.showHeardSoFar("never mind")
+        pill.showHeardSoFar(nil)
+        XCTAssertNil(pill.display.youSaid, "words still being heard go when they're dropped")
     }
 
     private func assertBars(_ expected: [Double], _ pill: StatusPill.Model, line: UInt = #line) throws {

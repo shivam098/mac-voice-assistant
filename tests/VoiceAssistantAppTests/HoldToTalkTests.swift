@@ -177,7 +177,7 @@ final class HoldToTalkTests: XCTestCase {
     /// A tap or a shortcut with the key throws the recording away and runs nothing; with Whisper (the default) a held
     /// command is heard with Whisper.
     func testACancelledHoldRunsNothingAndWhisperIsTheDefault() async throws {
-        let rig = HostRig()
+        let rig = HostRig(settings: Self.withoutLiveWords)
         _ = await rig.startListening()
         rig.speech.english.always = "Open TextEdit."
         rig.host.beginHeldCommand(1)
@@ -202,7 +202,7 @@ final class HoldToTalkTests: XCTestCase {
     /// Until the hold is confirmed (a ⌘ shortcut may still follow) nothing changes: a paused microphone isn't started,
     /// and voice listening keeps what it was hearing, which still runs.
     func testAnUnconfirmedHoldTouchesNeitherTheMicrophoneNorVoiceListening() async throws {
-        let rig = HostRig()
+        let rig = HostRig(settings: Self.withoutLiveWords)
         _ = await rig.startListening()
         rig.speech.wake.hears("Hey Jarvis, open TextEdit.")
         rig.speech.english.hears("Hey Jarvis, open TextEdit.")
@@ -239,7 +239,7 @@ final class HoldToTalkTests: XCTestCase {
 
     /// What's said in the 0.3 s before the hold is confirmed is part of the command.
     func testTheFirstWordsBeforeTheHoldIsConfirmedAreKept() async throws {
-        let rig = HostRig()
+        let rig = HostRig(settings: Self.withoutLiveWords)
         _ = await rig.startListening()
         rig.speech.english.always = "Open TextEdit."
         rig.host.beginHeldCommand(1)
@@ -259,7 +259,7 @@ final class HoldToTalkTests: XCTestCase {
     /// A hold whose key-up was lost doesn't record forever: past the limit it's stopped and thrown away, the keys are
     /// told to forget the press, and the pill says so.
     func testAHoldThatGoesOnTooLongIsStopped() async throws {
-        let rig = HostRig()
+        let rig = HostRig(settings: Self.withoutLiveWords)
         _ = await rig.startListening()
         rig.speech.english.always = "Open TextEdit."
         let stopped = Locked<[Int]>([])
@@ -279,6 +279,34 @@ final class HoldToTalkTests: XCTestCase {
         XCTAssertEqual(rig.desktop.opened, [], "nothing stale runs")
         XCTAssertEqual(rig.speech.english.calls, [])
         XCTAssertEqual(rig.host.mode, .standby)
+        await rig.close()
+    }
+
+    /// The host's settings without the words heard so far, so only the command's own transcription hears the audio.
+    static var withoutLiveWords: AppSettings {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        return settings
+    }
+
+    /// With the live preview on, the words heard so far go to the pill while the key is held (its live-words hook), and
+    /// are cleared when a hold is thrown away.
+    func testTheWordsHeardSoFarShowWhileTheKeyIsHeld() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        rig.speech.english.always = "open text"
+        let heard = Locked<[String?]>([])
+        let subscription = rig.host.heardSoFar.subscribe { text in heard.update { $0.append(text) } }
+        defer { subscription.cancel() }
+        rig.host.beginHeldCommand(1)
+        rig.host.showHeldCommand(1)
+        _ = await eventually { rig.log.labels.contains(AssistantHost.holdToTalkLabel) }
+        rig.microphone.feed(TestAudio.tone(1.2))
+        let shown = await eventually { heard.value.contains("open text") }
+        XCTAssertTrue(shown)
+        rig.host.endHeldCommand(cancel: true)
+        let cleared = await eventually { heard.value.last == .some(nil) }
+        XCTAssertTrue(cleared)
         await rig.close()
     }
 

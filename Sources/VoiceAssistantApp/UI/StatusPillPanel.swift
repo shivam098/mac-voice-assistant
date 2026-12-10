@@ -96,13 +96,31 @@ extension StatusPill {
         public func showStatus(_ update: AssistantStatus) {
             model.showStatus(update)
             syncDots()
+            restartFade()
+            render()
+        }
+
+        /// The message, what was heard, the place and the state go `Model.messageTime` from now.
+        private func restartFade() {
             fade?.invalidate()
             fade = schedule(after: Model.messageTime, repeats: false) { pill in
                 pill.fade = nil
                 pill.model.fadeStatus()
                 pill.render()
             }
+        }
 
+        /// What Jarvis is doing, from something other than a status line (the pointer, speaking): see
+        /// `Model.showPhase`. It goes `Model.messageTime` later, or with the next status.
+        public func showPhase(_ phase: AssistantPhase) {
+            model.showPhase(phase)
+            restartFade()
+            render()
+        }
+
+        /// The words heard so far while a request is spoken (hold-to-talk): see `Model.showHeardSoFar`.
+        public func showHeardSoFar(_ text: String?) {
+            model.showHeardSoFar(text)
             render()
         }
 
@@ -137,6 +155,13 @@ extension StatusPill {
             recordingClock?.invalidate()
             recordingClock = nil
             panel.orderOut(nil)
+        }
+
+        /// Where the pointer starts: the middle of the pill's lower edge, in AppKit's coordinates; nil while it's off
+        /// the screen.
+        var pointerOrigin: CGPoint? {
+            guard isOnScreen else { return nil }
+            return CGPoint(x: panel.frame.midX, y: panel.frame.minY + 6)
         }
 
         /// The pill is on the screen, and not fading out (tests).
@@ -275,6 +300,12 @@ extension StatusPill {
         }
 
         private var live: Bool { model.avatar != nil && !model.dictating }
+
+        /// The "you said" line: in the glass notch, compact or not, unless a dictation's words show; the plain panel
+        /// keeps its "Heard: …" line.
+        private var youSaid: String? {
+            surface == .glass && display.preview == nil ? display.youSaid : nil
+        }
         private var wakeHelp: String {
             ["Click to wake Jarvis", display.mode, display.badge == nil ? nil : languageHelp]
                 .compactMap { $0 }.joined(separator: ". ")
@@ -303,7 +334,7 @@ extension StatusPill {
             Limited(width: widthLimit) {
                 VStack(alignment: .leading, spacing: 5) {
                     header
-                    if display.preview != nil || display.hint != nil || display.message != nil
+                    if display.preview != nil || display.hint != nil || display.message != nil || youSaid != nil
                         || (expanded && (display.place != nil || display.heard != nil)) {
                         details
                             .padding(.leading, 9)
@@ -356,6 +387,9 @@ extension StatusPill {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(display.mode)
+                if let state = display.state, state.label != display.mode {
+                    StateChip(phase: state, glass: surface == .glass)
+                }
                 if live, let endAvatar {
                     NotchButton(label: "End live session", help: "End the live avatar session.",
                                 action: endAvatar, symbol: "stop.fill")
@@ -398,6 +432,10 @@ extension StatusPill {
                     line(place, size: 11, colour: Colours.place)
                 }
 
+                if let youSaid {
+                    YouSaidLine(text: youSaid, partial: display.youSaidIsPartial, glass: surface == .glass)
+                }
+
                 if let preview = display.preview {
                     Limited(width: 440) {
                         Text(preview).font(.system(size: 13))
@@ -414,7 +452,7 @@ extension StatusPill {
                     line(message, size: 12, colour: display.messageColour)
                 }
 
-                if expanded, let heard = display.heard {
+                if expanded, youSaid == nil, let heard = display.heard {
                     line(heard, size: 11, colour: Colour.muted, italic: true)
                 }
             }
@@ -523,6 +561,79 @@ extension StatusPill {
             .background(HoverTracker { hovering = $0 })
             .accessibilityLabel(compactGlass ? "Use compact notch details" : "Minimize status panel")
             .help(compactGlass ? "Show fewer details while active" : Self.help)
+        }
+    }
+
+    /// What Jarvis is doing, in a word, at the header's end: a small tinted capsule with a symbol.
+    struct StateChip: View {
+        let phase: AssistantPhase
+        let glass: Bool
+
+        static func symbol(_ phase: AssistantPhase) -> String {
+            switch phase {
+            case .listening, .listeningUntilRelease: return "mic.fill"
+            case .thinking: return "sparkles"
+            case .pointing: return "hand.point.up.left.fill"
+            case .acting: return "cursorarrow.click.2"
+            case .speaking: return "speaker.wave.2.fill"
+            case .confirming: return "questionmark"
+            case .done: return "checkmark"
+            case .failed: return "exclamationmark"
+            }
+        }
+
+        static func tint(_ phase: AssistantPhase) -> Color {
+            switch phase {
+            case .listening, .listeningUntilRelease: return .cyan
+            case .thinking, .speaking: return .purple
+            case .pointing: return .orange
+            case .acting: return .teal
+            case .confirming: return .gray
+            case .done: return .green
+            case .failed: return .red
+            }
+        }
+
+        var body: some View {
+            let tint = Self.tint(phase)
+            HStack(spacing: 4) {
+                Image(systemName: Self.symbol(phase)).font(.system(size: 9, weight: .bold)).foregroundStyle(tint)
+                Text(phase.label)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(glass ? Color.primary : .white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background { Capsule().fill(tint.opacity(glass ? 0.16 : 0.28)) }
+            .overlay { Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 0.5) }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(phase.label)
+        }
+    }
+
+    /// "You said “open Mail”": dimmed while it's still being heard.
+    struct YouSaidLine: View {
+        let text: String
+        let partial: Bool
+        let glass: Bool
+
+        var body: some View {
+            Limited(width: 440) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "quote.bubble.fill").font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(text)
+                        .font(.system(size: 12).italic())
+                        .foregroundStyle(glass ? Color.primary : Color(Colour.text))
+                        .lineLimit(2)
+                        .truncationMode(.head)
+                }
+                .opacity(partial ? 0.6 : 1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("You said \(text)")
         }
     }
 

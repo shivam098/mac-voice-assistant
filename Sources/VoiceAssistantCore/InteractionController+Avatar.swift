@@ -83,9 +83,13 @@ extension InteractionController {
             currentSpoken = nil
         }
 
-        for command in parsed.commands {
+        let chain = chainSteps(parsed.commands)
+        defer { chain?.end() }
+        for (index, command) in parsed.commands.enumerated() {
             try Task.checkCancellation()
+            chain?.running(index)
             let ok = try await execute(command, heard)
+            chain?.ran(index, ok: ok, waiting: isAwaitingAnswer)
             trace("avatar command \(Self.name(of: command.kind)) \(ok ? "ok" : "failed")")
             if isAwaitingAnswer {
                 // A click that can't be undone, or a choice between matches: Jarvis asks first.

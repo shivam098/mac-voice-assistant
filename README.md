@@ -29,8 +29,11 @@ only when you add your own API key and start an avatar session).
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
-  Tuesday"). Or hold **Right Command**, say the command and let go: it runs at once, with no wake word and no wait for
-  a pause (the key is a setting, under Speed: on in a new install, off after an update until you turn it on).
+  Tuesday"). Before Jarvis clicks, presses, opens a link or puts the cursor in a box, a small glowing pointer flies
+  from the notch to it and a caption says what it's doing ("Click “Don't Save”"); a task with several steps shows them
+  as a checklist. "Where is the Save button?", "how do I archive this?" or "show me the Send button" only point. Or
+  hold **Right Command**, say the command and let go: it runs at once, with no wake word and no wait for a pause (the
+  key is a setting, under Speed: on in a new install, off after an update until you turn it on).
 - **Speed.** Settings › Speed › **Fast** makes Jarvis act in about a second: the AI brain runs the standard model
   (Qwen3 4B, even when Large is chosen, if it's on the Mac), reads less of the screen, plans once with a short reply,
   waits at most 2 seconds for a window to appear, and says when it can't (with a hint to switch) rather than handing
@@ -136,6 +139,8 @@ Resume from the menu bar or with **Control–Shift–Space**. Esc still cancels 
 The bubble disappears when the interaction ends; ambient speech doesn't bring it back. Without a notch it opens
 below the middle of the menu bar. Reduce Motion keeps the reflection still. Menu › **Show expanded notch details**
 adds what Jarvis heard and where it acted. Settings › General can turn off the glass, click-to-wake and click ripples.
+The bubble names what Jarvis is doing in a word (Listening, Thinking, Pointing, Acting, Speaking, Done or Couldn't)
+and shows what you said. Reduce Motion skips the pointer's flight: the box and caption just fade in.
 
 **AirPods and Beats.** While Jarvis listens with their microphone, macOS 14 and later turn a press of the stem or of
 AirPods Max's Digital Crown into "mute the microphone", so it no longer plays or pauses music. Jarvis takes that press
