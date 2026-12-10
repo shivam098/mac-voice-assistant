@@ -1180,6 +1180,58 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// A mute press and an unmute press while the queue is busy: the mute's work finds Jarvis unmuted again and leaves
+    /// listening on, rather than dropping every phrase while it shows as listening.
+    func testAMuteUndoneBeforeItsWorkRunsLeavesJarvisListening() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        let gate = Locked(true)
+        let busy = blockQueue(rig, gate)
+        XCTAssertTrue(rig.host.headphoneMute(true))
+        XCTAssertTrue(rig.host.headphoneMute(false))
+        gate.value = false
+        await busy.value
+        try await rig.settle()
+
+        XCTAssertEqual(rig.host.mode, .standby)
+        XCTAssertFalse(rig.host.pausePending.value)
+        XCTAssertTrue(rig.microphone.isRunning)
+        rig.speech.wake.hears("Hey Jarvis, open TextEdit.")
+        rig.speech.english.hears("Hey Jarvis, open TextEdit.")
+        rig.microphone.feed(TestAudio.phrase())
+        let opened = await eventually { rig.desktop.opened == ["TextEdit"] }
+        XCTAssertTrue(opened)
+        await rig.close()
+    }
+
+    /// The dictation key tapped before a mute press, both waiting on a busy queue: the dictation ends the mute, and
+    /// afterwards voice listening carries on with the microphone on.
+    func testADictationQueuedBeforeAMuteLeavesJarvisListening() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        _ = await rig.startListening()
+        let gate = Locked(true)
+        let busy = blockQueue(rig, gate)
+        rig.host.beginDictationCapture(1)
+        rig.host.headphoneMute(true)
+        gate.value = false
+        await busy.value
+        let recording = await eventually { rig.log.labels.contains(DictationLabels.listening) }
+        XCTAssertTrue(recording)
+        rig.microphone.feed(TestAudio.tone(1))
+        rig.speech.english.hears("hello world")
+        rig.host.endDictationCapture(cancel: false)
+        let typed = await eventually { rig.desktop.typed.count == 1 }
+        try await rig.settle()
+
+        XCTAssertTrue(typed)
+        XCTAssertEqual(rig.host.mode, .standby)
+        XCTAssertFalse(rig.host.pausePending.value)
+        XCTAssertTrue(rig.microphone.isRunning)
+        await rig.close()
+    }
+
     /// Resuming listening and the dictation key end the headphones' mute and unmute the app's input; after the
     /// dictation, listening stays paused as it was.
     func testResumingOrDictatingEndsTheHeadphonesMute() async throws {
@@ -1233,6 +1285,25 @@ final class AssistantHostTests: XCTestCase {
         XCTAssertEqual(rig.host.mode, .paused)
         XCTAssertFalse(rig.microphone.isRunning)
         await rig.close()
+    }
+
+    /// Holds the host's work queue with an item of its own until `gate` is false, once that item is running.
+    private func blockQueue(_ rig: HostRig, _ gate: Locked<Bool>) -> Task<Void, Never> {
+        let running = Locked(false)
+        let task = Task<Void, Never> {
+            try? await rig.host.runOnQueue {
+                running.value = true
+                while gate.value {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+            }
+        }
+
+        while !running.value {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+
+        return task
     }
 
     /// A dictation with the dictation key: `words` are what the speech model hears.

@@ -218,6 +218,8 @@ public final class AssistantHost: @unchecked Sendable {
     /// The headphones' press muted Jarvis ("Mute Jarvis's microphone"): the microphone's samples are dropped and
     /// listening shows as paused until the next press, a resume or a dictation.
     let headphoneMuted = Locked(false)
+    /// Counts `cancelPendingWork`'s calls, so the headphones' mute can tell whether another pause came after it.
+    let pauseSerial = Locked(0)
     /// Sets the app's input back to unmuted (`HeadphonePress.releaseMute`), given why.
     let inputMuteRelease = Locked<(@Sendable (String) -> Void)?>(nil)
 
@@ -660,7 +662,8 @@ public final class AssistantHost: @unchecked Sendable {
         guard muted else {
             if headphoneMuted.exchange(false) {
                 enqueue { [self] in
-                    if controller.mode == .paused && !avatarHold.value.suspended {
+                    // Paused by the mute, or about to be: the mute's own work may not have run yet.
+                    if (controller.mode == .paused || pausePending.value) && !avatarHold.value.suspended {
                         await startListening()
                     }
                 }
@@ -674,8 +677,18 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         cancelPendingWork()
+        let serial = pauseSerial.value
         enqueue { [self] in
-            guard headphoneMuted.value else { return }
+            guard headphoneMuted.value else {
+                // Unmuted (a press, the dictation key) before this ran: what `cancelPendingWork` stopped carries on,
+                // unless something else has asked for a pause since.
+                if pauseSerial.value == serial && controller.mode != .paused && !avatarHold.value.suspended {
+                    pausePending.value = false
+                }
+
+                return
+            }
+
             postVoiceActivity(nil)
             setListening(false)
             report(.info, Self.headphoneMutedMessage)
@@ -823,6 +836,7 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// Drops queued speech and cancels a voice action in progress, at once, from any thread.
     func cancelPendingWork() {
+        pauseSerial.update { $0 += 1 }
         pausePending.value = true
         generation.update { $0 += 1 }
         actions.cancel()

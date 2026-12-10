@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ThumbFreeMac
 import VoiceAssistantCore
@@ -145,6 +146,35 @@ final class HeadphonePressTests: XCTestCase {
         XCTAssertTrue(MicrophoneRoute.needsRestart(from: lidClosed, to: lidClosed, defaultInputChanged: true))
         XCTAssertFalse(MicrophoneRoute.needsRestart(from: lidClosed, to: lidClosed, defaultInputChanged: false))
         XCTAssertFalse(MicrophoneRoute.needsRestart(from: builtIn, to: builtIn, defaultInputChanged: true))
+    }
+
+    /// A multichannel interface or aggregate device (4 channels here): the audio queue's interleaved samples become one
+    /// buffer a channel, which AudioCapture's converter takes and averages to mono.
+    func testAFourChannelInputBecomesAMonoCapture() throws {
+        XCTAssertNil(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 4), "why a layout is needed")
+        let format = try XCTUnwrap(ChosenInput.captureFormat(sampleRate: 48_000, channels: 4))
+        XCTAssertEqual(format.channelCount, 4)
+        XCTAssertEqual(format.commonFormat, .pcmFormatFloat32)
+        XCTAssertFalse(format.isInterleaved)
+        XCTAssertNil(ChosenInput.captureFormat(sampleRate: 48_000, channels: 0))
+
+        // At the speech models' rate, so the converter only averages the channels.
+        let speechRate = try XCTUnwrap(ChosenInput.captureFormat(sampleRate: 16_000, channels: 4))
+        let interleaved: [Float] = [0.1, 0.2, 0.3, 0.4, -0.4, -0.4, 0, 0]
+        let buffer = try XCTUnwrap(
+            interleaved.withUnsafeBufferPointer {
+                ChosenInput.pcmBuffer(interleaved: $0.baseAddress!, frames: 2, format: speechRate)
+            })
+        XCTAssertEqual(buffer.frameLength, 2)
+        XCTAssertEqual(buffer.floatChannelData?[3][0], 0.4)
+        XCTAssertEqual(buffer.floatChannelData?[1][1], -0.4)
+
+        let converter = try XCTUnwrap(AudioCapture.Converter(inputFormat: speechRate))
+        XCTAssertTrue(converter.accepts(buffer.format))
+        let mono = converter.convert(buffer)
+        XCTAssertEqual(mono.count, 2)
+        XCTAssertEqual(mono[0], 0.25, accuracy: 0.0001)
+        XCTAssertEqual(mono[1], -0.2, accuracy: 0.0001)
     }
 
     func testWithoutAnyInputDeviceTheChosenInputCantStart() {

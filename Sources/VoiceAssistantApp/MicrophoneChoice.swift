@@ -106,17 +106,22 @@ public protocol AudioDevices: AnyObject {
     func unwatch()
 }
 
-/// The microphone `MicrophoneSource.builtIn` comes to, for ThumbFreeMac's `AudioCapture`: Core Audio's input unit
-/// (AUHAL, input only) on the chosen device, which leaves the Mac's default input and output as they are. (Choosing the
-/// device of AVAudioEngine's input node instead blocked for 3 to 6 seconds, the engine reconfiguring its output.) When
-/// the route changes (the lid opens or closes, a device comes or goes, or the selected input changes while it's
-/// followed) or the device's format changes, `changed` starts the capture again.
+/// The microphone `MicrophoneSource.builtIn` comes to, for ThumbFreeMac's `AudioCapture`: an input audio queue on the
+/// chosen device, which leaves the Mac's default input and output as they are. (Choosing the device of AVAudioEngine's
+/// input node instead blocked for 3 to 6 seconds, the engine reconfiguring its output.) The audio queue reads the
+/// device on Core Audio's real-time thread into buffers made in advance and hands each full one (100 ms) to a serial
+/// queue of its own, where it's turned into an `AVAudioPCMBuffer` for `buffers` and given back: nothing of this app
+/// runs on the real-time thread. When the route changes (the lid opens or closes, a device comes or goes, or the selected
+/// input changes while it's followed) or the device stops by itself, `changed` starts the capture again.
 public final class ChosenInput: AudioCapture.Input {
+    /// The buffers the audio queue fills in turn, 100 ms each.
+    static let queueBuffers = 3
+
     private let source: MicrophoneSource
     private let devices: AudioDevices
     private let note: (MicrophoneRoute) -> Void
-    private var unit: AudioUnit?
-    private var box: RenderBox?
+    private var audioQueue: AudioQueueRef?
+    private var session: QueueSession?
     private var route: MicrophoneRoute?
     private var lastNoted: MicrophoneRoute?
 
@@ -141,9 +146,9 @@ public final class ChosenInput: AudioCapture.Input {
         stop()
         let route = MicrophoneRoute.choose(source, devices: devices.inputs(), lidClosed: devices.lidClosed)
         guard let device = route.device?.id ?? devices.defaultInput() else { throw AudioCapture.Failure.noMicrophone }
-        let (unit, box) = try Self.open(device, buffers: buffers, changed: changed)
-        self.unit = unit
-        self.box = box
+        let (audioQueue, session) = try Self.open(device, buffers: buffers, changed: changed)
+        self.audioQueue = audioQueue
+        self.session = session
         self.route = route
         if route != lastNoted {
             lastNoted = route
@@ -163,70 +168,92 @@ public final class ChosenInput: AudioCapture.Input {
     public func stop() {
         devices.unwatch()
         route = nil
-        guard let unit else { return }
-        AudioOutputUnitStop(unit)
-        AudioUnitUninitialize(unit)
-        AudioComponentInstanceDispose(unit)
-        self.unit = nil
-        box = nil
+        guard let audioQueue, let session else { return }
+        session.stopping.value = true
+        AudioQueueStop(audioQueue, true)
+        // A full buffer already handed to the serial queue is done with before the buffers go.
+        session.queue.sync {}
+        AudioQueueDispose(audioQueue, true)
+        self.audioQueue = nil
+        self.session = nil
     }
 
-    /// The input unit on `device`, started, sending its audio as Float32 buffers at the device's rate and channels.
+    /// The format of the buffers `buffers` gets: Float32, one buffer a channel, at the device's rate, with any number
+    /// of channels (AVAudioFormat's standard format has no layout for more than two, so a multichannel interface or
+    /// aggregate device needs one). Nil for no rate or no channels.
+    static func captureFormat(sampleRate: Double, channels: Int) -> AVAudioFormat? {
+        guard sampleRate > 0, channels > 0,
+              let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels))
+        else { return nil }
+        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, interleaved: false,
+                             channelLayout: layout)
+    }
+
+    /// `frames` frames of interleaved samples, as the audio queue gives them, in a buffer of `format` (one channel a
+    /// buffer). Nil when the channels don't match.
+    static func pcmBuffer(
+        interleaved samples: UnsafePointer<Float>, frames: Int, format: AVAudioFormat
+    ) -> AVAudioPCMBuffer? {
+        let channels = Int(format.channelCount)
+        guard frames > 0, !format.isInterleaved,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let data = buffer.floatChannelData
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for channel in 0..<channels {
+            let out = data[channel]
+            for frame in 0..<frames {
+                out[frame] = samples[frame * channels + channel]
+            }
+        }
+
+        return buffer
+    }
+
+    /// An input audio queue on `device`, started, at the device's rate and channels.
     private static func open(
         _ device: AudioDeviceID, buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
         changed: @escaping @MainActor @Sendable () -> Void
-    ) throws -> (AudioUnit, RenderBox) {
-        var description = AudioComponentDescription(
-            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
-            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-        var made: AudioUnit?
-        guard let component = AudioComponentFindNext(nil, &description),
-              AudioComponentInstanceNew(component, &made) == noErr, let unit = made
+    ) throws -> (AudioQueueRef, QueueSession) {
+        guard let uid = CoreAudioDevices.uid(device), let rate = CoreAudioDevices.sampleRate(device),
+              let channels = CoreAudioDevices.inputChannels(device),
+              let format = captureFormat(sampleRate: rate, channels: channels)
         else { throw AudioCapture.Failure.noMicrophone }
 
+        let bytesPerFrame = UInt32(MemoryLayout<Float>.size * channels)
+        var interleaved = AudioStreamBasicDescription(
+            mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: bytesPerFrame,
+            mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame, mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32, mReserved: 0)
+        let session = QueueSession(format: format, buffers: buffers, changed: changed)
+        var made: AudioQueueRef?
+        try check(AudioQueueNewInputWithDispatchQueue(&made, &interleaved, 0, session.queue) {
+            audioQueue, buffer, _, _, _ in session.filled(audioQueue, buffer)
+        })
+        guard let audioQueue = made else { throw AudioCapture.Failure.noMicrophone }
+
         do {
-            var on: UInt32 = 1
-            var off: UInt32 = 0
-            var chosen = device
-            try check(AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on,
-                UInt32(MemoryLayout<UInt32>.size)))
-            try check(AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &off,
-                UInt32(MemoryLayout<UInt32>.size)))
-            try check(AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &chosen,
-                UInt32(MemoryLayout<AudioDeviceID>.size)))
+            var deviceUID = uid
+            try check(AudioQueueSetProperty(
+                audioQueue, kAudioQueueProperty_CurrentDevice, &deviceUID, UInt32(MemoryLayout<CFString>.size)))
+            let bytes = bytesPerFrame * UInt32(max(rate / 10, 1))
+            for _ in 0..<queueBuffers {
+                var buffer: AudioQueueBufferRef?
+                try check(AudioQueueAllocateBuffer(audioQueue, bytes, &buffer))
+                if let buffer {
+                    try check(AudioQueueEnqueueBuffer(audioQueue, buffer, 0, nil))
+                }
+            }
 
-            var hardware = AudioStreamBasicDescription()
-            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            try check(AudioUnitGetProperty(
-                unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hardware, &size))
-            guard hardware.mSampleRate > 0, hardware.mChannelsPerFrame > 0,
-                  let format = AVAudioFormat(
-                      standardFormatWithSampleRate: hardware.mSampleRate,
-                      channels: AVAudioChannelCount(hardware.mChannelsPerFrame))
-            else { throw AudioCapture.Failure.noMicrophone }
-
-            var wanted = format.streamDescription.pointee
-            try check(AudioUnitSetProperty(
-                unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &wanted, size))
-
-            let box = RenderBox(unit: unit, format: format, buffers: buffers, changed: changed)
-            var callback = AURenderCallbackStruct(
-                inputProc: RenderBox.render, inputProcRefCon: Unmanaged.passUnretained(box).toOpaque())
-            try check(AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &callback,
-                UInt32(MemoryLayout<AURenderCallbackStruct>.size)))
-            try check(AudioUnitAddPropertyListener(
-                unit, kAudioUnitProperty_StreamFormat, RenderBox.formatChanged,
-                Unmanaged.passUnretained(box).toOpaque()))
-            try check(AudioUnitInitialize(unit))
-            try check(AudioOutputUnitStart(unit))
-            return (unit, box)
+            try check(AudioQueueAddPropertyListener(
+                audioQueue, kAudioQueueProperty_IsRunning, QueueSession.runningChanged,
+                Unmanaged.passUnretained(session).toOpaque()))
+            try check(AudioQueueStart(audioQueue, nil))
+            return (audioQueue, session)
         } catch {
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+            session.stopping.value = true
+            AudioQueueDispose(audioQueue, true)
             throw error
         }
     }
@@ -237,51 +264,49 @@ public final class ChosenInput: AudioCapture.Input {
         }
     }
 
-    /// What the input unit's callbacks reach: the unit to render from, the format, and where the audio goes. Kept
-    /// alive by `ChosenInput` until the unit is disposed of.
-    private final class RenderBox: @unchecked Sendable {
-        let unit: AudioUnit
+    /// What the audio queue's callbacks reach: the serial queue its full buffers come to, the format they're turned
+    /// into, and where they go. Kept alive by `ChosenInput` until the audio queue is disposed of.
+    private final class QueueSession: @unchecked Sendable {
+        let queue = DispatchQueue(label: "VoiceAssistant.ChosenInput", qos: .userInitiated)
         let format: AVAudioFormat
         let buffers: @Sendable (AVAudioPCMBuffer) -> Void
         let changed: @MainActor @Sendable () -> Void
+        /// `stop` is stopping the audio queue: its buffers aren't given back, and its stopping isn't the device's.
+        let stopping = Locked(false)
 
         init(
-            unit: AudioUnit, format: AVAudioFormat, buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+            format: AVAudioFormat, buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
             changed: @escaping @MainActor @Sendable () -> Void
         ) {
-            self.unit = unit
             self.format = format
             self.buffers = buffers
             self.changed = changed
         }
 
-        /// The audio thread: a slice of the device's audio is ready.
-        static let render: AURenderCallback = { refCon, flags, time, bus, frames, _ in
-            let box = Unmanaged<RenderBox>.fromOpaque(refCon).takeUnretainedValue()
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: box.format, frameCapacity: frames) else { return noErr }
-            buffer.frameLength = frames
-            let status = AudioUnitRender(box.unit, flags, time, bus, frames, buffer.mutableAudioBufferList)
-            if status == noErr {
-                box.buffers(buffer)
+        /// The serial queue: a buffer is full. Its audio goes on, and the buffer back to the audio queue.
+        func filled(_ audioQueue: AudioQueueRef, _ buffer: AudioQueueBufferRef) {
+            let frames = Int(buffer.pointee.mAudioDataByteSize) / (MemoryLayout<Float>.size * Int(format.channelCount))
+            let samples = buffer.pointee.mAudioData.assumingMemoryBound(to: Float.self)
+            if let pcm = ChosenInput.pcmBuffer(interleaved: samples, frames: frames, format: format) {
+                buffers(pcm)
             }
 
-            return noErr
+            if !stopping.value {
+                AudioQueueEnqueueBuffer(audioQueue, buffer, 0, nil)
+            }
         }
 
-        /// The device's rate or channels changed: the capture starts again on the new format. (Its own setup's
-        /// notices, with the format it already has, are ignored.)
-        static let formatChanged: AudioUnitPropertyListenerProc = { refCon, unit, _, scope, element in
-            guard scope == kAudioUnitScope_Input, element == 1 else { return }
-            let box = Unmanaged<RenderBox>.fromOpaque(refCon).takeUnretainedValue()
-            var hardware = AudioStreamBasicDescription()
-            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            let status = AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, scope, element, &hardware, &size)
-            guard status == noErr,
-                  hardware.mSampleRate != box.format.sampleRate
-                    || hardware.mChannelsPerFrame != box.format.channelCount
+        /// The audio queue stopped: when `stop` didn't stop it (the device went away), the capture starts again.
+        static let runningChanged: AudioQueuePropertyListenerProc = { userData, audioQueue, _ in
+            guard let userData else { return }
+            let session = Unmanaged<QueueSession>.fromOpaque(userData).takeUnretainedValue()
+            var running: UInt32 = 1
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioQueueGetProperty(audioQueue, kAudioQueueProperty_IsRunning, &running, &size) == noErr,
+                  running == 0, !session.stopping.value
             else { return }
 
-            let changed = box.changed
+            let changed = session.changed
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { changed() }
             }
@@ -416,6 +441,38 @@ public final class CoreAudioDevices: AudioDevices {
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    /// The device's unique ID, which an audio queue is given.
+    static func uid(_ device: AudioDeviceID) -> CFString? {
+        var address = address(kAudioDevicePropertyDeviceUID)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return nil }
+        return value?.takeRetainedValue()
+    }
+
+    /// The device's rate now; nil when it has none.
+    static func sampleRate(_ device: AudioDeviceID) -> Double? {
+        var address = address(kAudioDevicePropertyNominalSampleRate)
+        var rate: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr, rate > 0 else { return nil }
+        return rate
+    }
+
+    /// The device's input channels, over all its input streams; nil when it has none.
+    static func inputChannels(_ device: AudioDeviceID) -> Int? {
+        var address = address(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeInput)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return nil }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        let channels = list.reduce(0) { $0 + Int($1.mNumberChannels) }
+        return channels > 0 ? channels : nil
     }
 
     private static func hasInput(_ device: AudioDeviceID) -> Bool {

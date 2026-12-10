@@ -190,8 +190,11 @@ This page records the Mac decisions made since, the shape of the code, and the o
   Avatar session the press doesn't mute (its own engine has the microphone). The log names each press, never audio.
 - **Listen with** (`MicrophoneSource`, settings.json's `listenWith`). `SelectedInput` (the default) is ThumbFreeMac's
   `AudioCapture` as it is, following the default input. `BuiltIn` gives `AudioCapture` its own input (`ChosenInput`):
-  Core Audio's input unit (AUHAL, input only) on the built-in microphone, so headphones keep their microphone free;
-  choosing the device of AVAudioEngine's input node instead blocked the main thread for 3 to 6 seconds. With the lid
+  an input audio queue on the built-in microphone, so headphones keep their microphone free; choosing the device of
+  AVAudioEngine's input node instead blocked the main thread for 3 to 6 seconds. The audio queue fills buffers made in
+  advance on Core Audio's real-time thread and hands each full one (100 ms) to a serial queue, where the app's work
+  runs, so none of it runs on the real-time thread. Any channel count works (multichannel interfaces and aggregate
+  devices are averaged to mono, as `AudioCapture` does). With the lid
   closed (IOKit's AppleClamshellState) or no built-in microphone it uses the default input and says so, and it
   watches the devices, the default input and the lid to switch back. The Mac's default input and output never change.
 
