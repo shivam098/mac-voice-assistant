@@ -55,22 +55,29 @@ enum HelpText {
                 + "(or sets the reminder), ⌘⏎ to Today, Esc closes",
             at: 2)
 
+        var commands = [
+            "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
+            "“Start typing” (TextEdit: the document; Copilot: the message box)",
+            "“Go to the search box” · “Go to the address bar” · “Search for weather in Bangalore”",
+            "“Open github.com in a new tab” uses your current browser. Name another: “Open YouTube in Edge” "
+                + "or “Open Instagram in Brave”.",
+            "“New tab”, “Refresh”, “Copy”, “Paste”, “Undo”, “Save”",
+            "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
+            "“Press enter / tab / escape / down …”",
+            "“Pause listening”",
+        ]
+        if !keys.holdToTalk.isEmpty {
+            commands.append(
+                "Hold \(keys.holdToTalk), say a command and let go → it runs at once, without “Hey Jarvis” or a "
+                    + "pause (Settings › Speed, where Fast makes the AI brain quicker too)")
+        }
+
         return [
             HelpSection(title: "Dictate anywhere", lines: dictate),
             HelpSection(title: "Idea board", lines: board),
             HelpSection(
                 title: "Voice commands (start with “Hey Jarvis”)",
-                lines: [
-                    "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
-                    "“Start typing” (TextEdit: the document; Copilot: the message box)",
-                    "“Go to the search box” · “Go to the address bar” · “Search for weather in Bangalore”",
-                    "“Open github.com in a new tab” uses your current browser. Name another: “Open YouTube in Edge” "
-                        + "or “Open Instagram in Brave”.",
-                    "“New tab”, “Refresh”, “Copy”, “Paste”, “Undo”, “Save”",
-                    "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
-                    "“Press enter / tab / escape / down …”",
-                    "“Pause listening”",
-                ]),
+                lines: commands),
             HelpSection(
                 title: "While typing (red pill): pause briefly before each command",
                 lines: [

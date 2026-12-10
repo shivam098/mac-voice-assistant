@@ -215,6 +215,15 @@ public final class AssistantHost: @unchecked Sendable {
     let brainDownloadFailure = Locked<String?>(nil)
     let hadUntypedText = Locked(false)
 
+    /// The command being said while the hold-to-talk key is held (`AssistantHost+HoldToTalk`); nil otherwise. Its
+    /// recording uses the dictation's (`capturing`, `captured`), so the wake word isn't listened for meanwhile.
+    let heldCommand = Locked<HeldCommand?>(nil)
+
+    /// Parakeet 110M for commands (Settings › Command recognition › Fast English model) when English dictation uses
+    /// another model; with English dictation's Standard model, that one (`dictationModel`) hears commands too.
+    let commandModel = Locked<SpeechModel?>(nil)
+    var commandLoad: Task<Void, Never>?
+
     /// The Hindi + English models' loads, and English dictation's, behind `hinglishGate`.
     let hinglishGate = NSLock()
     var hinglishLoad: Task<Void, Never>?
@@ -296,10 +305,11 @@ public final class AssistantHost: @unchecked Sendable {
             options: ControllerOptions(
                 returnToCommandModeAfterSend: settings.returnToCommandModeAfterSend,
                 minCommandConfidence: settings.minCommandConfidence, wakeWordEnabled: settings.wakeWordEnabled,
-                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)), brainFollowUpTimeout: 10,
+                awakeTimeout: TimeInterval(max(2, settings.awakeSeconds)),
+                brainPlanLimit: settings.speed == .fast ? Self.fastPlanLimit : 60, brainFollowUpTimeout: 10,
                 smartFormatting: settings.smartFormatting,
                 vocabulary: Self.wordList(settings.dictationVocabulary),
-                casualChat: settings.casualChatStyle),
+                casualChat: settings.casualChatStyle, speed: settings.speed),
             formatter: formatter,
             memory: memory)
         segmenter = UtteranceSegmenter(SegmenterOptions(endSilenceMs: settings.endSilenceMs))
@@ -380,6 +390,12 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// True when Hindi + English dictation uses the accurate (larger, slower) model.
     public var hinglishAccurate: Bool { accurateOn.value }
+
+    /// Settings › Speed is Fast.
+    public var fastMode: Bool { settings.speed == .fast }
+
+    /// Fast mode's longest wait for the AI brain's plan, in seconds (Accurate waits a minute).
+    static let fastPlanLimit: TimeInterval = 20
 
     /// The AI brain, or nil when it's switched off in Settings (C#'s `AiBrain`).
     public var brain: AssistantBrain? { parts.brain }
@@ -480,15 +496,18 @@ public final class AssistantHost: @unchecked Sendable {
         let running = queueTask.value
         running?.cancel()
         let loads = hinglishGate.withLock { (hinglishLoad, accurateLoad, dictationLoad) }
+        let commandLoading = hinglishGate.withLock { commandLoad }
         loads.0?.cancel()
         loads.1?.cancel()
         loads.2?.cancel()
+        commandLoading?.cancel()
         let queueDone = await Blocking.finished(running, within: 5)
         let previewDone = await Blocking.finished(preview, within: 5)
         let fastDone = await Blocking.finished(loads.0, within: 5)
         let accurateDone = await Blocking.finished(loads.1, within: 5)
         let dictationDone = await Blocking.finished(loads.2, within: 5)
-        let drained = queueDone && previewDone && fastDone && accurateDone && dictationDone
+        let commandDone = await Blocking.finished(commandLoading, within: 5)
+        let drained = queueDone && previewDone && fastDone && accurateDone && dictationDone && commandDone
         parts.brain?.shutdown()
         await parts.microphone.stop()
         sounds.close()
@@ -497,6 +516,7 @@ public final class AssistantHost: @unchecked Sendable {
             wakeModel.value?.close()
             englishModel.value?.close()
             dictationModel.value?.close()
+            commandModel.value?.close()
             hinglishModel.value?.close()
             accurateModel.value?.close()
             detector.value?.close()
@@ -832,6 +852,7 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         ensureDictationModelLoading()
+        ensureCommandModelLoading()
         if let brain = parts.brain, brain.availability == .sleeping {
             // Loads in the background (about 10 s) so the first request is quick.
             brain.warmUp()
@@ -964,7 +985,11 @@ public final class AssistantHost: @unchecked Sendable {
         Log.error("microphone failed: \(Log.kind(of: error))")
         cancelPendingWork()
         enqueue { [self] in
-            let wasCapturing = capturing.value
+            let wasCapturing = capturing.value && heldCommand.value == nil
+            if let held = heldCommand.exchange(nil), let before = held.before {
+                _ = controller.cancelHeldCommand(before)
+            }
+
             await stopPreview()
             await stopMicrophone()
             capturing.value = false
@@ -1000,7 +1025,7 @@ public final class AssistantHost: @unchecked Sendable {
                 raise(inputLevel, AudioLevel.of(samples))
             }
 
-            let limit = settings.maxDictationSeconds
+            let limit = heldCommand.value == nil ? settings.maxDictationSeconds : 0
             if limit > 0 && recorded >= limit * Self.sampleRate && !limitReached.exchange(true) {
                 let id = captureId.value
                 enqueue { [self] in try await finishAtLimit(id) }
@@ -1064,12 +1089,15 @@ public final class AssistantHost: @unchecked Sendable {
             return
         }
 
-        enqueue { [self] in try await transcribeAndHandle(utterance, generation, brainChanges) }
+        let readyAt = parts.clock()
+        enqueue { [self] in try await transcribeAndHandle(utterance, generation, brainChanges, readyAt) }
     }
 
     func isStale(_ generation: Int) -> Bool { pausePending.value || generation != self.generation.value }
 
-    private func transcribeAndHandle(_ utterance: Utterance, _ generation: Int, _ brainChanges: Int) async throws {
+    private func transcribeAndHandle(
+        _ utterance: Utterance, _ generation: Int, _ brainChanges: Int, _ readyAt: TimeInterval
+    ) async throws {
         defer {
             queuedUtterances.update { $0 -= 1 }
             postVoiceActivity(nil)
@@ -1096,13 +1124,13 @@ public final class AssistantHost: @unchecked Sendable {
         }
 
         for (i, piece) in pieces.enumerated() {
-            try await handlePiece(piece, utterance.followsForcedCut && i == 0, generation, brainChanges)
+            try await handlePiece(piece, utterance.followsForcedCut && i == 0, generation, brainChanges, readyAt)
         }
     }
 
-    private func handlePiece(_ samples: [Float], _ followsForcedCut: Bool, _ generation: Int, _ brainChanges: Int)
-        async throws
-    {
+    private func handlePiece(
+        _ samples: [Float], _ followsForcedCut: Bool, _ generation: Int, _ brainChanges: Int, _ readyAt: TimeInterval
+    ) async throws {
         guard !isStale(generation), let english = englishModel.value else { return }
         let audioMs = samples.count * 1000 / Self.sampleRate
         if controller.mode == .command || controller.mode == .standby, audioMs > settings.maxCommandUtteranceMs {
@@ -1113,13 +1141,13 @@ public final class AssistantHost: @unchecked Sendable {
 
         // Pausing and Esc cancel it (C#'s token from `_shutdown` and `_actionCts`).
         try await actions.run { [self] in
-            try await recognize(samples, english, audioMs, followsForcedCut, generation, brainChanges)
+            try await recognize(samples, english, audioMs, followsForcedCut, generation, brainChanges, readyAt)
         }
     }
 
     private func recognize(
         _ samples: [Float], _ english: SpeechModel, _ audioMs: Int, _ followsForcedCut: Bool, _ generation: Int,
-        _ brainChanges: Int
+        _ brainChanges: Int, _ readyAt: TimeInterval
     ) async throws {
         if controller.mode == .standby, let check = wakeModel.value {
             let limit = Self.wakeCheckSeconds * Self.sampleRate
@@ -1134,11 +1162,15 @@ public final class AssistantHost: @unchecked Sendable {
             postVoiceActivity("Transcribing…")
         }
 
-        let result = try await transcribe(english, samples)
-        let probability = String(format: "%.2f", result.probability)
+        // After the wake word, commands may be heard with the fast English model (Settings › Command recognition); the
+        // wake word itself, and speech while typing, always with Whisper.
+        let fast = controller.mode == .command && !followsForcedCut ? fastCommandModel() : nil
+        let result = try await transcribe(fast ?? english, samples)
+        let heardAt = parts.clock()
+        let probability = fast == nil ? String(format: "%.2f", result.probability) : "none"
         Log.info(
             "utterance audio=\(audioMs)ms asr=\(Self.ms(result.elapsed))ms p=\(probability) "
-                + "continuation=\(Self.csharp(followsForcedCut))")
+                + "continuation=\(Self.csharp(followsForcedCut))" + (fast == nil ? "" : " model=parakeet"))
         if isStale(generation) {
             return
         }
@@ -1163,7 +1195,10 @@ public final class AssistantHost: @unchecked Sendable {
         do {
             try await controller.handleTranscript(
                 result.text, result.probability, followsForcedCut: followsForcedCut, dictationTranscript: dictation,
-                brainChangesWhenSpoken: brainChanges)
+                brainChangesWhenSpoken: brainChanges, unscored: fast != nil)
+            logTiming(
+                via: "voice", asr: fast == nil ? "whisper" : "parakeet", silenceMs: segmenterSilenceMs,
+                speechEnd: readyAt, heard: heardAt)
         } catch is ControllerBusy {
             // Another call was running, which the queue rules out: the speech is dropped, never queued, so a "yes"
             // can't run after a plan.

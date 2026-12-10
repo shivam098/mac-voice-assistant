@@ -67,7 +67,7 @@ extension MacDesktop {
             return .fail("Couldn't start \(app.name).")
         }
 
-        let deadline = clock.now() + 15
+        let deadline = clock.now() + windowWait(15)
         while clock.now() < deadline {
             try await clock.pause(0.25)
             if !app.processNames.isEmpty {
@@ -94,6 +94,11 @@ extension MacDesktop {
         }
 
         log("open \(app.name): launched, window not seen")
+        if windowWaitLimit != nil && !app.processNames.isEmpty {
+            // Fast mode stops looking sooner: the app is still starting, which isn't a failure.
+            return .ok("\(app.name) is still starting.")
+        }
+
         return app.processNames.isEmpty
             ? .ok("Asked macOS to open \(app.name).")
             : .fail("\(app.name) is starting, but its window didn't appear.")
@@ -109,9 +114,10 @@ extension MacDesktop {
         return trimmed.isEmpty ? nil : workspace.applicationURL(bundleIdentifier: trimmed)
     }
 
-    /// C#'s `WaitForNewWindowAsync`: 4 s for a window of the app that wasn't there, brought to the front.
+    /// C#'s `WaitForNewWindowAsync`: 4 s (or `windowWaitLimit`) for a window of the app that wasn't there, brought to
+    /// the front.
     func waitForNewWindow(_ app: AppEntry, _ known: Set<Int>) async throws -> WindowInfo? {
-        for _ in 0..<16 {
+        for _ in 0..<max(1, Int(windowWait(4) / 0.25)) {
             try await clock.pause(0.25)
             guard let fresh = appWindows(app).first(where: { !known.contains($0.info.handle) }) else { continue }
             if !fresh.info.sameWindow(foregroundWindow()) {
@@ -315,7 +321,7 @@ extension MacDesktop {
             }
         }
 
-        let deadline = clock.now() + 8
+        let deadline = clock.now() + windowWait(8)
         while clock.now() < deadline {
             try await clock.pause(0.25)
             guard let changed = browserWindows(only: bundleID).first(where: { before[$0.info.handle] != $0.info.title })
@@ -331,7 +337,8 @@ extension MacDesktop {
                 }
             }
 
-            try await clock.pause(0.5)
+            // Time for the page to build its first elements; Fast mode gives it less.
+            try await clock.pause(windowWaitLimit == nil ? 0.5 : 0.2)
             let front = foregroundWindow()
             if let browser, front?.sameWindow(changed.info) != true {
                 return .ok("Asked \(browser.rawValue) to open the page.")

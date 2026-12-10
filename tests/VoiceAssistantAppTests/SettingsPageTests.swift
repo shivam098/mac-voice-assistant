@@ -29,7 +29,7 @@ final class SettingsPageTests: XCTestCase {
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
                 "quickCaptureHotkey", "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
-                "weeklyReviewReminder", "weeklyReviewTime",
+                "weeklyReviewReminder", "weeklyReviewTime", "speed", "holdToTalkKey", "commandRecognition",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")
@@ -86,6 +86,30 @@ final class SettingsPageTests: XCTestCase {
         model.fields[model.index("brainModel")].text = "Large"
         XCTAssertTrue(model.save())
         XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).brainModel, .large)
+    }
+
+    @MainActor
+    func testTheSpeedCardsChoicesSaveTheirNames() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        let field = { (key: String) in model.fields[model.index(key)] }
+        XCTAssertEqual(field("speed").input, .choice(["Accurate", "Fast"]))
+        XCTAssertEqual(field("speed").text, "Accurate")
+        XCTAssertEqual(
+            field("holdToTalkKey").input, .choice(["Right Command", "Right Shift", "Right Control", "Off"]))
+        XCTAssertEqual(field("holdToTalkKey").text, "Right Command")
+        XCTAssertEqual(field("commandRecognition").input, .choice(["Whisper", "Fast English model"]))
+        XCTAssertEqual(field("commandRecognition").text, "Whisper")
+
+        model.fields[model.index("speed")].text = "Fast"
+        model.fields[model.index("holdToTalkKey")].text = "Off"
+        model.fields[model.index("commandRecognition")].text = "Fast English model"
+        XCTAssertTrue(model.save())
+        let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        XCTAssertEqual(saved.speed, .fast)
+        XCTAssertEqual(saved.holdToTalkKey, .off)
+        XCTAssertEqual(saved.commandRecognition, .fastEnglish)
     }
 
     @MainActor

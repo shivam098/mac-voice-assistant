@@ -58,12 +58,24 @@ public struct AppParts {
     /// VoiceAssistantMac's `LlamaBrain`, with its files where settings.json says (C#'s `new LlamaBrain(new
     /// BrainFiles(...), ...)`), unloaded after `brainKeepLoadedMinutes` unused, and its log lines in the app's log.
     public static func makeBrain(_ settings: AppSettings, _ paths: AppPaths) -> AssistantBrain {
+        let folder = paths.brainFolder(settings.brainFolder)
+        let modelPath = AppPaths.chosenFile(settings.brainModelPath)
+        let tier = brainTier(settings, installed: { tier in
+            BrainFiles(folder: folder, serverPath: AppPaths.chosenFile(settings.brainServerPath), tier: tier)
+                .isInstalled
+        })
         let files = BrainFiles(
-            folder: paths.brainFolder(settings.brainFolder),
-            serverPath: AppPaths.chosenFile(settings.brainServerPath),
-            modelPath: AppPaths.chosenFile(settings.brainModelPath),
-            tier: settings.brainModel)
+            folder: folder, serverPath: AppPaths.chosenFile(settings.brainServerPath), modelPath: modelPath, tier: tier)
+        if tier != settings.brainModel {
+            Log.info("brain: Fast mode runs \(tier.displayName) rather than \(settings.brainModel.displayName)")
+        }
+
         let brain = LlamaBrain(files: files, keepLoaded: TimeInterval(max(0, settings.brainKeepLoadedMinutes)) * 60)
+
+        // Live Avatar's chat starts with its instructions every time: they go in the prompt cache too.
+        brain.extraWarmUps = [
+            AvatarReplyService.chatTurns("hello", [], AvatarSettings.load(from: paths.avatarSettingsFile)),
+        ]
         brain.onLog = { level, line in
             switch level {
             case .info:
@@ -76,6 +88,17 @@ public struct AppParts {
         }
 
         return brain
+    }
+
+    /// The model the AI brain runs. Fast mode runs the standard model (Qwen3 4B) even when Large (Qwen3 8B) is chosen:
+    /// it plans in about half the time. Settings apply at a restart, so this is decided once, as the brain is made,
+    /// and never reloads a model mid-use; when the standard model isn't on this Mac (only Large was downloaded), or a
+    /// model file is chosen in settings.json, Fast mode runs what's chosen rather than download another.
+    static func brainTier(_ settings: AppSettings, installed: (BrainModelTier) -> Bool) -> BrainModelTier {
+        guard settings.speed == .fast, settings.brainModel == .large,
+              AppPaths.chosenFile(settings.brainModelPath) == nil, installed(.standard)
+        else { return settings.brainModel }
+        return .standard
     }
 
     /// The desktop, reading `insertMethod` before each typing (settings.json's, which the self-test's `insert`

@@ -163,17 +163,29 @@ public struct LlamaServerClient: Sendable {
     public static let keyVariable = "LLAMA_API_KEY"
 
     /// How the app starts the server, as on Windows: the model, 127.0.0.1 and the port, `contextSize` with one slot,
-    /// every layer on the graphics chip, the model's own chat template, no web page.
-    public static func serverArguments(modelPath: String, port: Int) -> [String] {
-        [
+    /// every layer on the graphics chip, the model's own chat template, no web page. With `promptCacheFolder`, the
+    /// slot's prompt cache can be saved there and restored (`slotRequest`), so the next start needn't read the
+    /// instructions and examples again.
+    public static func serverArguments(modelPath: String, port: Int, promptCacheFolder: String? = nil) -> [String] {
+        var arguments = [
             "-m", modelPath, "--host", "127.0.0.1", "--port", String(port), "-c", String(contextSize), "-np", "1",
             "-ngl", "99", "--jinja", "--no-webui",
         ]
+        if let promptCacheFolder {
+            arguments += ["--slot-save-path", promptCacheFolder]
+        }
+
+        return arguments
     }
 
-    /// What the app sends once the model has loaded, to fill the prompt cache with the instructions and examples.
+    /// What the app sends once the model has loaded, to fill the prompt cache with the instructions and examples: every
+    /// plan's prompt starts with exactly these turns (`BrainPrompt.messages`: the system prompt and the examples; the
+    /// screen and the request come last), so only the last turn is read again.
     public static let warmUpMessages = BrainPrompt.messages(
         "Windows (front first):\n1. \"Untitled - Notepad\" (Notepad), in front", "hello")
+
+    /// The warm-up only fills the cache: its reply is one token.
+    public static let warmUpMaxTokens = 1
 
     /// "http://127.0.0.1:<port>/".
     public let address: URL
@@ -211,6 +223,28 @@ public struct LlamaServerClient: Sendable {
             method: "POST", url: url("v1/chat/completions"),
             headers: ["Authorization": "Bearer \(key)", "Content-Type": "application/json; charset=utf-8"],
             body: Data(body.utf8))
+    }
+
+    /// `POST /slots/0?action=save` or `restore` with the key: the slot's prompt cache to or from `filename` in the
+    /// server's `--slot-save-path` folder.
+    public func slotRequest(_ action: SlotAction, filename: String) -> BrainHTTPRequest {
+        let body = JSONText.write(.object([("filename", .string(filename))]))
+        return BrainHTTPRequest(
+            method: "POST", url: url("slots/0?action=\(action.rawValue)"),
+            headers: ["Authorization": "Bearer \(key)", "Content-Type": "application/json; charset=utf-8"],
+            body: Data(body.utf8))
+    }
+
+    /// Saves or restores the slot's prompt cache (`slotRequest`). Throws `LlamaServerError.answered` when the server
+    /// refused (no such file, or a cache another model made).
+    public func slot(_ action: SlotAction, filename: String, timeout: TimeInterval = 30) async throws {
+        let response = try await send(slotRequest(action, filename: filename), timeout)
+        guard (200..<300).contains(response.status) else { throw LlamaServerError.answered(response.status) }
+    }
+
+    public enum SlotAction: String, Sendable {
+        case save
+        case restore
     }
 
     /// `GET /health`: 2xx once the model has loaded.

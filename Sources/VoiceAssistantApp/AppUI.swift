@@ -323,7 +323,9 @@ final class AppUI {
             pasteLast: AppSettings.hotkeyLabel(settings.macPasteLastHotkey),
             language: AppSettings.hotkeyLabel(settings.macDictationLanguageHotkey),
             quickCapture: AppSettings.hotkeyLabel(settings.macQuickCaptureHotkey))
-        return KeyNames(dictation: settings.dictationKeyLabel, hotkeys: hotkeys)
+        return KeyNames(
+            dictation: settings.dictationKeyLabel, hotkeys: hotkeys,
+            holdToTalk: settings.holdToTalkKey == .off ? "" : settings.holdToTalkKey.label)
     }
 
     /// At launch the first-run guide opens until it's been finished, skipped or closed once, as ThumbFree's does. Then

@@ -89,6 +89,13 @@ extension UIRenderTests {
             Renderer.render(
                 SettingsContent(model: ready).padding(24).frame(width: 670).background(Color(Theme.background)),
                 "settings-5-narrowest-window")
+
+            // Settings › Speed with Fast mode, Right Shift to hold and the fast English model for commands.
+            var fast = AppSettings()
+            fast.speed = .fast
+            fast.holdToTalkKey = .rightShift
+            fast.commandRecognition = .fastEnglish
+            Renderer.render(Self.settings(rig.settings(fast)), "settings-6-speed-fast")
         }
     }
 

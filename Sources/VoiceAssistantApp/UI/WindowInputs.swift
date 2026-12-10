@@ -25,6 +25,9 @@ public protocol AssistantControls {
     func setDictationLanguage(hinglish: Bool, accurate: Bool)
     /// Forgets the rephrasings and favourite apps it learned.
     func forgetLearned()
+    /// Settings › Speed is Fast: Live Avatar says when an action couldn't be done rather than handing it to a slower
+    /// helper.
+    var fastMode: Bool { get }
 }
 
 public extension AssistantControls {
@@ -33,6 +36,7 @@ public extension AssistantControls {
     func dictationGate() -> @Sendable () -> Bool { { false } }
     func runAvatarRequest(_ request: String, plan: Bool) async -> AvatarRequestOutcome? { nil }
     func avatarAwaitingAnswer() -> Bool { false }
+    var fastMode: Bool { false }
 }
 
 /// The AI brain as Settings shows and drives it: members of the same names as the assistant's brain (`LlamaBrain`,
@@ -76,10 +80,13 @@ public struct KeyNames: Equatable, Sendable {
     public var dictation: String
     /// The hotkeys: pause and resume, paste last, and the dictation language; empty for one that isn't set.
     public var hotkeys: MenuHotkeys
+    /// The hold-to-talk key for commands: "Right Command", "Right Shift" or "Right Control"; empty when it's off.
+    public var holdToTalk: String
 
-    public init(dictation: String = "Fn", hotkeys: MenuHotkeys = MenuHotkeys()) {
+    public init(dictation: String = "Fn", hotkeys: MenuHotkeys = MenuHotkeys(), holdToTalk: String = "Right Command") {
         self.dictation = dictation
         self.hotkeys = hotkeys
+        self.holdToTalk = holdToTalk
     }
 }
 

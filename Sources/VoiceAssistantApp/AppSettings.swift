@@ -10,7 +10,8 @@ import VoiceAssistantMac
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
 /// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
-/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel` and `quickCaptureHotkey`, which Windows ignores. Settings only Windows
+/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel`, `quickCaptureHotkey`, the weekly review's reminder, and
+/// Speed's `speed`, `holdToTalkKey` and `commandRecognition`, which Windows ignores. Settings only Windows
 /// uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
@@ -198,6 +199,20 @@ public struct AppSettings: Equatable, Sendable {
 
     /// When the weekly review's reminder comes: a day and a time, "Friday 5:00 PM" (`WeeklyReviewTime`). Mac only.
     public var weeklyReviewTime = WeeklyReviewTime.standard.label
+
+    // Settings › Speed.
+
+    /// "Accurate" (how Jarvis has always worked) or "Fast": the AI brain plans once from a shorter screen description
+    /// with the standard model, waits less for windows, and says when it can't rather than handing over to slower
+    /// helpers (`AssistantSpeed`). Mac only.
+    public var speed = AssistantSpeed.accurate
+
+    /// The key to hold while saying a command, which runs when it's let go (`HoldToTalkKeys`): "RightCommand",
+    /// "RightShift", "RightControl", or "Off". Mac only.
+    public var holdToTalkKey = HoldToTalkKeys.HoldKey.rightCommand
+
+    /// How voice commands are heard: "Whisper", or "FastEnglish" for Parakeet 110M (`CommandRecognition`). Mac only.
+    public var commandRecognition = CommandRecognition.whisper
 
     public init() {}
 
@@ -508,6 +523,16 @@ extension AppSettings {
         text("quickCaptureHotkey", \.quickCaptureHotkey),
         flag("weeklyReviewReminder", \.weeklyReviewReminder),
         text("weeklyReviewTime", \.weeklyReviewTime),
+        // Settings › Speed.
+        choice(
+            "speed", \.speed, AssistantSpeed.parse, \.settingsName,
+            mistake: "The speed must be \"Accurate\" or \"Fast\"."),
+        choice(
+            "holdToTalkKey", \.holdToTalkKey, HoldToTalkKeys.HoldKey.parse, \.settingsName,
+            mistake: "The hold-to-talk key must be \"RightCommand\", \"RightShift\", \"RightControl\" or \"Off\"."),
+        choice(
+            "commandRecognition", \.commandRecognition, CommandRecognition.parse, \.settingsName,
+            mistake: "Command recognition must be \"Whisper\" or \"FastEnglish\"."),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -594,6 +619,25 @@ extension AppSettings {
         }, value: { settings in
             NetJSON.Value.object(settings[keyPath: path].pairs.map { NetJSON.Property($0.key, .string($0.value)) })
         })
+    }
+
+    /// One of a few names, in any case and with spaces around it; null keeps the default, and anything else is a
+    /// mistake, as a value of the wrong kind is in every other setting.
+    private static func choice<Value>(
+        _ key: String, _ path: WritableKeyPath<AppSettings, Value>, _ parse: @escaping (String) -> Value?,
+        _ name: KeyPath<Value, String>, mistake: String
+    ) -> Field {
+        Field(key: key, read: { settings, reader in
+            switch try reader.value() {
+            case .string(let text):
+                guard let value = parse(try reader.readable(text)) else { throw reader.mistake(mistake) }
+                settings[keyPath: path] = value
+            case .null:
+                settings[keyPath: path] = Self.defaults[keyPath: path]
+            default:
+                throw reader.mistake(cannotConvert("System.String"))
+            }
+        }, value: { settings in NetJSON.Value.string(settings[keyPath: path][keyPath: name]) })
     }
 
     private static let appsField = Field(key: "apps", read: { settings, reader in

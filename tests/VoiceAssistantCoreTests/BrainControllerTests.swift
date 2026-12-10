@@ -31,6 +31,7 @@ private final class FakeBrain: BrainModel, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String] = []
     private var received: [[ChatTurn]] = []
+    private var limits: [Int?] = []
     private var preparedCount = 0
     private var failure: Error?
     private var hangs = false
@@ -51,6 +52,14 @@ private final class FakeBrain: BrainModel, @unchecked Sendable {
 
     var calls: [[ChatTurn]] { locked { received } }
 
+    /// Each request's reply limit: nil for `complete`'s own.
+    var maxTokens: [Int?] { locked { limits } }
+
+    func complete(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        locked { limits.append(maxTokens) }
+        return try await reply(messages)
+    }
+
     var lastRequest: String { calls.last?.last?.content ?? "" }
 
     var prepared: Int { locked { preparedCount } }
@@ -64,6 +73,11 @@ private final class FakeBrain: BrainModel, @unchecked Sendable {
     }
 
     func complete(_ messages: [ChatTurn]) async throws -> String {
+        locked { limits.append(nil) }
+        return try await reply(messages)
+    }
+
+    private func reply(_ messages: [ChatTurn]) async throws -> String {
         let (waits, failing) = begin(messages)
         if waits {
             try await Task.sleep(nanoseconds: 3_600_000_000_000)
@@ -326,14 +340,14 @@ class BrainControllerTests: XCTestCase {
     /// A controller on this desktop and brain, as the C# tests make them.
     func makeController(
         wakeWord: Bool, apps extra: [AppEntry] = [], catalog: AppCatalog? = nil, planLimit: TimeInterval = 60,
-        followUpTimeout: TimeInterval = 0
+        followUpTimeout: TimeInterval = 0, speed: AssistantSpeed = .accurate
     ) -> InteractionController {
         let clock: TestClock = self.clock
         let controller = InteractionController(
             desktop, catalog ?? AppCatalog([chromeApp, notepadApp] + extra), CommandParser(keys: mac ? .mac : .windows),
             options: ControllerOptions(
                 wakeWordEnabled: wakeWord, brainPlanLimit: planLimit, brainFollowUpTimeout: followUpTimeout,
-                clock: { clock.now }))
+                speed: speed, clock: { clock.now }))
         controller.brain = brain
         return controller
     }
@@ -425,6 +439,71 @@ class BrainControllerTests: XCTestCase {
         try await say("What's the weather in Bangalore?")
         XCTAssertEqual(0, brain.calls.count)
         XCTAssertTrue(lastMessage.contains("AI brain in Settings"))
+    }
+
+    // MARK: Fast mode
+
+    /// A click that misses after a window opened gets a second plan from the newly read screen in Accurate; Fast
+    /// plans once, with a shorter reply, and says it couldn't, with the hint to switch.
+    func testFastModePlansOnceWithAShortReplyAndSaysWhenItCant() async throws {
+        let plan = planReply("Saving.", [("open_app", "Notepad", ""), ("click", "Save as PDF", "")])
+        brain.enqueue(plan)
+        try await say("Put this into a PDF using Notepad.")
+        XCTAssertEqual(2, brain.calls.count, "Accurate reads the new window and plans again")
+        XCTAssertEqual([nil, nil], brain.maxTokens)
+
+        brain = FakeBrain()
+        controller = makeController(wakeWord: false, speed: .fast)
+        controller.onStatus = statuses.add
+        controller.setListening(true)
+        frontWindow(terminal, .normal)
+        brain.enqueue(plan)
+        try await say("Put this into a PDF using Notepad.")
+        XCTAssertEqual(1, brain.calls.count, "Fast plans once")
+        XCTAssertEqual([BrainPlan.fastMaxTokens], brain.maxTokens)
+        XCTAssertEqual(.warning, statuses.last?.kind)
+        XCTAssertTrue(lastMessage.hasPrefix("I couldn't find “Save as PDF” in"), lastMessage)
+        XCTAssertTrue(lastMessage.hasSuffix(AssistantSpeed.fastModeHint), lastMessage)
+
+        brain.enqueue("Not a plan.")
+        try await say("Do the clever thing.")
+        XCTAssertEqual(
+            "I couldn't work out how to do that. Try saying it another way. " + AssistantSpeed.fastModeHint,
+            lastMessage)
+    }
+
+    /// Fast mode describes less of the screen: the front window's items only, ten at most, and its menus only when
+    /// the request names a menu.
+    func testFastModeReadsLessOfTheScreen() async throws {
+        let manyItems = (0..<20).map { UiElement(id: 500 + $0, name: "Item number \($0)", role: .button, rect: r(0, 0, 9)) }
+        desktop.windows = [
+            DesktopWindow(window: notepad, show: .normal, rect: r(960, 0, 960, 1040), workArea: screen),
+            DesktopWindow(window: chrome, show: .normal, rect: r(0, 0, 960, 1040), workArea: screen),
+        ]
+        desktop.foreground = notepad
+        desktop.clickable[notepad.handle] = manyItems
+        desktop.menuItems[notepad.handle] = [UiElement(id: 600, name: "Bookmarks", role: .menuItem, rect: r(0, 0, 9))]
+        controller = makeController(wakeWord: false, speed: .fast)
+        controller.setListening(true)
+        brain.enqueue(planReply("Hi.", []))
+        try await say("Tell me what you see.")
+        let fast = brain.lastRequest
+        XCTAssertFalse(fast.contains("Items in \"\(chrome.title)\""), "only the front window's items")
+        XCTAssertEqual(10, fast.components(separatedBy: "button \"Item number").count - 1)
+        brain.enqueue(planReply("Hi.", []))
+        try await say("What is in my bookmarks list?")
+        XCTAssertFalse(brain.lastRequest.contains("Bookmarks"), "no menus")
+
+        brain.enqueue(planReply("Hi.", []))
+        try await say("What is in the bookmarks menu?")
+        XCTAssertTrue(brain.lastRequest.contains("menuitem \"Bookmarks\""), "a request naming a menu reads them")
+
+        controller = makeController(wakeWord: false)
+        controller.setListening(true)
+        brain.enqueue(planReply("Hi.", []))
+        try await say("What is in my bookmarks list?")
+        XCTAssertTrue(brain.lastRequest.contains("Items in \"\(chrome.title)\""), "Accurate reads two windows")
+        XCTAssertTrue(brain.lastRequest.contains("menuitem \"Bookmarks\""), "and the front one's menus")
     }
 
     func testAFailingOrConfusedModelIsReportedNotRun() async throws {
