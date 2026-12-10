@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import ThumbFreeMac
@@ -10,6 +11,11 @@ import ThumbFreeMac
 /// as the key goes down, so the first words aren't lost, and a shortcut cancels it as soon as the other key or click
 /// comes, which throws the audio away. A press shorter than `minimumHold` is a tap, also thrown away, and the host
 /// shows nothing until the key has been held that long. Esc while holding cancels.
+///
+/// Secure Input (a password field, Terminal's Secure Keyboard Entry, a password manager) hides key-downs from event
+/// taps but not modifier keys, so a hold can't be told from a shortcut (Right ⌘ V in a password box): as `FnTapKeys`
+/// does for the dictation key, a press with Secure Input on never starts, and one where it's on when the key goes up
+/// is cancelled, never run.
 public struct HoldToTalkKeys: Sendable {
     /// The key to hold (`AppSettings.holdToTalkKey`): a modifier on the right of the keyboard, which nothing else in
     /// Voice Assistant uses (the dictation key is Fn or Right Option, the hotkeys ⌃⇧ chords), or none.
@@ -117,22 +123,31 @@ public struct HoldToTalkKeys: Sendable {
 
     /// - Parameters:
     ///   - othersHeld: For the hold key going down: another modifier is down too, so it's a chord, not a hold.
+    ///   - secureInput: Secure Event Input is on (asked for the hold key's own changes only).
     ///   - time: When it happened, in seconds on a steady clock.
-    public mutating func process(_ key: Key, down: Bool, othersHeld: Bool = false, at time: TimeInterval) -> Command? {
+    public mutating func process(
+        _ key: Key, down: Bool, othersHeld: Bool = false, secureInput: Bool = false, at time: TimeInterval
+    ) -> Command? {
         guard holdKey != .off else { return nil }
         switch key {
         case .hold where down:
             // Modifier keys don't repeat: a second press means the release was lost, and the press in progress stays.
-            guard !isHeld, !othersHeld else { return nil }
+            guard !isHeld else { return nil }
             isHeld = true
-            cancelled = false
             pressedAt = time
-            return .start
+
+            // A chord, or a press whose other keys Secure Input may be hiding: held, but never started.
+            cancelled = othersHeld || secureInput
+            return cancelled ? nil : .start
         case .hold:
             guard isHeld else { return nil }
             isHeld = false
             if cancelled {
                 return nil
+            }
+
+            if secureInput {
+                return .cancel
             }
 
             return time - pressedAt < Self.minimumHold ? .cancel : .finish
@@ -198,13 +213,21 @@ public final class HoldToTalkTap {
     /// - Parameters:
     ///   - source: Where the key events come from; a Quartz event tap of its own when nil.
     ///   - clock: Seconds on a steady clock, read on the tap's thread.
+    ///   - secureInput: Whether Secure Event Input is on; `IsSecureEventInputEnabled()` when nil. Asked on the tap's
+    ///     thread when the hold key goes down or up.
     public init(
         holdKey: HoldToTalkKeys.HoldKey, source: (any HotkeyTap.EventSource)? = nil,
-        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        secureInput: (@Sendable () -> Bool)? = nil
     ) {
         self.holdKey = holdKey
-        core = Core(holdKey: holdKey, clock: clock)
+        core = Core(holdKey: holdKey, clock: clock, secureInput: secureInput ?? { IsSecureEventInputEnabled() })
         self.source = source ?? HotkeyTap.SystemTap()
+    }
+
+    /// Forgets a press in progress (the host stopped a hold that went on too long: its key-up may have been lost).
+    public func reset() {
+        core.reset()
     }
 
     /// Installs the tap (again, after a permission changed).
@@ -225,12 +248,17 @@ public final class HoldToTalkTap {
     final class Core: @unchecked Sendable {
         private let lock = NSLock()
         private let clock: @Sendable () -> TimeInterval
+        private let secureInput: @Sendable () -> Bool
         private var keys: HoldToTalkKeys
         private var handler: (@MainActor (HoldToTalkKeys.Command) -> Void)?
 
-        init(holdKey: HoldToTalkKeys.HoldKey, clock: @escaping @Sendable () -> TimeInterval) {
+        init(
+            holdKey: HoldToTalkKeys.HoldKey, clock: @escaping @Sendable () -> TimeInterval,
+            secureInput: @escaping @Sendable () -> Bool
+        ) {
             keys = HoldToTalkKeys(holdKey: holdKey)
             self.clock = clock
+            self.secureInput = secureInput
         }
 
         var onCommand: (@MainActor (HoldToTalkKeys.Command) -> Void)? {
@@ -245,13 +273,19 @@ public final class HoldToTalkTap {
         /// The tap's thread. Never keeps the event from the app.
         func handle(_ event: HotkeyTap.Event) -> Bool {
             let time = clock()
+            let holdKey = lock.withLock { keys.holdKey }
+            let change = HoldToTalkKeys.change(event, holdKey)
+
+            // Only the hold key's own presses ask about Secure Input, outside the lock.
+            let secure = change?.key == .hold && secureInput()
             let command: HoldToTalkKeys.Command? = lock.withLock {
                 if event.kind == .tapReenabled {
                     return keys.reset()
                 }
 
-                guard let change = HoldToTalkKeys.change(event, keys.holdKey) else { return nil }
-                return keys.process(change.key, down: change.down, othersHeld: change.othersHeld, at: time)
+                guard let change else { return nil }
+                return keys.process(
+                    change.key, down: change.down, othersHeld: change.othersHeld, secureInput: secure, at: time)
             }
 
             if let command {

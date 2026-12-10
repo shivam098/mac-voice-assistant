@@ -47,6 +47,45 @@ final class HoldToTalkTests: XCTestCase {
         XCTAssertNil(off.process(.hold, down: true, at: 0))
     }
 
+    /// Under Secure Input the other keys of a shortcut are hidden (Right ⌘ V in a password box): a press then never
+    /// starts, and a hold with it on as the key goes up is cancelled, never run.
+    func testSecureInputNeverStartsAHoldAndCancelsOneOnRelease() {
+        var keys = HoldToTalkKeys()
+        XCTAssertNil(keys.process(.hold, down: true, secureInput: true, at: 0))
+        XCTAssertNil(keys.process(.hold, down: false, at: 2), "nothing started, nothing to run")
+
+        XCTAssertEqual(keys.process(.hold, down: true, at: 5), .start)
+        XCTAssertEqual(keys.process(.hold, down: false, secureInput: true, at: 7), .cancel)
+
+        XCTAssertEqual(keys.process(.hold, down: true, at: 10), .start, "and the next press works")
+        XCTAssertEqual(keys.process(.hold, down: false, at: 11), .finish)
+    }
+
+    /// The tap asks about Secure Input when the hold key goes down or up, never for other keys.
+    @MainActor
+    func testTheTapAsksAboutSecureInputForTheHoldKey() async {
+        let secure = Locked(true)
+        let asked = Locked(0)
+        let source = FakeKeySource()
+        let tap = HoldToTalkTap(
+            holdKey: .rightCommand, source: source, clock: { 0 },
+            secureInput: { asked.update { $0 += 1 }; return secure.value })
+        let commands = Locked<[HoldToTalkKeys.Command]>([])
+        tap.onCommand = { command in commands.update { $0.append(command) } }
+        tap.start()
+        let down = HotkeyTap.Event(.flagsChanged, keyCode: 0x36, flags: CGEventFlags(rawValue: 0x10_0010))
+        let up = HotkeyTap.Event(.flagsChanged, keyCode: 0x36, flags: [])
+        source.send(down)
+        source.send(HotkeyTap.Event(.keyUp, keyCode: 9))
+        source.send(up)
+        secure.value = false
+        source.send(down)
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(asked.value, 3)
+        XCTAssertEqual(commands.value, [.start], "only the press without Secure Input started")
+    }
+
     /// Right Command's own events: its key code, with the device bits telling it from Left Command.
     func testTheEventsAreReadForTheChosenKey() {
         let rightDown = HotkeyTap.Event(.flagsChanged, keyCode: 0x36, flags: CGEventFlags(rawValue: 0x10_0010))
@@ -92,10 +131,10 @@ final class HoldToTalkTests: XCTestCase {
 
         rig.speech.dictation.always = "Open TextEdit."
         rig.host.beginHeldCommand(1)
-        let recording = await eventually { rig.host.capturing.value }
-        XCTAssertTrue(recording)
-        XCTAssertTrue(rig.host.dictationGate()(), "Live Avatar doesn't take it as a turn")
+        XCTAssertFalse(rig.host.capturing.value, "not until the hold is confirmed")
         rig.host.showHeldCommand(1)
+        XCTAssertTrue(rig.host.capturing.value)
+        XCTAssertTrue(rig.host.dictationGate()(), "Live Avatar doesn't take it as a turn")
         let shown = await eventually { rig.log.labels.contains(AssistantHost.holdToTalkLabel) }
         XCTAssertTrue(shown)
         XCTAssertEqual(rig.host.mode, .command)
@@ -142,22 +181,104 @@ final class HoldToTalkTests: XCTestCase {
         _ = await rig.startListening()
         rig.speech.english.always = "Open TextEdit."
         rig.host.beginHeldCommand(1)
-        _ = await eventually { rig.host.capturing.value }
+        rig.host.showHeldCommand(1)
         rig.microphone.feed(TestAudio.phrase())
         rig.host.endHeldCommand(cancel: true)
         try await rig.settle()
         XCTAssertEqual(rig.desktop.opened, [])
         XCTAssertEqual(rig.speech.english.calls, [])
-        XCTAssertEqual(rig.host.mode, .standby, "nothing was shown, so nothing changed")
+        XCTAssertEqual(rig.host.mode, .standby, "a cancelled hold goes back to standby")
 
         rig.host.beginHeldCommand(2)
-        _ = await eventually { rig.host.capturing.value }
         rig.host.showHeldCommand(2)
         rig.microphone.feed(TestAudio.phrase())
         rig.host.endHeldCommand(cancel: false)
         let opened = await eventually { rig.desktop.opened == ["TextEdit"] }
         XCTAssertTrue(opened)
         XCTAssertEqual(rig.speech.english.calls.count, 1)
+        await rig.close()
+    }
+
+    /// Until the hold is confirmed (a ⌘ shortcut may still follow) nothing changes: a paused microphone isn't started,
+    /// and voice listening keeps what it was hearing, which still runs.
+    func testAnUnconfirmedHoldTouchesNeitherTheMicrophoneNorVoiceListening() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        rig.speech.wake.hears("Hey Jarvis, open TextEdit.")
+        rig.speech.english.hears("Hey Jarvis, open TextEdit.")
+        let generation = rig.host.generation.value
+        rig.host.beginHeldCommand(1)
+        rig.microphone.feed(TestAudio.phrase())
+        rig.host.endHeldCommand(cancel: true)
+        let opened = await eventually { rig.desktop.opened == ["TextEdit"] }
+        XCTAssertTrue(opened, "the speech heard meanwhile isn't dropped")
+        XCTAssertEqual(rig.host.generation.value, generation)
+        XCTAssertFalse(rig.host.capturing.value)
+
+        rig.host.toggleListening()
+        let paused = await eventually { rig.log.messages.contains("Paused. Microphone is off.") }
+        XCTAssertTrue(paused)
+        let starts = rig.microphone.startsBegun
+        rig.host.beginHeldCommand(2)
+        try await rig.settle()
+        rig.host.endHeldCommand(cancel: true)
+        try await rig.settle()
+        XCTAssertEqual(rig.microphone.startsBegun, starts, "a shortcut never turns the microphone on")
+        XCTAssertFalse(rig.microphone.isRunning)
+
+        rig.host.beginHeldCommand(3)
+        rig.host.showHeldCommand(3)
+        let started = await eventually { rig.microphone.isRunning }
+        XCTAssertTrue(started, "a confirmed hold does")
+        rig.host.endHeldCommand(cancel: true)
+        let stopped = await eventually { !rig.microphone.isRunning }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(rig.host.mode, .paused)
+        await rig.close()
+    }
+
+    /// What's said in the 0.3 s before the hold is confirmed is part of the command.
+    func testTheFirstWordsBeforeTheHoldIsConfirmedAreKept() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        rig.speech.english.always = "Open TextEdit."
+        rig.host.beginHeldCommand(1)
+        let first = TestAudio.tone(0.25)
+        rig.microphone.feed(first)
+        rig.host.showHeldCommand(1)
+        _ = await eventually { rig.log.labels.contains(AssistantHost.holdToTalkLabel) }
+        let rest = TestAudio.tone(1) + TestAudio.silence(0.5)
+        rig.microphone.feed(rest)
+        rig.host.endHeldCommand(cancel: false)
+        let opened = await eventually { rig.desktop.opened == ["TextEdit"] }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(rig.speech.english.calls, [first.count + rest.count])
+        await rig.close()
+    }
+
+    /// A hold whose key-up was lost doesn't record forever: past the limit it's stopped and thrown away, the keys are
+    /// told to forget the press, and the pill says so.
+    func testAHoldThatGoesOnTooLongIsStopped() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        rig.speech.english.always = "Open TextEdit."
+        let stopped = Locked<[Int]>([])
+        let subscription = rig.host.heldCommandStopped.subscribe { id in stopped.update { $0.append(id) } }
+        defer { subscription.cancel() }
+        rig.host.beginHeldCommand(7)
+        rig.host.showHeldCommand(7)
+        _ = await eventually { rig.log.labels.contains(AssistantHost.holdToTalkLabel) }
+        rig.microphone.feed(TestAudio.tone(Double(AssistantHost.heldLimitSeconds) + 1))
+        let said = await eventually { rig.log.messages.contains(AssistantHost.heldTooLong) }
+        XCTAssertTrue(said)
+        XCTAssertEqual(stopped.value, [7])
+        XCTAssertFalse(rig.host.capturing.value)
+        XCTAssertFalse(rig.host.isHoldingCommand)
+        rig.host.endHeldCommand(cancel: false)
+        try await rig.settle()
+        XCTAssertEqual(rig.desktop.opened, [], "nothing stale runs")
+        XCTAssertEqual(rig.speech.english.calls, [])
+        XCTAssertEqual(rig.host.mode, .standby)
         await rig.close()
     }
 
@@ -202,5 +323,23 @@ final class HoldToTalkTests: XCTestCase {
         let accurate = await backend(fast: false).replyToFailedAction("open zzyzx", "Zzyzx isn't installed.", avatar)
         XCTAssertEqual(asked.value, 1)
         XCTAssertEqual(accurate.0, "Copilot did it.")
+    }
+}
+
+/// Key events from the test: `send` hands one to the tap's handler at once.
+private final class FakeKeySource: HotkeyTap.EventSource {
+    private var handler: (@Sendable (HotkeyTap.Event) -> Bool)?
+
+    func start(_ handler: @escaping @Sendable (HotkeyTap.Event) -> Bool) -> HotkeyTap.Mode {
+        self.handler = handler
+        return .listenOnly
+    }
+
+    func stop() {
+        handler = nil
+    }
+
+    func send(_ event: HotkeyTap.Event) {
+        _ = handler?(event)
     }
 }

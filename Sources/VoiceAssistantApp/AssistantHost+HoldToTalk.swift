@@ -3,17 +3,22 @@ import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
 
-/// What the hold-to-talk key is recording: its number, and once the key has been held long enough to show, the mode
-/// the controller was in (`InteractionController.beginHeldCommand`).
+/// What the hold-to-talk key is recording: its number; whether the hold is confirmed (held `HoldToTalkKeys.minimumHold`
+/// with no other key), which is when it takes the microphone; and once Jarvis listens for it, the mode the controller
+/// was in (`InteractionController.beginHeldCommand`).
 struct HeldCommand: Equatable, Sendable {
     let id: Int
+    var confirmed = false
     var before: InteractionMode?
 }
 
 // Hold-to-talk (Settings › Speed): hold the key, say a command, let go, and it runs as a command at once, with no wake
-// word and no wait for a pause. Its recording is the dictation's (`capturing`), so the wake word isn't listened for
-// while the key is held and Live Avatar's dictation gate covers it; it works while listening is paused and during a
-// Live Avatar session, as the dictation key does. Also the fast English model for commands, and the timing line.
+// word and no wait for a pause. Until the hold is confirmed (0.3 s with no other key: not a ⌘ shortcut) nothing changes:
+// the microphone is never started, voice listening carries on, and the audio it hears is also kept for the command, so
+// the first words aren't lost. Once confirmed, its recording is the dictation's (`capturing`), so the wake word isn't
+// listened for while the key is held and Live Avatar's dictation gate covers it; it works while listening is paused
+// (the microphone starts then) and during a Live Avatar session, as the dictation key does. Also the fast English
+// model for commands, and the timing line.
 extension AssistantHost {
     /// The label the pill shows while the hold-to-talk key is held.
     public static let holdToTalkLabel = "Listening, release to send"
@@ -21,10 +26,17 @@ extension AssistantHost {
     /// The most of a held command that's heard: Whisper's window (`audioContextSize` 768 covers 15 s).
     static let maxHeldSeconds = 15
 
+    /// A hold recording this long is stopped (its key-up may have been lost): `maxHeldSeconds` and a margin.
+    static let heldLimitSeconds = maxHeldSeconds + 2
+
+    /// What the pill says when a hold went on too long.
+    static let heldTooLong = "That hold went on too long, so I stopped listening. Hold the key again to give a command."
+
     // MARK: Hold-to-talk
 
-    /// The hold-to-talk key went down on its own (`HoldToTalkKeys.Command.start`): records from now, quietly, until
-    /// `showHeldCommand` (the key is still held) or `endHeldCommand`. `id` names this hold.
+    /// The hold-to-talk key went down on its own (`HoldToTalkKeys.Command.start`): while voice listening has the
+    /// microphone, what it hears is also kept from now, until `showHeldCommand` (the key is still held: the hold is
+    /// confirmed) or `endHeldCommand`. Nothing else changes yet, as this may be a ⌘ shortcut. `id` names this hold.
     public func beginHeldCommand(_ id: Int) {
         guard settings.holdToTalkKey != .off else { return }
         if controller.isBrainRunning {
@@ -33,59 +45,87 @@ extension AssistantHost {
             return
         }
 
-        captureRequested.value = true
-        enqueue { [self] in await beginHeld(id) }
+        guard !capturing.value, !captureRequested.value, heldCommand.value == nil else { return }
+        captured.value = []
+        limitReached.value = false
+        heldCommand.value = HeldCommand(id: id)
+        holdBuffering.value = parts.microphone.isRunning
     }
 
-    /// The key has been held `HoldToTalkKeys.minimumHold`: Jarvis listens for a command, and the pill says so.
+    /// The key has been held `HoldToTalkKeys.minimumHold` with no other key: the hold takes the microphone (starting it
+    /// if listening is paused), voice listening's half-heard phrase is dropped (its audio is the command's), and Jarvis
+    /// listens for the command, which the pill says.
     public func showHeldCommand(_ id: Int) {
-        enqueue { [self] in showHeld(id) }
+        guard var held = heldCommand.value, held.id == id, !held.confirmed else { return }
+        held.confirmed = true
+        heldCommand.value = held
+        captureRequested.value = true
+        generation.update { $0 += 1 }
+        resetSegmenter()
+
+        // Recording before the voice's feed stops, so no audio is missed in between.
+        capturing.value = true
+        holdBuffering.value = false
+        enqueue { [self] in await confirmHeld(id) }
     }
 
     /// The key was let go: what was said is transcribed and run as a command, unless `cancel` (a tap, a shortcut, Esc).
+    /// An unconfirmed hold (a shortcut, a tap) is dropped as if it never happened.
     public func endHeldCommand(cancel: Bool) {
         let releasedAt = parts.clock()
+        guard let held = heldCommand.value else { return }
+        if !held.confirmed {
+            if cancel {
+                dropUnconfirmedHold()
+                return
+            }
+
+            // Let go just as it was being confirmed.
+            showHeldCommand(held.id)
+        }
+
         captureRequested.value = false
         enqueue { [self] in try await endHeld(cancel: cancel, releasedAt: releasedAt) }
     }
 
     /// Whether the hold-to-talk key is recording a command now. Safe from any thread.
-    public var isHoldingCommand: Bool { heldCommand.value != nil }
+    public var isHoldingCommand: Bool { heldCommand.value?.confirmed == true }
 
-    private func beginHeld(_ id: Int) async {
-        defer { captureRequested.value = false }
-        guard !capturing.value, heldCommand.value == nil else { return }
+    private func dropUnconfirmedHold() {
+        holdBuffering.value = false
+        heldCommand.value = nil
+        captured.value = []
+    }
+
+    private func confirmHeld(_ id: Int) async {
+        guard heldCommand.value?.id == id else { return }
+        func stop(_ problem: String) {
+            report(.warning, problem)
+            heldCommand.value = nil
+            capturing.value = false
+            captured.value = []
+            captureRequested.value = false
+        }
+
         guard englishModel.value != nil else {
-            report(.warning, "Still loading the speech model…")
+            stop("Still loading the speech model…")
             return
         }
 
-        captured.value = []
         if !parts.microphone.isRunning {
             do {
                 try await parts.microphone.start()
                 captureStartedMicrophone = true
             } catch {
                 Log.error("microphone start failed: \(Log.kind(of: error))")
-                report(.error, Self.microphoneProblem)
+                stop(Self.microphoneProblem)
                 return
             }
         }
 
         lastLevel.value = 0
         dictationSilence.value = AudioCapture.SilenceWatch(sampleRate: Self.sampleRate)
-
-        // The wake word isn't listened for while the key is held: phrases voice listening was hearing are dropped.
-        generation.update { $0 += 1 }
-        resetSegmenter()
-        heldCommand.value = HeldCommand(id: id)
-        capturing.value = true
-    }
-
-    private func showHeld(_ id: Int) {
-        guard var held = heldCommand.value, held.id == id, held.before == nil, capturing.value,
-              let before = controller.beginHeldCommand()
-        else { return }
+        guard var held = heldCommand.value, held.id == id, let before = controller.beginHeldCommand() else { return }
         held.before = before
         heldCommand.value = held
         Log.info("hold-to-talk: listening")
@@ -94,9 +134,23 @@ extension AssistantHost {
         postActivity(Self.holdToTalkLabel)
     }
 
-    /// Stops the held command's recording; runs what was said unless `cancel`. Queue only.
-    func endHeld(cancel: Bool, releasedAt: TimeInterval) async throws {
+    /// The held recording reached `heldLimitSeconds` (capture thread): the hold is stopped and thrown away, the key's
+    /// state is forgotten (`heldCommandStopped`), and the pill says why.
+    func heldLimitReached() {
+        guard let held = heldCommand.value, held.confirmed else { return }
+        Log.info("hold-to-talk: stopped at \(Self.heldLimitSeconds) s")
+        captureRequested.value = false
+        raise(heldCommandStopped, held.id)
+        enqueue { [self] in
+            guard heldCommand.value?.id == held.id else { return }
+            try await endHeld(cancel: true, releasedAt: parts.clock(), notice: Self.heldTooLong)
+        }
+    }
+
+    /// Stops the held command's recording; runs what was said unless `cancel`, when `notice` says why. Queue only.
+    func endHeld(cancel: Bool, releasedAt: TimeInterval, notice: String? = nil) async throws {
         guard let held = heldCommand.exchange(nil) else { return }
+        captureRequested.value = false
         capturing.value = false
         let audio = captured.exchange([])
         if captureStartedMicrophone || pausePending.value || controller.mode == .paused {
@@ -110,6 +164,12 @@ extension AssistantHost {
         }
 
         func restore() {
+            if let notice {
+                // Said while Jarvis still listens for the command, so the notch keeps it after standby comes back.
+                let mode = currentMode.value
+                post { [self] in status.send(AssistantStatus(mode: mode, kind: .warning, message: notice)) }
+            }
+
             if let before = held.before {
                 _ = controller.cancelHeldCommand(before)
             }

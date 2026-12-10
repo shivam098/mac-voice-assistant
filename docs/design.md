@@ -177,15 +177,21 @@ This page records the Mac decisions made since, the shape of the code, and the o
   Parakeet is compared with it on the same recordings before the first stable release.
 - Listening for "Hey Jarvis" keeps the microphone on, so macOS shows its orange microphone dot. **Pause listening**
   turns the microphone off; Fn dictation still works while paused, as Ctrl+Win does on Windows.
-- **Hold-to-talk** (`holdToTalkKey`, Right Command by default; Right Shift, Right Control or Off): hold the key, say a
+- **Hold-to-talk** (`holdToTalkKey`: Right Command in a new install's settings.json; Off in a file from before it, so
+  an update never turns it on; Right Shift, Right Control or Off): hold the key, say a
   command, let go, and it runs as a command addressed to Jarvis, with no wake word and no wait for the segmenter's
   pause; the recording is transcribed as the key goes up. Right Command because nothing in the app uses it (the
   dictation key is Fn or Right Option, the hotkeys ⌃⇧ chords) and every Mac keyboard has it; held with another key
   or a click it's the usual ⌘ shortcut. `HoldToTalkKeys` reads the keys from an event tap of its own
   (`HoldToTalkTap`, ThumbFreeMac's `HotkeyTap.SystemTap`), as `FnTapKeys` does the dictation key's: recording starts
   as the key goes down, so the first words aren't lost; another key, a click or Esc cancels it (a shortcut), as does a
-  press under 0.3 s (a tap); the pill shows "Listening, release to send" (an activity, as "Listening…" is for
-  dictation) only once it's held 0.3 s. The recording is the dictation's (`capturing`), so the wake word isn't
+  press under 0.3 s (a tap); with Secure Input on (a password box hides the other keys of a shortcut), a press never
+  starts and a hold is cancelled at key-up, as `FnTapKeys` does. Until the hold is confirmed (0.3 s, no other key)
+  nothing changes: a paused microphone isn't started, and with listening on the segmenter carries on as ever while the
+  audio is also kept for the command. Once confirmed, the pill shows "Listening, release to send" (an activity, as
+  "Listening…" is for dictation), the microphone starts if it was paused, and the half-heard phrase is dropped. A hold
+  recording past 17 s (15 s heard, plus a margin: its key-up may have been lost) is stopped and thrown away, the keys
+  forget the press, and the pill says so. The recording is the dictation's (`capturing`), so the wake word isn't
   listened for meanwhile, Live Avatar's dictation gate covers it, and it works while listening is paused (paused
   again after) and during a Live Avatar session. One hold is one command: out of standby it's straight back to
   standby after it (unless the command started typing), so nothing overheard runs without the wake word, and the
@@ -195,7 +201,13 @@ This page records the Mac decisions made since, the shape of the code, and the o
   "Hey Jarvis"; the wake word, speech while typing, and commands while dictation is in Hindi + English stay on
   Whisper. Parakeet gives no token probabilities, so instead of the confidence gate an unscored transcript must match
   the command grammar to run as a fixed command, and reaches the AI brain only when plainly addressed (the wake word
-  in the same breath, "Hey Jarvis" alone just before, or the held key), never from the follow-up window.
+  in the same breath, "Hey Jarvis" alone just before, or the held key), never from the follow-up window. A command
+  that can't be taken back (`CommandKind.isIrreversible`: send, clear, delete, replace, scratch that, "yes", a
+  numbered choice, a click, a key press such as "close tab", a rewrite, the board) outside a hold runs only once
+  Whisper, hearing the same audio again, is sure of the same command (its confidence gate, and the same kind and
+  argument); otherwise it's ignored as unclear. That re-check rather than requiring the wake word: it keeps Accurate's
+  own gate for exactly these commands, two models must agree, so a mishearing doesn't run, and the awake window still
+  works for them (it costs Whisper's 0.1 to 0.2 s, only then).
 - **Timings**: one line per command, never words: `timing: speed=fast via=hold asr=parakeet end→text=…ms
   text→plan=…ms →done=…ms total=…ms` (`via=voice` adds the segmenter's `pause`).
 

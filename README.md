@@ -30,7 +30,7 @@ only when you add your own API key and start an avatar session).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
   Tuesday"). Or hold **Right Command**, say the command and let go: it runs at once, with no wake word and no wait for
-  a pause (the key is a setting, under Speed).
+  a pause (the key is a setting, under Speed: on in a new install, off after an update until you turn it on).
 - **Speed.** Settings › Speed › **Fast** makes Jarvis act in about a second: the AI brain runs the standard model
   (Qwen3 4B, even when Large is chosen, if it's on the Mac), reads less of the screen, plans once with a short reply,
   waits at most 2 seconds for a window to appear, and says when it can't (with a hint to switch) rather than handing

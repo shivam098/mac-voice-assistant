@@ -503,6 +503,44 @@ final class WakeWordAndActionTests: XCTestCase {
     }
 }
 
+extension WakeWordAndActionTests {
+    /// Parakeet's commands have no confidence: one that can't be taken back (here Enter, which sends) runs only when
+    /// Whisper, hearing the same audio again, is sure of the same command; others run at once, and a held one needs no
+    /// recheck.
+    func testAnUnscoredIrreversibleCommandRunsOnlyWhenWhisperAgrees() async throws {
+        try await controller.handleTranscript("Hey Jarvis, open Notepad", 0.9)
+        let asked = Counter()
+        func recheck(_ text: String, _ confidence: Float) -> () async throws -> (text: String, confidence: Float) {
+            { asked.value += 1; return (text, confidence) }
+        }
+
+        desktop.actions.removeAll()
+        try await controller.handleTranscript("press enter", 1, unscored: true)
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("press enter", 0.1))
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("press escape", 0.9))
+        XCTAssertEqual([], desktop.actions)
+        XCTAssertEqual("Not sure I heard that right — ignored.", statuses.last?.message)
+
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("Press Enter.", 0.9))
+        XCTAssertEqual(["keys:Enter"], desktop.actions)
+        XCTAssertEqual(3, asked.value)
+
+        desktop.actions.removeAll()
+        try await controller.handleTranscript("open chrome", 1, unscored: true, recheck: recheck("x", 0))
+        XCTAssertEqual(["open:Google Chrome"], desktop.actions, "opening an app isn't rechecked")
+        XCTAssertEqual(3, asked.value)
+
+        desktop.actions.removeAll()
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("press enter", 1, unscored: true, before: before)
+        XCTAssertEqual(["keys:Enter"], desktop.actions, "the held key is the consent")
+    }
+}
+
+private final class Counter {
+    var value = 0
+}
+
 /// A brain that counts requests and answers with no steps.
 private final class CountingBrain: BrainModel, @unchecked Sendable {
     private let lock = NSLock()

@@ -195,12 +195,14 @@ final class SettingsTests: XCTestCase {
             + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
             + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\","
             + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail
+            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail(hold: "Off")
     }
 
-    /// Settings › Speed's keys, at the end of the file, as the Mac writes their defaults.
-    static let speedTail =
-        ",\n  \"speed\": \"Accurate\",\n  \"holdToTalkKey\": \"RightCommand\",\n  \"commandRecognition\": \"Whisper\"\n}"
+    /// Settings › Speed's keys, at the end of the file, as the Mac writes their defaults: the hold-to-talk key is Right
+    /// Command in a new install's file, and Off in one from before it (or Windows').
+    static func speedTail(hold: String = "RightCommand") -> String {
+        ",\n  \"speed\": \"Accurate\",\n  \"holdToTalkKey\": \"\(hold)\",\n  \"commandRecognition\": \"Whisper\"\n}"
+    }
 
     func testSpeedHoldToTalkAndCommandRecognitionReadInAnyCaseAndWriteBack() throws {
         XCTAssertEqual(try AppSettings.parse(#"{}"#)?.speed, .accurate)
@@ -208,7 +210,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try AppSettings.parse(#"{"speed": null}"#)?.speed, .accurate)
         XCTAssertThrowsError(try AppSettings.parse(#"{"speed": "Turbo"}"#))
         XCTAssertThrowsError(try AppSettings.parse(#"{"speed": 1}"#))
-        XCTAssertEqual(try AppSettings.parse(#"{}"#)?.holdToTalkKey, .rightCommand)
+        XCTAssertEqual(AppSettings().holdToTalkKey, .rightCommand, "a new install's")
+        XCTAssertEqual(try AppSettings.parse(#"{}"#)?.holdToTalkKey, .off, "a file from before: an update never turns it on")
+        XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": null}"#)?.holdToTalkKey, .off)
         XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": "rightshift"}"#)?.holdToTalkKey, .rightShift)
         XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": "Off"}"#)?.holdToTalkKey, .off)
         XCTAssertThrowsError(try AppSettings.parse(#"{"holdToTalkKey": "Right Command"}"#))
@@ -220,6 +224,11 @@ final class SettingsTests: XCTestCase {
         let folder = TempFolder()
         defer { folder.remove() }
         let path = folder.file("settings.json")
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .rightCommand, "a new install")
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .rightCommand, "its file says so")
+        TestFiles.write(path, #"{"speed": "Fast"}"#)
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .off, "an existing file without the key")
+
         var settings = AppSettings()
         settings.speed = .fast
         settings.holdToTalkKey = .rightControl
@@ -442,7 +451,7 @@ final class SettingsTests: XCTestCase {
                     + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
                     + "\n  \"brainModel\": \"Standard\","
                     + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail))
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail(hold: "Off")))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -518,7 +527,7 @@ final class SettingsTests: XCTestCase {
                 ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
                     + "\n  \"brainModel\": \"Standard\","
                     + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail))
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail()))
 
         var largeBrain = AppSettings()
         largeBrain.brainModel = .large
@@ -529,7 +538,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(
             try largeBrain.fileText().hasSuffix(
                 ",\n  \"brainModel\": \"Large\",\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail))
+                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"" + Self.speedTail()))
         XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
         XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
     }

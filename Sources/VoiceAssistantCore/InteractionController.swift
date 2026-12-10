@@ -385,14 +385,18 @@ public final class InteractionController {
     /// `unscored`: the transcript comes from a model without token probabilities (Parakeet), so `confidence` means
     /// nothing: the confidence gate is skipped, and instead a request reaches the AI brain only when it's plainly
     /// addressed to Jarvis (the wake word in the same breath, or "Hey Jarvis" alone just before), never from the
-    /// follow-up window or because no wake word is needed. Fixed commands still have to match the command grammar.
+    /// follow-up window or because no wake word is needed. Fixed commands still have to match the command grammar, and
+    /// one that can't be taken back (`CommandKind.isIrreversible`: send, delete, clear, close, "yes"…) runs only once
+    /// `recheck` (the same audio heard again with Whisper) gives the same command with enough confidence; without
+    /// `recheck` it's ignored.
     public func handleTranscript(
         _ transcript: String,
         _ confidence: Float,
         followsForcedCut: Bool = false,
         dictationTranscript: (() async throws -> String)? = nil,
         brainChangesWhenSpoken: Int? = nil,
-        unscored: Bool = false
+        unscored: Bool = false,
+        recheck: (() async throws -> (text: String, confidence: Float))? = nil
     ) async throws {
         guard beginCall("handleTranscript") else { throw ControllerBusy(call: "handleTranscript") }
         defer { calls.leave() }
@@ -403,7 +407,7 @@ public final class InteractionController {
 
         try await handleUtterance(
             transcript, confidence, followsForcedCut: followsForcedCut, dictationTranscript: dictationTranscript,
-            brainChangesWhenSpoken: brainChangesWhenSpoken, unscored: unscored, held: false)
+            brainChangesWhenSpoken: brainChangesWhenSpoken, unscored: unscored, held: false, recheck: recheck)
     }
 
     // MARK: Hold-to-talk
@@ -462,7 +466,27 @@ public final class InteractionController {
 
         try await handleUtterance(
             transcript, unscored ? 1 : confidence, followsForcedCut: false, dictationTranscript: nil,
-            brainChangesWhenSpoken: nil, unscored: unscored, held: true)
+            brainChangesWhenSpoken: nil, unscored: unscored, held: true, recheck: nil)
+    }
+
+    /// `parsed`'s commands as Whisper hears the same audio (`recheck`), when it's sure (`minCommandConfidence`) and hears
+    /// the same commands (kinds, and the keys, words or item they name, case aside); nil otherwise.
+    private func recheckCommand(
+        _ parsed: ParsedUtterance, _ recheck: (() async throws -> (text: String, confidence: Float))?
+    ) async throws -> ParsedUtterance? {
+        guard let recheck else { return nil }
+        let second = try await recheck()
+        guard second.confidence >= options.minCommandConfidence else { return nil }
+        let again = parser.parse(second.text, mode)
+        func same(_ a: VoiceCommand, _ b: VoiceCommand) -> Bool {
+            func fold(_ text: String?) -> String { TranscriptText.normalize(text ?? "") }
+            return a.kind == b.kind && fold(a.argument) == fold(b.argument) && fold(a.target?.name) == fold(b.target?.name)
+        }
+
+        guard again.commands.count == parsed.commands.count,
+              zip(again.commands, parsed.commands).allSatisfy({ same($0, $1) })
+        else { return nil }
+        return again
     }
 
     /// Listening that was paused when the hold-to-talk key went down is paused again, whatever the command did (the
@@ -493,7 +517,8 @@ public final class InteractionController {
         dictationTranscript: (() async throws -> String)?,
         brainChangesWhenSpoken: Int?,
         unscored: Bool,
-        held: Bool
+        held: Bool,
+        recheck: (() async throws -> (text: String, confidence: Float))?
     ) async throws {
         if let spoken = brainChangesWhenSpoken, spoken != brainChanges {
             trace("speech from while the AI brain was busy: ignored")
@@ -515,7 +540,7 @@ public final class InteractionController {
             return
         }
 
-        let parsed = parser.parse(transcript, mode, addressed: held)
+        var parsed = parser.parse(transcript, mode, addressed: held)
         if let dictationTranscript, mode == .dictation, parsed.isEmpty || parsed.dictationText != nil {
             // Not a command: what the English model heard may be empty or garbled (Hindi), so the second model's text.
             let text = TranscriptText.clean(try await dictationTranscript())
@@ -563,6 +588,17 @@ public final class InteractionController {
             trace("low confidence command ignored")
             report(.warning, "Not sure I heard that right — ignored.", heard)
             return
+        }
+
+        if unscored && !held && parsed.commands.contains(where: { $0.kind.isIrreversible }) {
+            // Heard without a confidence and not said with the key held: Whisper must hear the same command, surely.
+            guard let checked = try await recheckCommand(parsed, recheck) else {
+                trace("unscored command not confirmed by the recheck: ignored")
+                report(.warning, "Not sure I heard that right — ignored.", heard)
+                return
+            }
+
+            parsed = checked
         }
 
         if parsed.wokeUp && mode != .dictation && !unclear {

@@ -208,7 +208,9 @@ public struct AppSettings: Equatable, Sendable {
     public var speed = AssistantSpeed.accurate
 
     /// The key to hold while saying a command, which runs when it's let go (`HoldToTalkKeys`): "RightCommand",
-    /// "RightShift", "RightControl", or "Off". Mac only.
+    /// "RightShift", "RightControl", or "Off". Right Command for a new install (the settings.json it creates says so);
+    /// a settings.json without the key, from an earlier version or Windows, means Off, so an update never turns it on
+    /// (null keeps the file's default, Off, too). Mac only.
     public var holdToTalkKey = HoldToTalkKeys.HoldKey.rightCommand
 
     /// How voice commands are heard: "Whisper", or "FastEnglish" for Parakeet 110M (`CommandRecognition`). Mac only.
@@ -403,6 +405,9 @@ extension AppSettings {
             settings = nil
         case .objectStart:
             var loaded = AppSettings()
+
+            // A file from before hold-to-talk (or Windows') doesn't turn it on: only a new install's file does.
+            loaded.holdToTalkKey = .off
             while case .name(let name) = try reader.nextMember() {
                 let key = try reader.readable(name)
                 if let field = fieldsByKey[DotNet.ordinal(key)] {
@@ -529,7 +534,8 @@ extension AppSettings {
             mistake: "The speed must be \"Accurate\" or \"Fast\"."),
         choice(
             "holdToTalkKey", \.holdToTalkKey, HoldToTalkKeys.HoldKey.parse, \.settingsName,
-            mistake: "The hold-to-talk key must be \"RightCommand\", \"RightShift\", \"RightControl\" or \"Off\"."),
+            mistake: "The hold-to-talk key must be \"RightCommand\", \"RightShift\", \"RightControl\" or \"Off\".",
+            whenNull: .off),
         choice(
             "commandRecognition", \.commandRecognition, CommandRecognition.parse, \.settingsName,
             mistake: "Command recognition must be \"Whisper\" or \"FastEnglish\"."),
@@ -625,7 +631,7 @@ extension AppSettings {
     /// mistake, as a value of the wrong kind is in every other setting.
     private static func choice<Value>(
         _ key: String, _ path: WritableKeyPath<AppSettings, Value>, _ parse: @escaping (String) -> Value?,
-        _ name: KeyPath<Value, String>, mistake: String
+        _ name: KeyPath<Value, String>, mistake: String, whenNull: Value? = nil
     ) -> Field {
         Field(key: key, read: { settings, reader in
             switch try reader.value() {
@@ -633,7 +639,7 @@ extension AppSettings {
                 guard let value = parse(try reader.readable(text)) else { throw reader.mistake(mistake) }
                 settings[keyPath: path] = value
             case .null:
-                settings[keyPath: path] = Self.defaults[keyPath: path]
+                settings[keyPath: path] = whenNull ?? Self.defaults[keyPath: path]
             default:
                 throw reader.mistake(cannotConvert("System.String"))
             }

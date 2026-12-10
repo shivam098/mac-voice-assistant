@@ -85,6 +85,21 @@ public enum CommandKind: Sendable {
     case rewrite
 }
 
+extension CommandKind {
+    /// Commands that send, delete, clear, close, confirm, click or press keys: a mishearing of one can't simply be
+    /// ignored. Heard without a confidence (Parakeet), they're checked again with Whisper before they run
+    /// (`InteractionController.handleTranscript`'s `recheck`).
+    public var isIrreversible: Bool {
+        switch self {
+        case .send, .clearBox, .deleteText, .replaceText, .scratchThat, .confirm, .choose, .click, .pressKeys, .rewrite,
+             .board:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 public enum WebBrowser: String, CaseIterable, Sendable {
     case brave = "Brave", chrome = "Chrome", edge = "Edge", firefox = "Firefox", safari = "Safari"
 }

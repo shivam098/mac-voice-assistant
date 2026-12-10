@@ -111,6 +111,9 @@ public final class AssistantHost: @unchecked Sendable {
     /// The AI brain loaded, unloaded, failed, or its download moved on.
     public let brainChanged = HostEvent<BrainStatus>()
 
+    /// The hold-to-talk recording `id` was stopped by itself (it went on too long): the keys forget the press.
+    public let heldCommandStopped = HostEvent<Int>()
+
     /// A word of a dictation was fixed by hand into a spelling "Words I use often" doesn't have: ask whether to add it
     /// (`addLearnedWord`).
     public let wordSuggested = HostEvent<WordSuggestion>()
@@ -218,6 +221,10 @@ public final class AssistantHost: @unchecked Sendable {
     /// The command being said while the hold-to-talk key is held (`AssistantHost+HoldToTalk`); nil otherwise. Its
     /// recording uses the dictation's (`capturing`, `captured`), so the wake word isn't listened for meanwhile.
     let heldCommand = Locked<HeldCommand?>(nil)
+
+    /// A hold not confirmed yet while voice listening has the microphone: what it hears goes to the segmenter and is
+    /// kept for the command too.
+    let holdBuffering = Locked(false)
 
     /// Parakeet 110M for commands (Settings › Command recognition › Fast English model) when English dictation uses
     /// another model; with English dictation's Standard model, that one (`dictationModel`) hears commands too.
@@ -986,8 +993,12 @@ public final class AssistantHost: @unchecked Sendable {
         cancelPendingWork()
         enqueue { [self] in
             let wasCapturing = capturing.value && heldCommand.value == nil
-            if let held = heldCommand.exchange(nil), let before = held.before {
-                _ = controller.cancelHeldCommand(before)
+            holdBuffering.value = false
+            if let held = heldCommand.exchange(nil) {
+                captureRequested.value = false
+                if let before = held.before {
+                    _ = controller.cancelHeldCommand(before)
+                }
             }
 
             await stopPreview()
@@ -1025,14 +1036,29 @@ public final class AssistantHost: @unchecked Sendable {
                 raise(inputLevel, AudioLevel.of(samples))
             }
 
-            let limit = heldCommand.value == nil ? settings.maxDictationSeconds : 0
-            if limit > 0 && recorded >= limit * Self.sampleRate && !limitReached.exchange(true) {
-                let id = captureId.value
-                enqueue { [self] in try await finishAtLimit(id) }
+            if heldCommand.value != nil {
+                if recorded >= Self.heldLimitSeconds * Self.sampleRate && !limitReached.exchange(true) {
+                    heldLimitReached()
+                }
+            } else {
+                let limit = settings.maxDictationSeconds
+                if limit > 0 && recorded >= limit * Self.sampleRate && !limitReached.exchange(true) {
+                    let id = captureId.value
+                    enqueue { [self] in try await finishAtLimit(id) }
+                }
             }
 
             noteSilence(dictationSilence, samples)
             return
+        }
+
+        if holdBuffering.value {
+            // A hold not confirmed yet: voice listening hears it as ever, and the command keeps it too, up to its limit.
+            captured.update { audio in
+                if audio.count < Self.heldLimitSeconds * Self.sampleRate {
+                    audio.append(contentsOf: samples)
+                }
+            }
         }
 
         noteSilence(listeningSilence, samples)
@@ -1195,7 +1221,13 @@ public final class AssistantHost: @unchecked Sendable {
         do {
             try await controller.handleTranscript(
                 result.text, result.probability, followsForcedCut: followsForcedCut, dictationTranscript: dictation,
-                brainChangesWhenSpoken: brainChanges, unscored: fast != nil)
+                brainChangesWhenSpoken: brainChanges, unscored: fast != nil,
+                recheck: fast == nil ? nil : { [self] in
+                    // An irreversible command heard by Parakeet: Whisper hears it again, with its confidence.
+                    let again = try await transcribe(english, samples)
+                    Log.info("utterance recheck asr=\(Self.ms(again.elapsed))ms p=\(String(format: "%.2f", again.probability))")
+                    return (again.text, again.probability)
+                })
             logTiming(
                 via: "voice", asr: fast == nil ? "whisper" : "parakeet", silenceMs: segmenterSilenceMs,
                 speechEnd: readyAt, heard: heardAt)

@@ -241,6 +241,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
         subscriptions.append(host.captureStopped.subscribe { [weak self] id in
             MainActor.assumeIsolated { self?.captureStopped(id) }
         })
+        subscriptions.append(host.heldCommandStopped.subscribe { [weak self] id in
+            MainActor.assumeIsolated { self?.heldCommandStopped(id) }
+        })
 
         // The board asks the brain only while nothing else uses it; "what's on today" says its brief.
         let boardAI = BoardAssistant(
@@ -485,6 +488,14 @@ public final class AppController: NSObject, NSApplicationDelegate {
             holding = false
             host?.endHeldCommand(cancel: command == .cancel)
         }
+    }
+
+    /// A hold went on too long and was stopped: its key-up may have been lost, so the keys forget the press and the
+    /// next one starts afresh.
+    private func heldCommandStopped(_ id: Int) {
+        guard holding, holdId == id else { return }
+        holding = false
+        holdKeys?.reset()
     }
 
     /// The recording couldn't start or stopped by itself: the keys stop treating the next tap (and Esc) as recording.
