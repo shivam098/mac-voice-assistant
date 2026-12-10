@@ -437,15 +437,16 @@ public final class InteractionController {
     public func cancelHeldCommand(_ before: InteractionMode) -> Bool {
         guard beginCall("cancelHeldCommand") else { return false }
         defer { calls.leave() }
-        restoreAfterHeld(before, cancelled: true)
+        restoreAfterHeld(before)
         return true
     }
 
     /// What was said while the hold-to-talk key was held, run as a command addressed to Jarvis whatever the mode: a
     /// fixed command, or a request for the AI brain. The key press is the consent, so there's no wake word, and an
     /// `unscored` transcript (Parakeet) isn't held to the confidence gate. `before` is what `beginHeldCommand`
-    /// returned: after the command, listening that was paused is paused again (the result stays in the pill); out of
-    /// standby, the command window stays open as after "Hey Jarvis". Throws `ControllerBusy` if another call was
+    /// returned: after the command, listening that was paused is paused again, and out of standby it's back to standby
+    /// (one hold, one command: nothing overheard afterwards runs without the wake word); the result stays in the pill.
+    /// A command that starts typing keeps typing out of standby. Throws `ControllerBusy` if another call was
     /// still running.
     public func handleHeldCommand(
         _ transcript: String, _ confidence: Float, unscored: Bool = false, before: InteractionMode
@@ -453,7 +454,7 @@ public final class InteractionController {
         guard beginCall("handleHeldCommand") else { throw ControllerBusy(call: "handleHeldCommand") }
         defer { calls.leave() }
         lastTiming = CommandTiming(outcome: .nothing)
-        defer { restoreAfterHeld(before, cancelled: false) }
+        defer { restoreAfterHeld(before) }
         if mode == .paused {
             // Paused since the key went down (the microphone was turned off): nothing to run.
             return
@@ -465,15 +466,15 @@ public final class InteractionController {
     }
 
     /// Listening that was paused when the hold-to-talk key went down is paused again, whatever the command did (the
-    /// microphone is off: a question it asked is answered with the key again). A hold `cancelled` out of standby goes
-    /// back to standby.
-    private func restoreAfterHeld(_ before: InteractionMode, cancelled: Bool) {
+    /// microphone is off). Out of standby it's standby again unless the command started typing: one hold, one command.
+    /// A question the command asked is answered by holding the key again (or with the wake word).
+    private func restoreAfterHeld(_ before: InteractionMode) {
         let back: Bool
         switch before {
         case .paused:
             back = mode != .paused
         case .standby:
-            back = cancelled && mode == .command && !isAwaitingAnswer
+            back = mode == .command
         case .command, .dictation:
             back = false
         }

@@ -415,8 +415,8 @@ final class WakeWordAndActionTests: XCTestCase {
     // MARK: Hold-to-talk
 
     /// What's said while the hold-to-talk key is held runs without the wake word, even with an unsure transcript or
-    /// none of Whisper's confidence (Parakeet); out of standby, the command window stays open after it, as after
-    /// "Hey Jarvis".
+    /// none of Whisper's confidence (Parakeet); then it's back to standby: one hold, one command, so nothing overheard
+    /// afterwards runs without the wake word.
     func testAHeldCommandRunsWithoutTheWakeWord() async throws {
         let woke = Recorder<Bool>()
         controller.onWake = { woke.add(true) }
@@ -428,7 +428,9 @@ final class WakeWordAndActionTests: XCTestCase {
         try await controller.handleHeldCommand("Open Notepad.", 0.1, unscored: true, before: before)
         XCTAssertEqual(["open:Notepad"], desktop.actions)
         XCTAssertEqual(CommandTiming(outcome: .command), controller.lastTiming)
-        XCTAssertEqual(.command, controller.mode)
+        XCTAssertEqual(.standby, controller.mode)
+        try await say("Open Chrome.")
+        XCTAssertEqual(["open:Notepad"], desktop.actions, "standby again: overheard speech runs nothing")
 
         // Unsure Whisper is still ignored, as for any command.
         desktop.actions.removeAll()

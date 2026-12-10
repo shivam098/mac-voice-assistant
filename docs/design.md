@@ -187,7 +187,9 @@ This page records the Mac decisions made since, the shape of the code, and the o
   press under 0.3 s (a tap); the pill shows "Listening, release to send" (an activity, as "Listening…" is for
   dictation) only once it's held 0.3 s. The recording is the dictation's (`capturing`), so the wake word isn't
   listened for meanwhile, Live Avatar's dictation gate covers it, and it works while listening is paused (paused
-  again after) and during a Live Avatar session. While typing, a held command is read as if said after "Hey Jarvis".
+  again after) and during a Live Avatar session. One hold is one command: out of standby it's straight back to
+  standby after it (unless the command started typing), so nothing overheard runs without the wake word, and the
+  result stays in the pill and the notch's glass for its usual 6 seconds. While typing, a held command is read as if said after "Hey Jarvis".
 - **Command recognition** (`commandRecognition`): Whisper (default), or the fast English model, Parakeet 110M
   (English dictation's Standard model, loaded once for both). It hears held commands and commands in the window after
   "Hey Jarvis"; the wake word, speech while typing, and commands while dictation is in Hindi + English stay on

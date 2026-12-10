@@ -127,6 +127,29 @@ final class StatusPillTests: XCTestCase {
         XCTAssertFalse(pill.isShown)
     }
 
+    /// A hold-to-talk command goes straight back to standby, but its result stays in the glass for its usual time,
+    /// as in the command window after "Hey Jarvis"; then the glass goes. Other standby messages still don't bring it.
+    func testAHeldCommandsResultStaysInTheGlassAfterStandby() {
+        var pill = StatusPill.Model()
+        func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }
+        pill.showMode(.standby)
+        pill.woke()
+        pill.showMode(.command, activity: AssistantHost.holdToTalkLabel)
+        XCTAssertEqual(surface(), .glass)
+        pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened TextEdit.", heard: "open TextEdit"))
+        pill.showMode(.standby)
+        XCTAssertEqual(surface(), .glass, "the result stays")
+        XCTAssertEqual(pill.display.message, "Opened TextEdit.")
+        XCTAssertTrue(pill.isShown)
+        pill.fadeStatus()
+        XCTAssertEqual(surface(), .wakeTarget, "until it fades")
+
+        pill.woke()
+        pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Opened Notes."))
+        pill.showStatus(AssistantStatus(mode: .standby, kind: .info, message: "Say “Hey Jarvis” to give a command."))
+        XCTAssertEqual(surface(), .wakeTarget, "a standby message of its own isn't a result")
+    }
+
     func testGlassRequiresAnInteractionNotBackgroundSpeechOrAStatusMessage() {
         var pill = StatusPill.Model(keyName: "Right Option")
         func surface() -> StatusPill.Surface { pill.surface(glassEnabled: true, canWake: true) }

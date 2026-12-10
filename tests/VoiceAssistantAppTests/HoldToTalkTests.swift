@@ -111,6 +111,8 @@ final class HoldToTalkTests: XCTestCase {
         XCTAssertFalse(rig.host.dictationGate()())
         try await rig.settle()
         XCTAssertEqual(rig.host.controller.lastTiming, CommandTiming(outcome: .command))
+        XCTAssertEqual(rig.host.mode, .standby, "one hold, one command: back to standby")
+        XCTAssertTrue(rig.log.messages.contains("Opening TextEdit…"), "the result was shown")
         await rig.close()
     }
 
