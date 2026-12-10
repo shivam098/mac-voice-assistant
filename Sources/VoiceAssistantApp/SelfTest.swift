@@ -130,7 +130,9 @@ public struct SelfTestPlatform: Sendable {
 /// its own key typing; the Mac reads it and does nothing. The number badges and the click outline show over the app in
 /// front as in the app, when the platform draws them (`SelfTestPlatform.showBadges`, the app's `MarkerOverlay`), so a
 /// run's real clicks go through them as a user's do; the pill isn't shown. Requests to open the board or the weekly
-/// review are recorded ("board: weekly review requested"), as no UI opens.
+/// review are recorded ("board: weekly review requested"), as no UI opens. Where the pointer goes is recorded
+/// ("pointer: Click “…”", or "pointer (show): …" when it only points), and a task with several steps once it ends
+/// ("steps: ✓ Open “…” · ✕ Click “…”"), names left out as in status lines.
 public enum SelfTest {
     /// C#'s `FormatException`, for a number the script doesn't give as one.
     struct FormatException: Error, LocalizedError {
@@ -184,6 +186,12 @@ public enum SelfTest {
             platform.showBadges?(badges)
         }
         host.highlight.subscribe { rect in platform.flash?(rect) }
+        host.pointer.subscribe { cue in output.add(pointerLine(cue)) }
+        host.steps.subscribe { checklist in
+            if checklist.finished {
+                output.add(stepsLine(checklist))
+            }
+        }
         host.showBoardRequested.subscribe { list in
             output.add("   board: show \(list.map(\.rawValue) ?? "board") requested")
         }
@@ -429,6 +437,30 @@ public enum SelfTest {
         }
 
         return "   choices shown: \(badges.count) at " + places.joined(separator: "; ")
+    }
+
+    /// Where the pointer went and what its caption said, names left out: "   pointer: Click “…”", or with
+    /// "(show)" when it only pointed.
+    static func pointerLine(_ cue: PointerCue) -> String {
+        "   pointer\(cue.intent == .show ? " (show)" : ""): \(redact(cue.caption))"
+    }
+
+    /// A finished task's steps and how each went, names left out: "   steps: ✓ Open “…” · ✕ Click “…”".
+    static func stepsLine(_ checklist: StepChecklist) -> String {
+        let steps = checklist.steps.map { step -> String in
+            let mark: String
+            switch step.state {
+            case .done: mark = "✓"
+            case .failed: mark = "✕"
+            case .waiting: mark = "?"
+            case .running: mark = "…"
+            case .pending: mark = "○"
+            }
+
+            return "\(mark) \(redact(step.title))"
+        }
+
+        return "   steps: " + steps.joined(separator: " · ")
     }
 
     /// Names, titles and heard text appear in “quotes” in status lines; they're kept out of the output.

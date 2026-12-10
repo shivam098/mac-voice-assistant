@@ -60,6 +60,14 @@ extension InteractionController {
         var stepsRun = 0
         var replacementSteps: [BrainStep]?
 
+        /// The plan's steps as the checklist shows them (`onSteps`), from the first planned; `checklistBase` is where
+        /// the steps running now start in it (a new screen read again replaces the rest).
+        var checklist: [TaskStep] = []
+        var checklistBase = 0
+
+        /// The front window as the plan started, for the checklist to attach to.
+        var window: ScreenRect?
+
         init(
             request: String = "", heard: String, say: String, started: Date, placeBefore: String?,
             browser: WebBrowser? = nil, onlyPages: Bool = false
@@ -94,7 +102,8 @@ extension InteractionController {
     /// whether the plan ran to the end (or stopped to ask something). `onlyPages`: the request asked for a page ("open
     /// X in a new tab"), so only the steps that open one run.
     func askBrain(
-        _ request: String, _ heard: String, onlyPages: Bool = false, in browser: WebBrowser? = nil
+        _ request: String, _ heard: String, onlyPages: Bool = false, in browser: WebBrowser? = nil,
+        pointOnly: Bool = false
     ) async throws -> Bool? {
         guard let brain else { return nil }
         brainRequest = nil
@@ -106,7 +115,7 @@ extension InteractionController {
             report(
                 .info,
                 brain.availability == .ready ? "Thinking…" : "Waking up the AI brain (a few seconds the first time)…",
-                heard)
+                heard, phase: .thinking)
             let screen = try await describeScreen(request)
             trace(
                 "brain: screen of \(screen.scanned) windows, \(screen.items) items, \(screen.text.utf16.count) chars "
@@ -149,6 +158,11 @@ extension InteractionController {
                 ? " (\(plan.steps.count - steps.count) new-tab step dropped)"
                 : ""
             trace("brain: plan [\(tools)] in \(elapsed()) ms\(dropped)")
+            if pointOnly {
+                // "Show me …": the plan only says where to point; none of it runs.
+                return try await pointFromPlan(steps, say, heard)
+            }
+
             if onlyPages {
                 guard let pages = BrainPlan.onlyPages(steps) else {
                     // "A new GitHub tab" planned as switching to the GitHub app and clicking there: never what was
@@ -238,6 +252,14 @@ extension InteractionController {
             return !run.say.isEmpty
         }
 
+        if run.checklist.isEmpty {
+            let platform = desktop.brainPlatform
+            run.checklist = steps.map { TaskStep(TaskStep.title(of: $0, platform)) }
+            run.checklistBase = 0
+            run.window = frontWindowRect()
+            sendSteps(run)
+        }
+
         var currentSteps = steps
         var index = start
         var useConfirmedFirst = confirmedFirst
@@ -245,29 +267,42 @@ extension InteractionController {
             try Task.checkCancellation()
             if options.clock().timeIntervalSince(run.started) > Self.brainRunLimit {
                 trace("brain: time limit")
+                markStep(run, index, .failed)
                 report(.warning, "That was taking too long, so I stopped.", run.heard)
                 return false
             }
 
             let step = currentSteps[index]
-            let result = try await runStep(
-                run, currentSteps, index, confirmed: useConfirmedFirst && index == start)
+            markStep(run, index, .running)
+            let result: StepResult
+            do {
+                result = try await runStep(run, currentSteps, index, confirmed: useConfirmedFirst && index == start)
+            } catch {
+                markStep(run, index, .failed)
+                throw error
+            }
+
             useConfirmedFirst = false
             trace("brain: \(BrainPlan.nameOf(step.tool)) \(result == .notFoundOnNewScreen ? .stop : result)")
             if result == .notFoundOnNewScreen, let replacement = run.replacementSteps {
                 run.replacementSteps = nil
+                replaceSteps(run, from: index, with: replacement)
                 currentSteps = replacement
                 index = 0
                 continue
             }
 
             if result == .stop || result == .notFoundOnNewScreen {
+                markStep(run, index, .failed)
                 return false
             }
 
             if result == .waiting {
+                markStep(run, index, .waiting)
                 return true
             }
+
+            markStep(run, index, .done)
 
             run.stepsRun += 1
             run.lastOpenedLink = Self.stepPageLink(step)
@@ -278,6 +313,7 @@ extension InteractionController {
             if index == currentSteps.count - 1 && currentSteps.count == 1 && step.tool == .openApp
                 && Self.hasFollowUpClause(run.request),
                let continuation = try await replanRemaining(run), !continuation.isEmpty {
+                replaceSteps(run, from: index + 1, with: continuation)
                 currentSteps = continuation
                 index = 0
                 continue
@@ -285,6 +321,8 @@ extension InteractionController {
 
             index += 1
         }
+
+        sendSteps(run, finished: true)
 
         // A named destination was reported by the opener, not by the model guessing which browser took the page.
         if run.browser != nil { return true }
@@ -536,6 +574,7 @@ extension InteractionController {
         let boxes = try await desktop.listTextBoxes(window)
         if case .single(let box) = TargetResolver.resolveElement(
             boxes, target, desktop.windowRect(window), minScore: NameMatcher.partial) {
+            try await pointBeforeActing(box.rect, PointerCue.caption(for: box))
             let focused = try await desktop.focusTextBox(box)
             if !focused.success {
                 report(.warning, focused.message, heard)
@@ -613,6 +652,7 @@ extension InteractionController {
                 || run.messageTypedIn.contains(window.handle)) {
             if !element.rect.isEmpty {
                 onHighlight?(element.rect)
+                pointWithoutActing(element.rect, PointerCue.caption(for: element) + "?")
             }
 
             return askFirst(run, steps, index, window, "Click “\(label)”?")
@@ -775,6 +815,7 @@ extension InteractionController {
     }
 
     func focusBox(_ box: UiElement, _ heard: String) async throws -> (found: Bool, label: String?) {
+        try await pointBeforeActing(box.rect, PointerCue.caption(for: box))
         let focused = try await desktop.focusTextBox(box)
         if !focused.success {
             report(.warning, focused.message, heard)

@@ -83,6 +83,10 @@ public enum CommandKind: Sendable {
     /// "make this more formal", "fix the grammar": the AI brain rewrites the selected text as `argument` says
     /// (`RewriteGrammar`). The Mac's addition.
     case rewrite
+
+    /// "where is the Save button", "how do I save this", "show me the Send button": point at the control a click would
+    /// find (`VoiceCommand.target`), without clicking; `argument` is the question, normalized (`PointGrammar.swift`).
+    case pointTo
 }
 
 public enum WebBrowser: String, CaseIterable, Sendable {
@@ -607,6 +611,10 @@ public final class CommandParser {
 
         if Self.stopTypingPhrases.contains(n) {
             return [VoiceCommand(.stopTyping)]
+        }
+
+        if let point = Self.matchPoint(n) {
+            return [point]
         }
 
         if Self.matchFocusTarget(n, Self.addressTargets) {

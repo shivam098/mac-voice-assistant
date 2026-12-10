@@ -29,7 +29,9 @@ only when you add your own API key and start an avatar session).
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
-  Tuesday").
+  Tuesday"). Before Jarvis clicks, presses, opens a link or puts the cursor in a box, a small glowing pointer flies
+  from the notch to it and a caption says what it's doing ("Click “Don't Save”"); a task with several steps shows them
+  as a checklist. "Where is the Save button?", "how do I archive this?" or "show me the Send button" only point.
 - **Idea board.** "Add renew passport to my to-do list", "remind me to call mom tomorrow at 5 pm" (read back as
   "Reminder set for Fri 4 Dec, 5:00 PM"; within 20 seconds "no, 6 pm" or "make it Friday" moves it, and "undo that"
   within 10 seconds takes back anything just saved), "note down call the bank". Captures land in an Inbox to sort (Task,
@@ -127,6 +129,8 @@ Resume from the menu bar or with **Control–Shift–Space**. Esc still cancels 
 The bubble disappears when the interaction ends; ambient speech doesn't bring it back. Without a notch it opens
 below the middle of the menu bar. Reduce Motion keeps the reflection still. Menu › **Show expanded notch details**
 adds what Jarvis heard and where it acted. Settings › General can turn off the glass, click-to-wake and click ripples.
+The bubble names what Jarvis is doing in a word (Listening, Thinking, Pointing, Acting, Speaking, Done or Couldn't)
+and shows what you said. Reduce Motion skips the pointer's flight: the box and caption just fade in.
 
 The self-test ([docs/self-test.md](docs/self-test.md)) runs scripted transcripts through the real controller and
 desktop, as the acceptance labs do. The TextEdit lab opens TextEdit, types into it and quits it, and the NavigationLab

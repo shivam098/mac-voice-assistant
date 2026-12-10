@@ -12,12 +12,20 @@ public struct AssistantStatus: Equatable, Sendable {
     public var heard: String?
     public var place: String?
 
-    public init(mode: InteractionMode, kind: StatusKind, message: String, heard: String? = nil, place: String? = nil) {
+    /// What Jarvis is doing when the message itself doesn't say it by its kind: thinking, or pointing without acting.
+    /// Nil: the kind says it (a success is done, a warning or an error couldn't be done).
+    public var phase: AssistantPhase?
+
+    public init(
+        mode: InteractionMode, kind: StatusKind, message: String, heard: String? = nil, place: String? = nil,
+        phase: AssistantPhase? = nil
+    ) {
         self.mode = mode
         self.kind = kind
         self.message = message
         self.heard = heard
         self.place = place
+        self.phase = phase
     }
 }
 
@@ -58,6 +66,10 @@ public struct ControllerOptions {
     /// Casual style in chat apps (on in the app unless Settings turns it off): a message ends without its full stop
     /// (`ChatStyle`).
     public var casualChat: Bool
+
+    /// How long an action waits after `InteractionController.onPointer` showed where it acts, in seconds, so the
+    /// pointer is about there when it happens (0: no wait). The app's is under 150 ms.
+    public var pointerLead: TimeInterval
     public var clock: () -> Date
 
     public init(
@@ -72,6 +84,7 @@ public struct ControllerOptions {
         smartFormatting: Bool = false,
         vocabulary: [String] = [],
         casualChat: Bool = false,
+        pointerLead: TimeInterval = 0,
         clock: @escaping () -> Date = { Date() }
     ) {
         self.returnToCommandModeAfterSend = returnToCommandModeAfterSend
@@ -85,6 +98,7 @@ public struct ControllerOptions {
         self.smartFormatting = smartFormatting
         self.vocabulary = vocabulary
         self.casualChat = casualChat
+        self.pointerLead = pointerLead
         self.clock = clock
     }
 }
@@ -254,6 +268,15 @@ public final class InteractionController {
 
     /// An accepted wake phrase or the explicit wake button, never just microphone activity.
     public var onWake: (() -> Void)?
+
+    /// A control Jarvis is about to act on (a click, a press, focusing a box to type, a menu item, a link, a tab), or
+    /// only points at ("show me …", a click waiting for "yes"): the host flies its pointer there. For an action it comes
+    /// `ControllerOptions.pointerLead` before the action, so the pointer lands as the action happens.
+    public var onPointer: ((PointerCue) -> Void)?
+
+    /// A task with several steps (the AI brain's plan, chained commands): its steps as they're planned and run, then
+    /// once more when it ends (`StepChecklist.finished`).
+    public var onSteps: ((StepChecklist) -> Void)?
 
     /// The on-device model for requests the fixed commands don't cover; nil keeps the fixed commands only.
     public var brain: BrainModel?
@@ -539,15 +562,19 @@ public final class InteractionController {
         brainRequest = parsed.commands.count == 1 && addressed ? parsed.spoken : nil
         currentSpoken = parsed.fromLearnedPhrase ? nil : parsed.spoken
         currentHasChainedStartTyping = parsed.commands.count == 2 && parsed.commands[1].kind == .startTyping
+        let chain = chainSteps(parsed.commands)
         do {
-            for command in parsed.commands {
+            defer { chain?.end() }
+            for (index, command) in parsed.commands.enumerated() {
                 try Task.checkCancellation()
                 if ![.choose, .confirm, .cancel, .hideNumbers].contains(command.kind) {
                     // Any other command makes numbered choices and pending confirmations stale.
                     clearPending()
                 }
 
+                chain?.running(index)
                 let ok = try await execute(command, heard)
+                chain?.ran(index, ok: ok, waiting: isAwaitingAnswer)
                 let learned = parsed.fromLearnedPhrase ? " (learned phrase)" : ""
                 trace("command \(Self.name(of: command.kind)) \(ok ? "ok" : "failed")\(learned)")
                 if !ok {
@@ -959,6 +986,9 @@ public final class InteractionController {
             return try editText(command.edit ?? TextEdit(), heard)
         case .rewrite:
             return try await rewriteSelection(argument, heard)
+        case .pointTo:
+            return try await pointTo(
+                command.target ?? ElementTarget(name: argument), question: argument, request: currentSpoken, heard)
         case .board:
             guard let intent = command.board else { return false }
             return try executeBoard(intent, heard)
@@ -1824,8 +1854,10 @@ public final class InteractionController {
         return DotNet.isNullOrWhiteSpace(window.title) ? window.processName : window.title
     }
 
-    func report(_ kind: StatusKind, _ message: String, _ heard: String? = nil, place: String? = nil) {
-        onStatus?(AssistantStatus(mode: mode, kind: kind, message: message, heard: heard, place: place))
+    func report(
+        _ kind: StatusKind, _ message: String, _ heard: String? = nil, place: String? = nil, phase: AssistantPhase? = nil
+    ) {
+        onStatus?(AssistantStatus(mode: mode, kind: kind, message: message, heard: heard, place: place, phase: phase))
     }
 
     func trace(_ text: String) {

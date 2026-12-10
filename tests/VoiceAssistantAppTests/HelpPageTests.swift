@@ -15,7 +15,7 @@ final class HelpPageTests: XCTestCase {
                 "Ask for anything: the AI brain (Settings › AI brain › Download, runs on this Mac)",
             ])
         XCTAssertEqual(
-            help.sections.map(\.lines.count), [8, 14, 8, 4, 5, 8],
+            help.sections.map(\.lines.count), [8, 14, 8, 4, 6, 8],
             "as many lines as Windows, and the Mac's rewriting of selected text")
     }
 
@@ -72,6 +72,9 @@ final class HelpPageTests: XCTestCase {
         help.filter = "idea board"
         XCTAssertEqual(help.sections.map(\.title), ["Idea board"])
         XCTAssertEqual(help.sections.first?.lines.count, 14, "a title that matches shows all its lines")
+
+        help.filter = "show me"
+        XCTAssertEqual(help.sections.map(\.title), ["Navigate (after “Hey Jarvis”)"])
 
         help.filter = "zzz"
         XCTAssertEqual(help.sections, [], "“Nothing matches.”")

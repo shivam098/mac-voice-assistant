@@ -126,6 +126,15 @@ final class SelfTestTests: XCTestCase {
                 ChoiceBadge(number: 1, rect: ScreenRect(x: 10.4, y: 20.6, width: 30, height: 40), label: "Save")
             ]),
             "   choices shown: 1 at 10,21 30x40")
+        XCTAssertEqual(
+            SelfTest.pointerLine(PointerCue(rect: ScreenRect(x: 1, y: 2, width: 3, height: 4),
+                                            caption: "Type in “Subject”", intent: .act)),
+            "   pointer: Type in “…”")
+        XCTAssertEqual(
+            SelfTest.stepsLine(StepChecklist(
+                steps: [TaskStep("Open “Mail”", .done), TaskStep("Press ⌘N", .failed), TaskStep("Click “Send”")],
+                finished: true)),
+            "   steps: ✓ Open “…” · ✕ Press ⌘N · ○ Click “…”")
     }
 
     /// "show numbers" numbers what can be clicked: `expectchoices` checks how many show and `expectchoice` that one is
@@ -161,6 +170,25 @@ final class SelfTestTests: XCTestCase {
         XCTAssertTrue(output.contains("> expectchoices: 0\n   PASS: 0 numbers shown, 0 expected\n"))
         XCTAssertFalse(output.contains("Library"))
         XCTAssertEqual([2, 0], drawn.value)
+    }
+
+    /// Where the pointer goes and a task's steps are recorded, names left out as in status lines.
+    func testThePointerAndTheStepsAreRecordedWithoutNames() async throws {
+        let clickable = [UiElement(id: 1, name: "Library", role: .button, rect: ScreenRect(x: 10, y: 10, width: 80, height: 30))]
+        let output = try await run(
+            """
+            listen
+            say: hey jarvis, where is the library button
+            say: hey jarvis, click library and start typing
+            """,
+            clickable: clickable)
+
+        XCTAssertTrue(output.contains(
+            "> say: hey jarvis, where is the library button\n   pointer (show): Click “…”\n"
+                + "   [Command] Success: Click “…” — I'm pointing at it.\n"), output)
+        XCTAssertTrue(output.contains("   pointer: Click “…”\n"), output)
+        XCTAssertTrue(output.contains("   steps: ✕ Click “…” · ○ Start typing\n"), output)
+        XCTAssertFalse(output.contains("Library"))
     }
 
     /// `clockat` pins the board's clock (a Monday, 7 pm), so a capture's stage, a reminder's due time and its
