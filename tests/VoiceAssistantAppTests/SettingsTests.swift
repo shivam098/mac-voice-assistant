@@ -179,12 +179,18 @@ final class SettingsTests: XCTestCase {
       "brainModel": "Standard",
       "quickCaptureHotkey": "Ctrl\u002BShift\u002BN",
       "weeklyReviewReminder": false,
-      "weeklyReviewTime": "Friday 5:00 PM"
+      "weeklyReviewTime": "Friday 5:00 PM",
+      "headphonePress": "PlayPause",
+      "listenWith": "SelectedInput"
     }
     """#
 
+    /// The file's last keys with their defaults: the headphones' press and the microphone to listen with.
+    static let lastKeys = "\n  \"headphonePress\": \"PlayPause\",\n  \"listenWith\": \"SelectedInput\"\n}"
+
     /// Windows' file as the Mac writes it back: the same, with the Mac's settings (its display effects, the dictation
-    /// key, smart formatting, English dictation's model, quick capture, the weekly review's reminder) added at the end.
+    /// key, smart formatting, English dictation's model, quick capture, the weekly review's reminder, the headphones'
+    /// press, the microphone) added at the end.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
         return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
@@ -192,7 +198,7 @@ final class SettingsTests: XCTestCase {
             + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
             + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\","
             + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"
+            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -405,7 +411,8 @@ final class SettingsTests: XCTestCase {
                     + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
                     + "\n  \"brainModel\": \"Standard\","
                     + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -481,7 +488,8 @@ final class SettingsTests: XCTestCase {
                 ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
                     + "\n  \"brainModel\": \"Standard\","
                     + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys))
 
         var largeBrain = AppSettings()
         largeBrain.brainModel = .large
@@ -492,9 +500,31 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(
             try largeBrain.fileText().hasSuffix(
                 ",\n  \"brainModel\": \"Large\",\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
-                    + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"\n}"))
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys))
         XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
         XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
+    }
+
+    /// The headphones' press and the microphone to listen with: one of their names, case aside; null is the default.
+    func testTheHeadphonePressAndTheMicrophoneAreNamedChoices() throws {
+        XCTAssertEqual(try AppSettings.parse("{}")?.headphonePress, .playPause)
+        XCTAssertEqual(try AppSettings.parse("{}")?.listenWith, .selectedInput)
+        XCTAssertEqual(
+            try AppSettings.parse(#"{"headphonePress": " mutemicrophone "}"#)?.headphonePress, .muteMicrophone)
+        XCTAssertEqual(try AppSettings.parse(#"{"headphonePress": null}"#)?.headphonePress, .playPause)
+        XCTAssertEqual(try AppSettings.parse(#"{"listenWith": "BUILTIN"}"#)?.listenWith, .builtIn)
+        XCTAssertEqual(try AppSettings.parse(#"{"listenWith": null}"#)?.listenWith, .selectedInput)
+        for file in [#"{"headphonePress": "Mute"}"#, #"{"headphonePress": 1}"#, #"{"listenWith": "AirPods"}"#] {
+            XCTAssertThrowsError(try AppSettings.parse(file), file)
+        }
+
+        var settings = AppSettings()
+        settings.headphonePress = .muteMicrophone
+        settings.listenWith = .builtIn
+        let text = try settings.fileText()
+        XCTAssertEqual(try AppSettings.parse(text), settings)
+        XCTAssertTrue(text.hasSuffix(",\n  \"headphonePress\": \"MuteMicrophone\",\n  \"listenWith\": \"BuiltIn\"\n}"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

@@ -177,6 +177,23 @@ This page records the Mac decisions made since, the shape of the code, and the o
   Parakeet is compared with it on the same recordings before the first stable release.
 - Listening for "Hey Jarvis" keeps the microphone on, so macOS shows its orange microphone dot. **Pause listening**
   turns the microphone off; Fn dictation still works while paused, as Ctrl+Win does on Windows.
+- **Headphone press** (`HeadphonePress`, settings.json's `headphonePress`). Since macOS 14, a press of AirPods' stem or
+  AirPods Max's Digital Crown (and some Beats) while an app uses their microphone is the "mute" gesture, handed to the
+  app through AVAudioApplication's input-mute handler (macOS only), so music no longer plays or pauses. Jarvis
+  registers the handler. With the handler registered macOS mutes nothing itself (the app's handler mutes); a state
+  change happens only when the handler returns true (`setInputMuted` throws otherwise), and registering calls it once
+  with the current state (scripts/headphone-press-probe.swift shows all three). `PlayPause` (the default): the press
+  sends the ⏯ media key (NX_KEYTYPE_PLAY as a system-defined event) and the handler returns false, so the app stays
+  unmuted and every press comes the same way; should it end up muted anyway, it's set back. `MuteMicrophone`: the
+  host drops the microphone's samples and pauses listening while the microphone stays open, so the next press reaches
+  it and unmutes; resuming, the dictation key and Live Avatar end the mute and unmute the app's input. During a Live
+  Avatar session the press doesn't mute (its own engine has the microphone). The log names each press, never audio.
+- **Listen with** (`MicrophoneSource`, settings.json's `listenWith`). `SelectedInput` (the default) is ThumbFreeMac's
+  `AudioCapture` as it is, following the default input. `BuiltIn` gives `AudioCapture` its own input (`ChosenInput`):
+  Core Audio's input unit (AUHAL, input only) on the built-in microphone, so headphones keep their microphone free;
+  choosing the device of AVAudioEngine's input node instead blocked the main thread for 3 to 6 seconds. With the lid
+  closed (IOKit's AppleClamshellState) or no built-in microphone it uses the default input and says so, and it
+  watches the devices, the default input and the lid to switch back. The Mac's default input and output never change.
 
 ## The Mac desktop layer
 

@@ -28,6 +28,8 @@ public final class SettingsModel: ObservableObject {
         public let label: String
         public let hint: String?
         public let input: Input
+        /// A menu's width, wider for long choices.
+        public internal(set) var menuWidth: CGFloat = 160
         /// What the control holds.
         public var text: String
         /// The value as last saved, as `value` gives it.
@@ -265,7 +267,8 @@ public final class SettingsModel: ObservableObject {
         opener.open(URL(fileURLWithPath: paths.logs, isDirectory: true))
     }
 
-    /// The Mac records from the input chosen in System Settings › Sound (Windows chooses the device here).
+    /// "Headphones or the Mac's selected input" is the input chosen in System Settings › Sound (Windows chooses the
+    /// device here).
     public func openSoundSettings() {
         opener.open(Self.soundSettings)
     }
@@ -466,7 +469,56 @@ public final class SettingsModel: ObservableObject {
 
                     settings.weeklyReviewTime = time.label
                 }))
+
+        fields.append(
+            menu(
+                "listenWith", "Listen with", hint: listenWithHint, listenWithChoices, settings.listenWith,
+                write: { settings, source in settings.listenWith = source }))
+        fields.append(
+            menu(
+                "headphonePress", "Crown/stem press with headphones", hint: headphonePressHint,
+                headphonePressChoices, settings.headphonePress,
+                write: { settings, action in settings.headphonePress = action }))
         return fields
+    }
+
+    /// "Listen with": what each choice says, in the menu's order.
+    nonisolated static let listenWithChoices: [(MicrophoneSource, String)] = [
+        (.selectedInput, "Headphones or the Mac's selected input"),
+        (.builtIn, "This Mac's built-in microphone"),
+    ]
+
+    nonisolated static let listenWithHint =
+        "The selected input is the one in System Settings › Sound (AirPods when they're connected). The built-in "
+        + "microphone leaves headphones' microphone, and their press, alone; with the lid closed, or on a Mac "
+        + "without one, Jarvis uses the selected input and says so. Neither changes the Mac's input or output."
+
+    /// "Crown/stem press with headphones": what each choice says, in the menu's order.
+    nonisolated static let headphonePressChoices: [(HeadphonePressAction, String)] = [
+        (.playPause, "Play/pause music"),
+        (.muteMicrophone, "Mute Jarvis's microphone"),
+    ]
+
+    nonisolated static let headphonePressHint =
+        "While Jarvis listens with AirPods' or Beats' microphone, macOS 14 and later make a press of the stem or the "
+        + "Digital Crown mute it. Play/pause keeps Jarvis listening and plays or pauses your music; Mute stops Jarvis "
+        + "hearing (it shows as paused) until you press again, resume listening or dictate."
+
+    /// A menu of named choices, as wide as its longest one needs.
+    private nonisolated static func menu<Value: Equatable>(
+        _ key: String, _ label: String, hint: String, _ choices: [(Value, String)], _ value: Value,
+        write: @escaping (inout AppSettings, Value) -> Void
+    ) -> Field {
+        let names = choices.map(\.1)
+        var field = Field(
+            key, label, hint: hint, .choice(names), text: choices.first { $0.0 == value }?.1 ?? names[0],
+            write: { settings, text in
+                if let chosen = choices.first(where: { $0.1 == text }) {
+                    write(&settings, chosen.0)
+                }
+            })
+        field.menuWidth = 300
+        return field
     }
 
     private nonisolated static func check(
@@ -728,11 +780,11 @@ struct SettingsContent: View {
             }
 
             section("Microphone") {
-                Theme.label("Voice Assistant listens with the input chosen in System Settings › Sound.")
-                    .padding(.bottom, 6)
+                rows("listenWith")
                 Button("Open Sound settings") { model.openSoundSettings() }
                     .buttonStyle(.bordered)
                     .padding(.bottom, 10)
+                rows("headphonePress")
             }
 
             WrapStack(spacing: 8, lineSpacing: 8) {
@@ -812,7 +864,7 @@ struct SettingsFieldView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 160, alignment: .leading))
+                .frame(width: field.menuWidth, alignment: .leading))
         case .lines:
             labelled(
                 PlainTextBox(text: $field.text, label: field.label)

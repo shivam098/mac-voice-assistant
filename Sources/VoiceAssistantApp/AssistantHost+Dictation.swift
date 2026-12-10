@@ -39,6 +39,9 @@ extension AssistantHost {
         // A recording that ended early (cancelled, silence) may have kept a model that's no longer chosen.
         releaseAccurateIfUnused()
         captured.value = []
+
+        // Muted with the headphones: the dictation key means listen. Voice listening stays paused.
+        releaseHeadphoneMute("dictation")
         if !parts.microphone.isRunning {
             do {
                 try await parts.microphone.start()

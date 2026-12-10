@@ -23,10 +23,19 @@ public protocol Microphone: AnyObject, Sendable {
     func start() async throws
 
     func stop() async
+
+    /// What gets a line for the status when the microphone in use changes for a reason worth saying (the built-in
+    /// microphone was asked for and isn't there). Set once, before the first `start`.
+    func setNotice(_ notice: @escaping @Sendable (String) -> Void)
 }
 
-/// The Mac's microphone, through ThumbFreeMac's `AudioCapture`, which follows the input chosen in System Settings
-/// (Windows uses settings.json's `microphoneDevice`). Audio stays in memory and is never written to disk.
+extension Microphone {
+    public func setNotice(_ notice: @escaping @Sendable (String) -> Void) {}
+}
+
+/// The Mac's microphone, through ThumbFreeMac's `AudioCapture`: the input chosen in System Settings, which it follows,
+/// or this Mac's built-in microphone (`MicrophoneSource`, settings.json's `listenWith`; Windows uses its
+/// `microphoneDevice`). Audio stays in memory and is never written to disk.
 public final class SystemMicrophone: Microphone, @unchecked Sendable {
     /// Why the microphone couldn't start.
     public enum Problem: Error, Equatable, Sendable {
@@ -38,11 +47,16 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
     private var running = false
     private var samplesHandler: (@Sendable ([Float]) -> Void)?
     private var failureHandler: (@Sendable (Error) -> Void)?
+    private var noticeHandler: (@Sendable (String) -> Void)?
+    private var routeNoted = false
+    private let source: MicrophoneSource
 
     /// Main thread only.
     private var capture: AudioCapture?
 
-    public init() {}
+    public init(source: MicrophoneSource = .selectedInput) {
+        self.source = source
+    }
 
     public var isRunning: Bool { lock.withLock { running } }
 
@@ -53,6 +67,10 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
             samplesHandler = samples
             failureHandler = failure
         }
+    }
+
+    public func setNotice(_ notice: @escaping @Sendable (String) -> Void) {
+        lock.withLock { noticeHandler = notice }
     }
 
     /// Starts the microphone. Without permission macOS would send silence, so this asks first, with macOS's own prompt
@@ -83,10 +101,30 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
 
     @MainActor
     private func makeCapture() -> AudioCapture {
-        let capture = AudioCapture()
+        var input: AudioCapture.Input?
+        if source == .builtIn {
+            input = ChosenInput(source: source) { [weak self] route in self?.routeChanged(route) }
+        }
+
+        let capture = AudioCapture(input: input)
         capture.onChunk = { [weak self] chunk in self?.received(chunk.samples) }
         capture.onFailure = { [weak self] error in self?.failed(error) }
         return capture
+    }
+
+    /// The built-in microphone was asked for: the log says which microphone it listens with each time that changes,
+    /// and so does the status when it isn't the built-in one, and when it is again.
+    private func routeChanged(_ route: MicrophoneRoute) {
+        Log.info("microphone: " + (route.device.map { "built-in (\($0.name))" } ?? "selected input")
+            + (route.fallback.map { ", no built-in microphone: \($0)" } ?? ""))
+        let (notice, first) = lock.withLock { () -> ((@Sendable (String) -> Void)?, Bool) in
+            defer { routeNoted = true }
+            return (noticeHandler, !routeNoted)
+        }
+
+        if route.fallback != nil || !first {
+            notice?(route.description)
+        }
     }
 
     private func received(_ samples: [Float]) {

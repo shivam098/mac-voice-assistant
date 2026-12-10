@@ -412,6 +412,14 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
 
 - [ ] **Sleep and wake.** "Hey Jarvis" and Fn still work afterwards.
 - [ ] **Change the microphone** (AirPods, a USB microphone) while it listens. It carries on with the new one.
+- [ ] **AirPods (macOS 14 and later): play music, then press the stem or the Digital Crown once while Jarvis listens.**
+  The music pauses; press again and it plays; "Hey Jarvis" still works in between, and the log says
+  `headphones: press → play/pause` each time. With Settings › Microphone › Crown/stem press set to Mute (Save and
+  restart), a press shows Paused and "Muted with your headphones"; "Hey Jarvis" does nothing until the next press.
+- [ ] **Settings › Microphone › Listen with: This Mac's built-in microphone** (Save and restart), AirPods connected.
+  System Settings › Sound still shows the AirPods as input and output; the log says `microphone: built-in`; a press
+  of the Digital Crown plays and pauses music. Close the lid on an external display: the status says it listens with
+  the selected input; open it again: back to the built-in microphone.
 - [ ] **Waiting for "Hey Jarvis" for a few minutes:** Voice Assistant's % CPU and Energy Impact in Activity Monitor.
 - [ ] **Search the logs for a word you said or dictated:** `grep -ri "<the word>" ~/Library/Logs/VoiceAssistant` finds
   nothing.

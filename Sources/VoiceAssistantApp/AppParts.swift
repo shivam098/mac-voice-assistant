@@ -88,7 +88,8 @@ public struct AppParts {
     /// The host's parts: the desktop, the microphone, whisper.cpp, the model downloads and the AI brain.
     func hostParts(_ settings: AppSettings, _ paths: AppPaths, desktop: DesktopParts) -> HostParts {
         HostParts(
-            desktop: desktop.desktop, discoverApps: desktop.discoverApps, microphone: SystemMicrophone(),
+            desktop: desktop.desktop, discoverApps: desktop.discoverApps,
+            microphone: SystemMicrophone(source: settings.listenWith),
             speech: WhisperSpeech(), models: ModelDownloader(paths: paths),
             brain: settings.brainEnabled ? brain?(settings, paths) : nil)
     }

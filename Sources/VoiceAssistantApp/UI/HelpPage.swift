@@ -70,6 +70,8 @@ enum HelpText {
                     "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
                     "“Press enter / tab / escape / down …”",
                     "“Pause listening”",
+                    "AirPods or Beats: press the stem or the Digital Crown → plays or pauses your music while Jarvis "
+                        + "listens on (or mutes Jarvis: Settings › Microphone)",
                 ]),
             HelpSection(
                 title: "While typing (red pill): pause briefly before each command",

@@ -9,8 +9,8 @@ import XCTest
 @testable import VoiceAssistantApp
 
 /// The window's pages (see `Renderer`), to compare with the Windows app's: the window at each page, Home with and
-/// without the permissions card, Settings with the AI brain downloading, ready and failed, and "What you can say" with
-/// searches. Reduce motion is on, so the pages show without their fades.
+/// without the permissions card, Settings with the AI brain downloading, ready and failed and with the microphone
+/// choices changed, and "What you can say" with searches. Reduce motion is on, so the pages show without their fades.
 extension UIRenderTests {
     @MainActor
     func testTheWindowAtHome() throws {
@@ -89,6 +89,11 @@ extension UIRenderTests {
             Renderer.render(
                 SettingsContent(model: ready).padding(24).frame(width: 670).background(Color(Theme.background)),
                 "settings-5-narrowest-window")
+
+            var microphone = AppSettings()
+            microphone.listenWith = .builtIn
+            microphone.headphonePress = .muteMicrophone
+            Renderer.render(Self.settings(rig.settings(microphone)), "settings-6-built-in-microphone-press-mutes")
         }
     }
 

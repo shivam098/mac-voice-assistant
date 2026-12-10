@@ -155,6 +155,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var recording = false
     private var recordingId = 0
     private var quitting = false
+    private var headphonePress: HeadphonePress?
 
     init(paths: AppPaths, parts: AppParts, options: LaunchOptions) {
         self.paths = paths
@@ -254,6 +255,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
         warnIfThumbFreeRuns()
         checkDesktopPermissions()
         watchPermissions()
+        startHeadphonePress(settings, host)
         host.start()
         boardAI.start()
         ui.showAtLaunch(background: launchedInBackground)
@@ -519,6 +521,17 @@ public final class AppController: NSObject, NSApplicationDelegate {
         return permissions.status(.inputMonitoring) == .granted ? .listenOnly : .off
     }
 
+    /// AirPods' and Beats' press while Jarvis listens with their microphone (macOS 14 and later): play/pause or mute,
+    /// as settings.json's `headphonePress` says.
+    private func startHeadphonePress(_ settings: AppSettings, _ host: AssistantHost) {
+        let press = HeadphonePress(
+            action: settings.headphonePress, control: HeadphonePress.systemControl(), mediaKeys: SystemMediaKeys(),
+            mute: { [weak host] muted in host?.headphoneMute(muted) ?? false })
+        host.releaseInputMute = { [weak press] reason in press?.releaseMute(reason) }
+        press.start()
+        headphonePress = press
+    }
+
     private func stopInput() {
         permissionTimer?.invalidate()
         permissionTimer = nil
@@ -529,6 +542,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
         hotkeys = []
         otherApp?.stop()
+        headphonePress?.stop()
+        headphonePress = nil
     }
 
     // MARK: Telling

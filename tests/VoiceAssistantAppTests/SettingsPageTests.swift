@@ -29,7 +29,7 @@ final class SettingsPageTests: XCTestCase {
                 "casualChatStyle", "insertMethod", "dictationEndSilenceMs", "dictationVocabulary", "profession",
                 "replacements", "snippets", "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey",
                 "quickCaptureHotkey", "dictationLanguageHotkey", "brainEnabled", "brainModel", "brainKeepLoadedMinutes",
-                "weeklyReviewReminder", "weeklyReviewTime",
+                "weeklyReviewReminder", "weeklyReviewTime", "listenWith", "headphonePress",
             ])
         let field = { (key: String) in model.fields[model.index(key)] }
         XCTAssertEqual(field("pushToTalk").label, "Tap Right Option to dictate into any app (tap again to finish)")
@@ -86,6 +86,36 @@ final class SettingsPageTests: XCTestCase {
         model.fields[model.index("brainModel")].text = "Large"
         XCTAssertTrue(model.save())
         XCTAssertEqual(AppSettings.loadOrCreate(from: rig.paths.settingsFile).brainModel, .large)
+    }
+
+    /// Settings › Microphone: which microphone Jarvis listens with, and what the headphones' press does.
+    @MainActor
+    func testTheMicrophoneChoicesSaveTheirNames() {
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let model = rig.settings()
+        let field = { (key: String) in model.fields[model.index(key)] }
+        XCTAssertEqual(
+            field("listenWith").input,
+            .choice(["Headphones or the Mac's selected input", "This Mac's built-in microphone"]))
+        XCTAssertEqual(field("listenWith").text, "Headphones or the Mac's selected input")
+        XCTAssertEqual(field("headphonePress").label, "Crown/stem press with headphones")
+        XCTAssertEqual(field("headphonePress").input, .choice(["Play/pause music", "Mute Jarvis's microphone"]))
+        XCTAssertEqual(field("headphonePress").text, "Play/pause music")
+
+        model.fields[model.index("listenWith")].text = "This Mac's built-in microphone"
+        model.fields[model.index("headphonePress")].text = "Mute Jarvis's microphone"
+        XCTAssertTrue(model.save())
+        let saved = AppSettings.loadOrCreate(from: rig.paths.settingsFile)
+        XCTAssertEqual(saved.listenWith, .builtIn)
+        XCTAssertEqual(saved.headphonePress, .muteMicrophone)
+        XCTAssertTrue(
+            TestFiles.text(rig.paths.settingsFile).hasSuffix(
+                ",\n  \"headphonePress\": \"MuteMicrophone\",\n  \"listenWith\": \"BuiltIn\"\n}"))
+
+        let again = rig.settings(saved)
+        XCTAssertEqual(again.fields[again.index("listenWith")].text, "This Mac's built-in microphone")
+        XCTAssertEqual(again.fields[again.index("headphonePress")].text, "Mute Jarvis's microphone")
     }
 
     @MainActor

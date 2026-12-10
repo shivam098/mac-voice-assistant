@@ -1154,6 +1154,87 @@ final class AssistantHostTests: XCTestCase {
         await rig.close()
     }
 
+    /// "Mute Jarvis's microphone": the headphones' press mutes Jarvis without closing the microphone (so the next press
+    /// reaches it); what it hears is dropped and listening shows as paused, until the next press.
+    func testTheHeadphonesMuteDropsWhatItHearsUntilTheNextPress() async throws {
+        let rig = HostRig()
+        _ = await rig.startListening()
+        XCTAssertTrue(rig.host.headphoneMute(true))
+        let muted = await eventually { rig.log.messages.contains(AssistantHost.headphoneMutedMessage) }
+        XCTAssertTrue(muted)
+        XCTAssertEqual(rig.host.mode, .paused)
+        XCTAssertTrue(rig.microphone.isRunning)
+
+        rig.speech.wake.hears("Hey Jarvis, open TextEdit.")
+        rig.speech.english.hears("Hey Jarvis, open TextEdit.")
+        rig.microphone.feed(TestAudio.phrase())
+        try await rig.settle()
+        XCTAssertEqual(rig.speech.wake.calls, [])
+
+        XCTAssertTrue(rig.host.headphoneMute(false))
+        let listening = await eventually { rig.host.mode == .standby }
+        XCTAssertTrue(listening)
+        rig.microphone.feed(TestAudio.phrase())
+        let opened = await eventually { rig.desktop.opened == ["TextEdit"] }
+        XCTAssertTrue(opened)
+        await rig.close()
+    }
+
+    /// Resuming listening and the dictation key end the headphones' mute and unmute the app's input; after the
+    /// dictation, listening stays paused as it was.
+    func testResumingOrDictatingEndsTheHeadphonesMute() async throws {
+        var settings = HostRig.settings()
+        settings.livePreview = false
+        let rig = HostRig(settings: settings)
+        let released = Locked<[String]>([])
+        rig.host.releaseInputMute = { reason in released.update { $0.append(reason) } }
+        _ = await rig.startListening()
+        XCTAssertEqual(released.value, [], "nothing was muted")
+
+        rig.host.headphoneMute(true)
+        let paused = await eventually { rig.host.mode == .paused }
+        XCTAssertTrue(paused)
+        rig.host.toggleListening()
+        let resumed = await eventually { rig.host.mode == .standby }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(released.value, ["listening"])
+
+        rig.host.headphoneMute(true)
+        let pausedAgain = await eventually { rig.host.mode == .paused }
+        XCTAssertTrue(pausedAgain)
+        await dictate(rig, 1, "hello world")
+        let typed = await eventually { rig.desktop.typed.count == 1 }
+        try await rig.settle()
+        XCTAssertTrue(typed)
+        XCTAssertEqual(released.value, ["listening", "dictation"])
+        XCTAssertEqual(rig.host.mode, .paused)
+        XCTAssertFalse(rig.microphone.isRunning)
+        await rig.close()
+    }
+
+    /// Live Avatar takes the microphone unmuted; a press while it has it changes nothing, and listening stays paused
+    /// after it, as it was when the session began.
+    func testLiveAvatarEndsTheHeadphonesMuteAndAPressDuringItChangesNothing() async throws {
+        let rig = HostRig()
+        let released = Locked<[String]>([])
+        rig.host.releaseInputMute = { reason in released.update { $0.append(reason) } }
+        _ = await rig.startListening()
+        rig.host.headphoneMute(true)
+        let paused = await eventually { rig.host.mode == .paused }
+        XCTAssertTrue(paused)
+
+        await rig.host.suspendForAvatar()
+        XCTAssertEqual(released.value, ["Live Avatar"])
+        XCTAssertFalse(rig.microphone.isRunning)
+        XCTAssertFalse(rig.host.headphoneMute(true))
+
+        await rig.host.resumeAfterAvatar()
+        try await rig.settle()
+        XCTAssertEqual(rig.host.mode, .paused)
+        XCTAssertFalse(rig.microphone.isRunning)
+        await rig.close()
+    }
+
     /// A dictation with the dictation key: `words` are what the speech model hears.
     private func dictate(_ rig: HostRig, _ id: Int, _ words: String) async {
         rig.host.beginDictationCapture(id)
