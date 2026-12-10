@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import ThumbFreeCore
 import ThumbFreeMac
@@ -101,12 +102,14 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
 
     @MainActor
     private func makeCapture() -> AudioCapture {
-        var input: AudioCapture.Input?
+        let input: AudioCapture.Input
         if source == .builtIn {
             input = ChosenInput(source: source) { [weak self] route in self?.routeChanged(route) }
+        } else {
+            input = AudioCapture.EngineInput()
         }
 
-        let capture = AudioCapture(input: input)
+        let capture = AudioCapture(input: ObservedInput(input, activity: .shared))
         capture.onChunk = { [weak self] chunk in self?.received(chunk.samples) }
         capture.onFailure = { [weak self] error in self?.failed(error) }
         return capture
@@ -155,6 +158,37 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
                 throw Problem.notAllowed
             }
         }
+    }
+}
+
+/// The microphone's input as `AudioCapture` starts it, and starts it again after a device or format change, noting
+/// each start and change in `InputActivity`: macOS calls the headphones' input-mute handler then, with no press.
+final class ObservedInput: AudioCapture.Input {
+    private let inner: AudioCapture.Input
+    private let activity: InputActivity
+
+    init(_ inner: AudioCapture.Input, activity: InputActivity) {
+        self.inner = inner
+        self.activity = activity
+    }
+
+    func start(
+        buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+        changed: @escaping @MainActor @Sendable () -> Void
+    ) throws {
+        let activity = self.activity
+        activity.note("microphone start", microphone: true)
+        try inner.start(buffers: buffers, changed: {
+            activity.note("microphone input change")
+            changed()
+        })
+        // The input session goes active as the start ends.
+        activity.note("microphone start", microphone: true)
+        Log.info("microphone: input started")
+    }
+
+    func stop() {
+        inner.stop()
     }
 }
 

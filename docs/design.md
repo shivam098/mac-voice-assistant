@@ -180,14 +180,19 @@ This page records the Mac decisions made since, the shape of the code, and the o
 - **Headphone press** (`HeadphonePress`, settings.json's `headphonePress`). Since macOS 14, a press of AirPods' stem or
   AirPods Max's Digital Crown (and some Beats) while an app uses their microphone is the "mute" gesture, handed to the
   app through AVAudioApplication's input-mute handler (macOS only), so music no longer plays or pauses. Jarvis
-  registers the handler. With the handler registered macOS mutes nothing itself (the app's handler mutes); a state
-  change happens only when the handler returns true (`setInputMuted` throws otherwise), and registering calls it once
-  with the current state (scripts/headphone-press-probe.swift shows all three). `PlayPause` (the default): the press
-  sends the ⏯ media key (NX_KEYTYPE_PLAY as a system-defined event) and the handler returns false, so the app stays
-  unmuted and every press comes the same way; should it end up muted anyway, it's set back. `MuteMicrophone`: the
-  host drops the microphone's samples and pauses listening while the microphone stays open, so the next press reaches
-  it and unmutes; resuming, the dictation key and Live Avatar end the mute and unmute the app's input. During a Live
-  Avatar session the press doesn't mute (its own engine has the microphone). The log names each press, never audio.
+  registers the handler; with it registered macOS mutes nothing itself. The value it's called with can't be trusted:
+  in the app every Digital Crown press came as "unmute" while unmuted (the probe, scripts/headphone-press-probe.swift,
+  saw "mute"), and calls with no press come as the app's input starts or its audio route changes. So any call is a
+  press except the echo of Jarvis setting its input back, a second call within 0.3 s, and calls within 1.5 s of audio
+  starting or changing (`InputActivity`: the handler's registration, each start of the microphone's input and its
+  device changes, Live Avatar's audio, any audio engine's configuration change, the default input or output
+  changing). The handler always returns true (false makes macOS show "Cannot Control Mic"), and the app's input is set
+  back to unmuted afterwards unless Jarvis is muted. `PlayPause` (the default): a press sends the ⏯ media key
+  (NX_KEYTYPE_PLAY as a system-defined event) and nothing is muted. `MuteMicrophone`: each press toggles Jarvis's own
+  mute, whatever the value: the host drops the microphone's samples and pauses listening while the microphone stays
+  open, so the next press reaches it; resuming, the dictation key and Live Avatar end the mute. During a Live Avatar
+  session the press doesn't mute (its own engine has the microphone). Each call is logged with its value, the app's
+  and Core Audio's input mute and the time since the microphone started; never audio.
 - **Listen with** (`MicrophoneSource`, settings.json's `listenWith`). `SelectedInput` (the default) is ThumbFreeMac's
   `AudioCapture` as it is, following the default input. `BuiltIn` gives `AudioCapture` its own input (`ChosenInput`):
   an input audio queue on the built-in microphone, so headphones keep their microphone free; choosing the device of

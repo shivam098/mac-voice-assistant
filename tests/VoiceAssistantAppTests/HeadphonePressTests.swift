@@ -6,96 +6,152 @@ import XCTest
 @testable import VoiceAssistantApp
 
 /// The headphones' press (AirPods' stem, AirPods Max's Digital Crown) while Jarvis listens with their microphone, on a
-/// fake of AVAudioApplication's input mute that behaves as the probe (scripts/headphone-press-probe.swift) saw macOS
-/// 27 behave: registering calls the handler once with the current state; a change is asked through the handler, the
-/// state reads as before during the call, and it changes only when the handler returns true (`setMuted` throws
-/// otherwise). Also which microphone "Listen with" comes to.
+/// fake of AVAudioApplication's input mute: registering calls the handler once with the current state; a change is
+/// asked through the handler, the state reads as before during the call, and it changes only when the handler returns
+/// true. A press may come with either value: in the app every Digital Crown press came as "unmute" while unmuted,
+/// where the probe (scripts/headphone-press-probe.swift) saw "mute". Also which microphone "Listen with" comes to.
 final class HeadphonePressTests: XCTestCase {
-    func testAPressPlaysOrPausesAndJarvisStaysUnmutedSoTheNextPressDoesToo() {
+    /// As the installed app saw it: every press asks to unmute while unmuted. Each is a press all the same.
+    func testPressesThatAskToUnmuteWhileUnmutedPlayAndPause() {
         let rig = PressRig(.playPause)
         XCTAssertTrue(rig.press.start())
-        XCTAssertEqual(rig.keys.presses, 0, "registering isn't a press")
+        rig.wait(HeadphonePress.quietWindow)
+        for _ in 0..<3 {
+            XCTAssertTrue(rig.tap(false), "accepted, so macOS shows no “Cannot Control Mic”")
+            XCTAssertFalse(rig.control.isMuted)
+            rig.wait(1)
+        }
 
-        XCTAssertFalse(rig.tap(), "the handler refuses the mute")
+        XCTAssertEqual(rig.keys.presses, 3)
+        XCTAssertEqual(rig.muted, [], "Jarvis's microphone is never muted")
+    }
+
+    /// As the probe saw it: a press asks to mute. It's accepted, then the input is unmuted again, and that echo isn't a
+    /// press.
+    func testAPressThatAsksToMuteIsAcceptedThenUnmuted() {
+        let rig = PressRig(.playPause)
+        rig.press.start()
+        rig.wait(HeadphonePress.quietWindow)
+        XCTAssertTrue(rig.tap(true))
         XCTAssertFalse(rig.control.isMuted)
+        XCTAssertEqual(rig.control.changes, 2, "the press, then setting it back")
         XCTAssertEqual(rig.keys.presses, 1)
 
-        rig.clock.update { $0 += 1 }
-        XCTAssertFalse(rig.tap())
+        rig.wait(1)
+        rig.tap(true)
         XCTAssertEqual(rig.keys.presses, 2)
-        XCTAssertEqual(rig.muted, [], "Jarvis's microphone is never muted")
+        XCTAssertFalse(rig.control.isMuted)
+    }
+
+    /// Calls within the quiet window after audio starts or changes come with no press: the handler's registration,
+    /// the microphone starting, a route change.
+    func testCallsJustAfterAudioStartsOrChangesArentPresses() {
+        let rig = PressRig(.playPause)
+        rig.press.start()
+        XCTAssertEqual(rig.keys.presses, 0, "registering isn't a press")
+        rig.tap(false)
+        XCTAssertEqual(rig.keys.presses, 0, "still within the window of the registration")
+
+        rig.wait(HeadphonePress.quietWindow)
+        rig.activity.note("microphone start", microphone: true)
+        rig.wait(1)
+        rig.tap(false)
+        rig.tap(true)
+        XCTAssertEqual(rig.keys.presses, 0)
+        XCTAssertFalse(rig.control.isMuted, "a call that wasn't a press still leaves the input unmuted")
+
+        rig.wait(0.6)
+        rig.tap(false)
+        XCTAssertEqual(rig.keys.presses, 1)
+
+        rig.wait(1)
+        rig.activity.note("microphone route change")
+        rig.tap(false)
+        XCTAssertEqual(rig.keys.presses, 1)
     }
 
     func testASecondCallWithinTheBounceIsTheSamePress() {
         let rig = PressRig(.playPause)
         rig.press.start()
-        rig.tap()
-        rig.clock.update { $0 += 0.1 }
-        rig.tap()
+        rig.wait(HeadphonePress.quietWindow)
+        rig.tap(false)
+        rig.wait(0.1)
+        rig.tap(false)
         XCTAssertEqual(rig.keys.presses, 1)
 
-        rig.clock.update { $0 += HeadphonePress.bounce }
-        rig.tap()
+        rig.wait(HeadphonePress.bounce)
+        rig.tap(false)
         XCTAssertEqual(rig.keys.presses, 2)
     }
 
-    /// Should macOS mute the input although the handler said no, it's unmuted again after play/pause, and a press on
-    /// the muted state (asking to unmute) still counts as a press.
-    func testAnInputMutedAnywayIsUnmutedAfterPlayPause() {
+    /// Setting the app's input back calls the handler, whatever value macOS gives it: that's no press.
+    func testTheEchoOfSettingTheInputBackIsntAPressWhateverItsValue() {
         let rig = PressRig(.playPause)
         rig.press.start()
-        rig.control.forceMuted = true
-        rig.tap()
-        XCTAssertEqual(rig.keys.presses, 1)
-        XCTAssertFalse(rig.control.isMuted)
-        XCTAssertEqual(rig.keys.presses, 1, "unmuting isn't another press")
-
-        rig.control.forceMuted = false
+        rig.wait(HeadphonePress.quietWindow)
         rig.control.setState(true)
-        rig.clock.update { $0 += 1 }
-        rig.tap()
-        XCTAssertEqual(rig.keys.presses, 2)
+        rig.control.invertsChanges = true
+        rig.press.releaseMute("listening")
+        XCTAssertEqual(rig.keys.presses, 0)
         XCTAssertFalse(rig.control.isMuted)
     }
 
-    func testMuteModeMutesAndUnmutesJarvisPressByPress() {
+    /// Mute mode toggles Jarvis's own mute on each press, whatever the value says.
+    func testMuteModeTogglesJarvisOnEachPressWhateverTheValue() {
         let rig = PressRig(.muteMicrophone)
         rig.press.start()
-        XCTAssertTrue(rig.tap())
-        XCTAssertTrue(rig.control.isMuted)
-        rig.clock.update { $0 += 1 }
-        XCTAssertTrue(rig.tap())
-        XCTAssertFalse(rig.control.isMuted)
+        rig.wait(HeadphonePress.quietWindow)
+        rig.tap(false)
+        XCTAssertEqual(rig.muted, [true])
+        XCTAssertTrue(rig.jarvisMuted.value)
+        rig.wait(1)
+        rig.tap(false)
         XCTAssertEqual(rig.muted, [true, false])
+        XCTAssertFalse(rig.jarvisMuted.value)
+        XCTAssertFalse(rig.control.isMuted)
+
+        rig.wait(1)
+        rig.tap(true)
+        XCTAssertEqual(rig.muted, [true, false, true])
+        XCTAssertTrue(rig.control.isMuted, "left as macOS asked while Jarvis is muted")
+        rig.wait(1)
+        rig.tap(true)
+        XCTAssertEqual(rig.muted, [true, false, true, false])
+        XCTAssertFalse(rig.control.isMuted, "unmuted again once Jarvis is")
         XCTAssertEqual(rig.keys.presses, 0)
     }
 
-    /// While Live Avatar has the microphone the host can't mute: the press changes nothing.
-    func testAMuteTheHostCantDoLeavesTheInputUnmuted() {
+    /// While Live Avatar has the microphone the host can't mute: the press is still accepted, nothing changes, and the
+    /// input is left unmuted.
+    func testAMuteTheHostCantDoChangesNothing() {
         let rig = PressRig(.muteMicrophone)
         rig.hostMutes.value = false
         rig.press.start()
-        XCTAssertFalse(rig.tap())
+        rig.wait(HeadphonePress.quietWindow)
+        XCTAssertTrue(rig.tap(true))
         XCTAssertFalse(rig.control.isMuted)
+        XCTAssertFalse(rig.jarvisMuted.value)
         XCTAssertEqual(rig.muted, [true])
     }
 
-    /// A resume or a dictation unmutes the app's input itself; its echo through the handler isn't a press, and the
-    /// next press mutes again.
-    func testReleasingTheMuteIsntAPress() {
-        let rig = PressRig(.muteMicrophone)
-        rig.press.start()
-        rig.tap()
-        rig.press.releaseMute("listening")
-        XCTAssertFalse(rig.control.isMuted)
-        XCTAssertEqual(rig.muted, [true])
+    /// The microphone's starts, and its device changes, open the quiet window.
+    @MainActor
+    func testTheMicrophonesStartsAndChangesAreNoted() throws {
+        let clock = Locked<TimeInterval>(50)
+        let activity = InputActivity(clock: { clock.value })
+        let inner = FakeInput()
+        let input = ObservedInput(inner, activity: activity)
+        try input.start(buffers: { _ in }, changed: {})
+        XCTAssertEqual(activity.snapshot.microphone, 50)
+        XCTAssertEqual(activity.snapshot.last?.reason, "microphone start")
 
-        rig.press.releaseMute("listening")
-        XCTAssertEqual(rig.control.changes, 2, "nothing to release the second time")
-        rig.clock.update { $0 += 1 }
-        rig.tap()
-        XCTAssertEqual(rig.muted, [true, true])
-        XCTAssertTrue(rig.control.isMuted)
+        clock.value = 60
+        inner.changed?()
+        XCTAssertEqual(activity.snapshot.last?.reason, "microphone input change")
+        XCTAssertEqual(activity.snapshot.last?.at, 60)
+        XCTAssertEqual(activity.snapshot.microphone, 50)
+        input.stop()
+        XCTAssertTrue(inner.stopped)
     }
 
     func testBeforeMacOS14ThereIsNoGesture() {
@@ -187,34 +243,47 @@ final class HeadphonePressTests: XCTestCase {
     }
 }
 
-/// A HeadphonePress on fakes, with a clock the test moves; what it posts to the main thread runs after each press.
+/// A HeadphonePress on fakes, with a clock the test moves (its `InputActivity`'s too) and a host whose mute it
+/// keeps; what it posts to the main thread runs after each call.
 private final class PressRig {
     let control = FakeInputMute()
     let keys = FakeMediaKeys()
     let clock = Locked<TimeInterval>(100)
     let hostMutes = Locked(true)
+    let jarvisMuted = Locked(false)
+    let activity: InputActivity
     private let calls = Locked<[Bool]>([])
     private let posted = Locked<[@Sendable () -> Void]>([])
     let press: HeadphonePress
 
     init(_ action: HeadphonePressAction) {
         let clock = self.clock, calls = self.calls, hostMutes = self.hostMutes, posted = self.posted
+        let jarvisMuted = self.jarvisMuted
+        activity = InputActivity(clock: { clock.value })
         press = HeadphonePress(
-            action: action, control: control, mediaKeys: keys, clock: { clock.value },
+            action: action, control: control, mediaKeys: keys, activity: activity, clock: { clock.value },
             post: { work in posted.update { $0.append(work) } },
             mute: { muted in
                 calls.update { $0.append(muted) }
-                return hostMutes.value
-            })
+                guard hostMutes.value else { return false }
+                jarvisMuted.value = muted
+                return true
+            },
+            jarvisMuted: { jarvisMuted.value })
     }
 
     /// What the host was asked: true to mute, false to unmute.
     var muted: [Bool] { calls.value }
 
-    /// A press of the headphones, then what it posted. What the handler returned.
+    func wait(_ seconds: TimeInterval) {
+        clock.update { $0 += seconds }
+    }
+
+    /// A press of the headphones, as macOS calls the handler with `value`, then what it posted. What the handler
+    /// returned.
     @discardableResult
-    func tap() -> Bool {
-        let done = control.gesture()
+    func tap(_ value: Bool) -> Bool {
+        let done = control.gesture(value)
         for work in posted.exchange([]) {
             work()
         }
@@ -223,17 +292,18 @@ private final class PressRig {
     }
 }
 
-/// AVAudioApplication's input mute as the probe saw it behave.
+/// AVAudioApplication's input mute.
 private final class FakeInputMute: InputMuteControl, @unchecked Sendable {
     private let lock = NSLock()
     private var state = false
     private var handler: (@Sendable (Bool) -> Bool)?
     private var changeCount = 0
 
-    /// The gesture mutes the input whatever the handler says.
-    var forceMuted = false
+    /// `setMuted` calls the handler with the opposite value.
+    var invertsChanges = false
 
     var isMuted: Bool { lock.withLock { state } }
+    var processInputMute: Bool? { false }
     var hasHandler: Bool { lock.withLock { handler != nil } }
     /// How many changes were asked for, the gesture's and `setMuted`'s.
     var changes: Int { lock.withLock { changeCount } }
@@ -244,23 +314,19 @@ private final class FakeInputMute: InputMuteControl, @unchecked Sendable {
     }
 
     func setMuted(_ muted: Bool) throws {
-        guard ask(muted) else { throw NSError(domain: NSOSStatusErrorDomain, code: 2_003_329_396) }
+        let done = ask(invertsChanges ? !muted : muted)
+        guard done else { throw NSError(domain: NSOSStatusErrorDomain, code: 2_003_329_396) }
+        lock.withLock { state = muted }
     }
 
     func setState(_ muted: Bool) {
         lock.withLock { state = muted }
     }
 
-    /// A press: asks for the other state. What the handler returned.
+    /// A press, asking for `value`. What the handler returned.
     @discardableResult
-    func gesture() -> Bool {
-        let wanted = !isMuted
-        let done = ask(wanted)
-        if forceMuted {
-            lock.withLock { state = true }
-        }
-
-        return done
+    func gesture(_ value: Bool) -> Bool {
+        ask(value)
     }
 
     private func ask(_ muted: Bool) -> Bool {
@@ -275,6 +341,21 @@ private final class FakeInputMute: InputMuteControl, @unchecked Sendable {
         }
 
         return done
+    }
+}
+
+private final class FakeInput: AudioCapture.Input {
+    var changed: (@MainActor @Sendable () -> Void)?
+    var stopped = false
+
+    func start(
+        buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void, changed: @escaping @MainActor @Sendable () -> Void
+    ) throws {
+        self.changed = changed
+    }
+
+    func stop() {
+        stopped = true
     }
 }
 

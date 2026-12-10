@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// What a press of the headphones' control does while Jarvis listens with their microphone (settings.json's
@@ -26,8 +27,13 @@ public protocol InputMuteControl: AnyObject, Sendable {
     /// The app's input is muted now. During a call of the handler it's still the state before the change.
     var isMuted: Bool { get }
 
+    /// Core Audio's mute of all this process's input (kAudioHardwarePropertyProcessInputMute), for the log; nil when
+    /// it can't be read.
+    var processInputMute: Bool? { get }
+
     /// The block macOS calls on every change of the app's input mute, a headphone press's or `setMuted`'s, with the
-    /// state asked for. It returns whether the app made the change: false leaves the state as it was. Nil removes it.
+    /// state asked for. It returns whether the app made the change: false leaves the state as it was (and a press then
+    /// shows "Cannot Control Mic"). Nil removes it.
     func setHandler(_ handler: (@Sendable (Bool) -> Bool)?) throws
 
     /// Asks for a change, through the handler; throws when the handler refused it.
@@ -39,48 +45,113 @@ public protocol MediaKeys: Sendable {
     func playPause()
 }
 
+/// When this app last started audio input or saw its audio route change: macOS calls the input-mute handler then too,
+/// with no press (the app's input session going active, a Bluetooth profile switching), so `HeadphonePress` treats
+/// calls for a short while after as no press. Safe from any thread.
+public final class InputActivity: @unchecked Sendable {
+    /// The app's own: the microphone (`ObservedInput`), Live Avatar's audio, and the system's audio changes.
+    public static let shared = InputActivity()
+
+    private let clock: @Sendable () -> TimeInterval
+    private let state = Locked<(last: (reason: String, at: TimeInterval)?, microphone: TimeInterval?)>((nil, nil))
+    private let observing = Locked(false)
+
+    public init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+    }
+
+    /// Something started or changed audio now; `microphone` when it's Jarvis's own microphone starting.
+    public func note(_ reason: String, microphone: Bool = false) {
+        let now = clock()
+        state.update { state in
+            state.last = (reason, now)
+            if microphone {
+                state.microphone = now
+            }
+        }
+    }
+
+    /// The last thing noted and when, and when the microphone last started.
+    var snapshot: (last: (reason: String, at: TimeInterval)?, microphone: TimeInterval?) { state.value }
+
+    /// Notes what the system changes: any audio engine's configuration in this app (a device's format, a Bluetooth
+    /// profile switching), and the default input and output devices. Once.
+    public func observeSystem() {
+        guard !observing.exchange(true) else { return }
+        NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
+        ) { [weak self] _ in self?.note("audio engine configuration change") }
+
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let selectors = [
+            (kAudioHardwarePropertyDefaultInputDevice, "default input change"),
+            (kAudioHardwarePropertyDefaultOutputDevice, "default output change"),
+        ]
+        for (selector, reason) in selectors {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            // Kept for the app's life, so never removed.
+            AudioObjectAddPropertyListenerBlock(system, &address, nil) { [weak self] _, _ in self?.note(reason) }
+        }
+    }
+}
+
 /// A press of the headphones' control while Jarvis listens with their microphone, as `HeadphonePressAction` says.
 ///
-/// The handler is told the state macOS asks for. A call asking for the state the app is in already isn't a press (one
-/// comes as the handler is registered), and neither is the echo of the app's own `releaseMute`. For play/pause the
-/// handler sends the media key and returns false, so the app's input stays unmuted and the next press asks to mute
-/// again (with the handler registered, macOS mutes nothing itself: the app's handler does the muting). For mute, the
-/// host drops the microphone's samples (`mute`) and the handler returns true when it did. Safe from any thread.
+/// The value macOS gives the handler can't be trusted: in the app, every Digital Crown press came as "unmute" while
+/// the input was unmuted, though a probe saw "mute". So a call is a press whatever its value, except the echo of the
+/// app's own `releaseMute`, a call within `quietWindow` of audio starting or changing (`InputActivity`: the handler's
+/// registration, the microphone starting, a route change), and a second call within `bounce` of a press. The handler
+/// always returns true, accepting the state macOS asks for (false makes macOS show "Cannot Control Mic"); afterwards
+/// the app's input is set back to unmuted unless Jarvis itself is muted. Play/pause sends the media key and never
+/// mutes anything; mute toggles Jarvis's own mute (`mute`, the host dropping samples) on each press. Each call is
+/// logged with its value and the states, never audio. Safe from any thread.
 public final class HeadphonePress: @unchecked Sendable {
     /// A second call this soon after a press is the same press.
     static let bounce: TimeInterval = 0.3
 
-    /// The handler's echo of `releaseMute` is expected for this long.
-    static let echoWindow: TimeInterval = 2
+    /// Calls this soon after audio starts or changes aren't presses.
+    static let quietWindow: TimeInterval = 1.5
 
     public let action: HeadphonePressAction
     private let control: InputMuteControl?
     private let mediaKeys: MediaKeys
+    private let activity: InputActivity
     private let clock: @Sendable () -> TimeInterval
     private let post: @Sendable (@escaping @Sendable () -> Void) -> Void
     private let mute: @Sendable (Bool) -> Bool
+    private let jarvisMuted: @Sendable () -> Bool
     private let lock = NSLock()
-    private var echo: (muted: Bool, at: TimeInterval)?
+    /// `releaseMute` is setting the app's input: a call meanwhile (macOS makes it during `setMuted`) is its echo,
+    /// whatever its value.
+    private var releasing = false
     private var lastPress: TimeInterval?
 
     /// - Parameters:
     ///   - control: The app's input mute; nil before macOS 14, where there's no such gesture.
+    ///   - activity: When audio last started or changed; its clock must be `clock`'s.
     ///   - post: Where the media key is sent from: the main thread in the app.
     ///   - mute: Mutes (true) or unmutes Jarvis's microphone for `.muteMicrophone`; false when it couldn't.
+    ///   - jarvisMuted: Jarvis's microphone is muted now (the host's state, which a resume or a dictation ends).
     public init(
         action: HeadphonePressAction, control: InputMuteControl?, mediaKeys: MediaKeys,
+        activity: InputActivity = .shared,
         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         post: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { work in
             DispatchQueue.main.async(execute: work)
         },
-        mute: @escaping @Sendable (Bool) -> Bool
+        mute: @escaping @Sendable (Bool) -> Bool,
+        jarvisMuted: @escaping @Sendable () -> Bool = { false }
     ) {
         self.action = action
         self.control = control
         self.mediaKeys = mediaKeys
+        self.activity = activity
         self.clock = clock
         self.post = post
         self.mute = mute
+        self.jarvisMuted = jarvisMuted
     }
 
     /// The app's input mute, on macOS 14 and later.
@@ -100,6 +171,8 @@ public final class HeadphonePress: @unchecked Sendable {
             return false
         }
 
+        // Registering calls the handler once with the current state.
+        activity.note("handler registered")
         do {
             try control.setHandler { [weak self] muted in self?.handle(muted) ?? true }
         } catch {
@@ -115,33 +188,34 @@ public final class HeadphonePress: @unchecked Sendable {
         try? control?.setHandler(nil)
     }
 
-    /// Sets the app's input back to unmuted when it's muted: Jarvis listens again (`reason` says why, for the log).
+    /// Sets the app's input back to unmuted when it's muted (`reason` says why, for the log).
     public func releaseMute(_ reason: String) {
         guard let control, control.isMuted else { return }
-        let now = clock()
-        lock.withLock { echo = (false, now) }
+        lock.withLock { releasing = true }
+        defer { lock.withLock { releasing = false } }
         do {
             try control.setMuted(false)
             Log.info("headphones: input unmuted (\(reason))")
         } catch {
-            lock.withLock { echo = nil }
             Log.warn("headphones: couldn't unmute the input: \(Log.kind(of: error))")
         }
     }
 
-    /// The input-mute handler: what to do with a call asking for `muted`, and whether the state may change.
+    /// The input-mute handler: what to do with a call asking for `muted`. Always true: the state macOS asks for is
+    /// accepted, and set back afterwards when Jarvis isn't muted.
     func handle(_ muted: Bool) -> Bool {
-        let current = control?.isMuted ?? false
         let now = clock()
-        enum Call { case echo, same, bounce, press }
+        let inputMuted = control?.isMuted ?? false
+        let processMuted = control?.processInputMute
+        let seen = activity.snapshot
+        enum Call: Equatable { case echo, quiet, bounce, press }
         let call: Call = lock.withLock {
-            if let expected = echo, expected.muted == muted, now - expected.at < Self.echoWindow {
-                echo = nil
+            if releasing {
                 return .echo
             }
 
-            if muted == current {
-                return .same
+            if let last = seen.last, now - last.at < Self.quietWindow {
+                return .quiet
             }
 
             if let last = lastPress, now - last < Self.bounce {
@@ -152,40 +226,65 @@ public final class HeadphonePress: @unchecked Sendable {
             return .press
         }
 
+        let verdict: String
         switch call {
-        case .echo, .same:
-            return true
+        case .echo:
+            verdict = "our own change"
+        case .quiet:
+            let before = Self.ms(now - (seen.last?.at ?? now))
+            verdict = "no press: \(seen.last?.reason ?? "audio change") \(before) ms before"
         case .bounce:
-            Log.info("headphones: second call within \(Int(Self.bounce * 1000)) ms ignored")
-            return false
+            verdict = "the same press"
         case .press:
-            break
+            verdict = action == .playPause
+                ? "press → play/pause" : "press → \(jarvisMuted() ? "unmute" : "mute") Jarvis"
         }
 
-        switch action {
-        case .playPause:
-            Log.info("headphones: press → play/pause")
-            let keys = mediaKeys
-            post { [weak self] in
-                keys.playPause()
-                // Returning false keeps the input unmuted; should macOS have muted it anyway, the next press must
-                // still come as a press to mute.
-                self?.releaseMute("play/pause")
+        Log.info("headphones: call(\(muted ? "mute" : "unmute")) inputMuted=\(inputMuted) processInputMute="
+            + (processMuted.map { "\($0)" } ?? "?") + " sinceMicStart="
+            + (seen.microphone.map { "\(Self.ms(now - $0)) ms" } ?? "never") + ": \(verdict)")
+        guard call != .echo else { return true }
+
+        if call == .press {
+            switch action {
+            case .playPause:
+                let keys = mediaKeys
+                post { keys.playPause() }
+            case .muteMicrophone:
+                let wanted = !jarvisMuted()
+                if !mute(wanted) {
+                    Log.info("headphones: Jarvis not \(wanted ? "muted" : "unmuted") now")
+                }
             }
-
-            return false
-        case .muteMicrophone:
-            let done = mute(muted)
-            Log.info("headphones: press → \(muted ? "mute" : "unmute")\(done ? "" : " (not now)")")
-            return done
         }
+
+        // Accepting may leave the app's input muted: unmuted again, after this call, unless Jarvis is muted.
+        post { [weak self] in
+            guard let self, !(self.action == .muteMicrophone && self.jarvisMuted()) else { return }
+            self.releaseMute(call == .press ? "after a press" : "after a call that wasn't one")
+        }
+
+        return true
     }
+
+    private static func ms(_ seconds: TimeInterval) -> Int { Int((seconds * 1000).rounded()) }
 }
 
 /// AVAudioApplication's input mute (macOS 14 and later).
 @available(macOS 14, *)
 final class AudioApplicationMute: InputMuteControl, @unchecked Sendable {
     var isMuted: Bool { AVAudioApplication.shared.isInputMuted }
+
+    var processInputMute: Bool? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessInputMute, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &value)
+        return status == noErr ? value != 0 : nil
+    }
 
     func setHandler(_ handler: (@Sendable (Bool) -> Bool)?) throws {
         try AVAudioApplication.shared.setInputMuteStateChangeHandler(handler)

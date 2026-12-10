@@ -151,6 +151,10 @@ public final class ChosenInput: AudioCapture.Input {
         self.session = session
         self.route = route
         if route != lastNoted {
+            if lastNoted != nil {
+                InputActivity.shared.note("microphone route change")
+            }
+
             lastNoted = route
             note(route)
         }

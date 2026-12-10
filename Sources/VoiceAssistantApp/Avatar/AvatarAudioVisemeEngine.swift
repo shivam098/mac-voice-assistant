@@ -508,6 +508,7 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
         audioEngine.connect(player, to: audioEngine.mainMixerNode, format: outputFormat)
         audioEngine.prepare()
         do {
+            InputActivity.shared.note("Live Avatar audio start")
             try audioEngine.start()
             player.play()
             lock.withLock {
@@ -665,8 +666,10 @@ public final class AvatarAudioPipeline: @unchecked Sendable {
         }
 
         audioEngine.prepare()
+        InputActivity.shared.note("Live Avatar audio start")
         do {
             try audioEngine.start()
+            InputActivity.shared.note("Live Avatar audio start")
         } catch {
             input.removeTap(onBus: 0)
             audioEngine.stop()

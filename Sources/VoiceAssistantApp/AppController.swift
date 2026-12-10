@@ -526,7 +526,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private func startHeadphonePress(_ settings: AppSettings, _ host: AssistantHost) {
         let press = HeadphonePress(
             action: settings.headphonePress, control: HeadphonePress.systemControl(), mediaKeys: SystemMediaKeys(),
-            mute: { [weak host] muted in host?.headphoneMute(muted) ?? false })
+            mute: { [weak host] muted in host?.headphoneMute(muted) ?? false },
+            jarvisMuted: { [weak host] in host?.headphoneMuted.value ?? false })
+        InputActivity.shared.observeSystem()
         host.releaseInputMute = { [weak press] reason in press?.releaseMute(reason) }
         press.start()
         headphonePress = press
