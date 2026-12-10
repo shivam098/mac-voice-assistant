@@ -425,6 +425,10 @@ final class StatusPillTests: XCTestCase {
         pill.showStatus(AssistantStatus(mode: .command, kind: .success, message: "Click “Save” — I'm pointing at it.",
                                         phase: .pointing))
         XCTAssertEqual(pill.display.state, .pointing)
+        pill.showStatus(AssistantStatus(
+            mode: .command, kind: .warning, message: "“Delete” can't be undone. Say “yes” to click it, or “no”.",
+            phase: .confirming))
+        XCTAssertEqual(pill.display.state?.label, "Say yes?", "a question isn't a failure")
         pill.showStatus(AssistantStatus(mode: .command, kind: .info, message: "Opening Mail…"))
         XCTAssertNil(pill.display.state)
         pill.showPhase(.speaking)

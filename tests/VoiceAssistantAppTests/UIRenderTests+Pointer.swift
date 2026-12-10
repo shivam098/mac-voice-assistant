@@ -98,6 +98,11 @@ final class PointerRenderTests: XCTestCase {
         failed.showStatus(AssistantStatus(mode: .command, kind: .warning,
                                           message: "I couldn't find “publish” on this screen.",
                                           heard: "where is the publish button"))
+        var confirming = woke()
+        confirming.showPhase(.pointing)
+        confirming.showStatus(AssistantStatus(
+            mode: .command, kind: .warning, message: "“Delete draft” can't be undone. Say “yes” to click it, or “no”.",
+            heard: "click delete draft", phase: .confirming))
         let states: [(String, StatusPill.Model, ColorScheme)] = [
             ("notch-state-1-listening-words-so-far", hearing, .light),
             ("notch-state-2-listening-release-to-send", held, .dark),
@@ -107,6 +112,8 @@ final class PointerRenderTests: XCTestCase {
             ("notch-state-6-speaking", speaking, .dark),
             ("notch-state-7-done", done, .light),
             ("notch-state-8-couldnt", failed, .dark),
+            ("notch-state-9-say-yes", confirming, .light),
+            ("notch-state-9-say-yes-dark", confirming, .dark),
         ]
         for (name, model, scheme) in states {
             try await render(Self.notchScene(model), name, scheme)

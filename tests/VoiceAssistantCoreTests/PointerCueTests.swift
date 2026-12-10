@@ -26,6 +26,8 @@ private final class CueDesktop: JarvisDesktop {
     var clickable: [Int: [UiElement]] = [mail.handle: [dontSave, cancel, docs, archive, discard]]
     var boxes: [Int: [UiElement]] = [mail.handle: [subject]]
     var menus: [UiElement] = [saveMenu]
+    /// Runs as each click happens (a test cancels the plan there).
+    var onClick: (() -> Void)?
     var brainPlatform: BrainPlatform { .windows }
 
     func foregroundWindow() -> WindowInfo? { foreground }
@@ -64,6 +66,7 @@ private final class CueDesktop: JarvisDesktop {
 
     func click(_ element: UiElement) async throws -> DesktopResult {
         log.append("click:\(element.id)")
+        onClick?()
         return .ok("ok")
     }
 
@@ -198,6 +201,8 @@ final class PointerCueTests: XCTestCase {
         try await say("Click delete draft.")
         XCTAssertEqual(desktop.log, ["cue:Click “Delete draft”?"])
         XCTAssertEqual(cues.all.last?.intent, .show)
+        XCTAssertEqual(statuses.last?.kind, .warning)
+        XCTAssertEqual(statuses.last?.phase, .confirming, "waiting for yes, not a failure")
         try await say("Yes.")
         XCTAssertEqual(desktop.log.suffix(2), ["cue:Click “Delete draft”", "click:5"])
         XCTAssertEqual(cues.all.last?.intent, .act)
@@ -286,6 +291,36 @@ final class PointerCueTests: XCTestCase {
         XCTAssertTrue(last.finished)
         XCTAssertEqual(last.steps.map(\.state), [.done, .failed, .pending])
         XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+    }
+
+    func testAPlanCancelledBetweenStepsStillEndsItsChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Cancel", ""), ("click", "Archive", "")]))
+        desktop.onClick = { cancelCurrentTask() }
+        let request = Task { try await self.say("Cancel that and archive the email.") }
+        try await request.value
+        XCTAssertEqual(desktop.log, ["cue:Click “Cancel”", "click:2"])
+        XCTAssertEqual(statuses.last?.message, "Stopped.")
+        let last = try XCTUnwrap(steps.all.last)
+        XCTAssertTrue(last.finished, "so the checklist goes")
+        XCTAssertEqual(last.steps.map(\.state), [.done, .failed])
+    }
+
+    func testAPlanCancelledAfterYesStillEndsItsChecklist() async throws {
+        controller = makeController(brain: true)
+        brain.enqueue(planReply("", [("click", "Cancel", ""), ("click", "Delete draft", ""), ("click", "Archive", "")]))
+        try await say("Cancel, delete the draft and archive it.")
+        XCTAssertEqual(statuses.last?.phase, .confirming)
+        XCTAssertEqual(steps.all.last?.steps.map(\.state), [.done, .waiting, .pending])
+        XCTAssertEqual(steps.all.last?.finished, true)
+
+        desktop.onClick = { cancelCurrentTask() }
+        let yes = Task { try await self.say("Yes.") }
+        try await yes.value
+        XCTAssertEqual(desktop.log.suffix(1), ["click:5"])
+        let last = try XCTUnwrap(steps.all.last)
+        XCTAssertTrue(last.finished)
+        XCTAssertEqual(last.steps.map(\.state), [.done, .done, .failed])
     }
 
     func testAOneStepPlanHasNoChecklist() async throws {

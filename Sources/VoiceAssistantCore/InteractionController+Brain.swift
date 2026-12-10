@@ -68,6 +68,9 @@ extension InteractionController {
         /// The front window as the plan started, for the checklist to attach to.
         var window: ScreenRect?
 
+        /// The checklist last sent was a finished one: the panel will go by itself.
+        var checklistEnded = false
+
         init(
             request: String = "", heard: String, say: String, started: Date, placeBefore: String?,
             browser: WebBrowser? = nil, onlyPages: Bool = false
@@ -252,6 +255,10 @@ extension InteractionController {
             return !run.say.isEmpty
         }
 
+        // However the plan stops (cancelled between steps, a re-read screen that threw, a return below), the
+        // checklist ends, so it never stays on the screen.
+        run.checklistEnded = false
+        defer { endSteps(run) }
         if run.checklist.isEmpty {
             let platform = desktop.brainPlatform
             run.checklist = steps.map { TaskStep(TaskStep.title(of: $0, platform)) }
@@ -1053,7 +1060,7 @@ extension InteractionController {
         }
 
         trace("brain: \(BrainPlan.nameOf(steps[index].tool)) waits for yes")
-        report(.warning, "\(question) Say “yes” to go ahead, or “no”.", run.heard)
+        report(.warning, "\(question) Say “yes” to go ahead, or “no”.", run.heard, phase: .confirming)
         return .waiting
     }
 

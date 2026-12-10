@@ -165,7 +165,21 @@ extension InteractionController {
     /// The checklist of a plan as it runs: sent while it has several steps.
     func sendSteps(_ run: BrainRun, finished: Bool = false) {
         guard run.checklist.count > 1 else { return }
+        run.checklistEnded = finished
         onSteps?(StepChecklist(steps: run.checklist, finished: finished, window: run.window))
+    }
+
+    /// Ends the plan's checklist when it stopped without saying so (cancelled, or an error between steps): the step
+    /// running, else the next one, failed.
+    func endSteps(_ run: BrainRun) {
+        guard !run.checklistEnded, run.checklist.count > 1 else { return }
+        if let running = run.checklist.firstIndex(where: { $0.state == .running }) {
+            run.checklist[running].state = .failed
+        } else if let next = run.checklist.firstIndex(where: { $0.state == .pending }) {
+            run.checklist[next].state = .failed
+        }
+
+        sendSteps(run, finished: true)
     }
 
     /// Sets the state of the checklist's step for the plan's step at `index`.

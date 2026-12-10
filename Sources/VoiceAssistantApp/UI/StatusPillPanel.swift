@@ -576,6 +576,7 @@ extension StatusPill {
             case .pointing: return "hand.point.up.left.fill"
             case .acting: return "cursorarrow.click.2"
             case .speaking: return "speaker.wave.2.fill"
+            case .confirming: return "questionmark"
             case .done: return "checkmark"
             case .failed: return "exclamationmark"
             }
@@ -587,6 +588,7 @@ extension StatusPill {
             case .thinking, .speaking: return .purple
             case .pointing: return .orange
             case .acting: return .teal
+            case .confirming: return .gray
             case .done: return .green
             case .failed: return .red
             }

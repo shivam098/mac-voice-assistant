@@ -410,7 +410,7 @@ extension InteractionController {
             }
 
             trace("click needs confirmation")
-            report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard)
+            report(.warning, "“\(label)” can't be undone. Say “yes” to click it, or “no”.", heard, phase: .confirming)
             return false
         }
 

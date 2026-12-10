@@ -11,6 +11,8 @@ public enum AssistantPhase: Equatable, Sendable {
     case pointing
     case acting
     case speaking
+    /// Waiting for "yes" before an action that can't be undone or that sends, deletes or closes something.
+    case confirming
     case done
     case failed
 
@@ -22,6 +24,7 @@ public enum AssistantPhase: Equatable, Sendable {
         case .pointing: return "Pointing"
         case .acting: return "Acting"
         case .speaking: return "Speaking"
+        case .confirming: return "Say yes?"
         case .done: return "Done"
         case .failed: return "Couldn't"
         }
