@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ThumbFreeCore
 import ThumbFreeMac
+import VoiceAssistantCore
 import VoiceAssistantMac
 
 /// Settings (windows-voice-assistant `SettingsPage`): settings.json as a form. Saving reads the file again and changes
@@ -479,6 +480,7 @@ public final class SettingsModel: ObservableObject {
                 "headphonePress", "Crown/stem press with headphones", hint: headphonePressHint,
                 headphonePressChoices, settings.headphonePress,
                 write: { settings, action in settings.headphonePress = action }))
+        fields += speedFields(settings)
         return fields
     }
 
@@ -519,6 +521,59 @@ public final class SettingsModel: ObservableObject {
             })
         field.menuWidth = 300
         return field
+    }
+
+    // MARK: Speed
+
+    nonisolated static let speedChoices = [AssistantSpeed.accurate, .fast].map(\.settingsName)
+
+    nonisolated static let speedHint =
+        "Fast acts in about a second: the AI brain runs the standard model (Qwen3 4B), reads less of the screen, plans "
+        + "once, and says when it can't rather than trying slower ways. Accurate is how Jarvis has always worked. "
+        + "Save and restart to apply."
+
+    nonisolated static let holdToTalkChoices = [
+        HoldToTalkKeys.HoldKey.rightCommand, .rightShift, .rightControl, .off,
+    ].map(\.label)
+
+    nonisolated static let holdToTalkHint =
+        "Hold it, say a command, let go: it runs at once, without “Hey Jarvis” or a pause. With another key it's the "
+        + "usual shortcut. Works in both speeds."
+
+    nonisolated static let commandRecognitionChoices = CommandRecognition.allCases.map(\.label)
+
+    nonisolated static let commandRecognitionHint =
+        "The fast English model is Parakeet 110M (English dictation's Standard model; a "
+        + "\(CommandRecognition.fastModel.downloadSize) download if it isn't here): commands are heard sooner, in "
+        + "English. “Hey Jarvis” is always heard with Whisper, and commands too while dictation is in Hindi + English."
+
+    /// Settings › Speed: its own card, so it stays apart from the other settings.
+    nonisolated static func speedFields(_ settings: AppSettings) -> [Field] {
+        [
+            Field(
+                "speed", "Speed", hint: speedHint, .choice(speedChoices), text: settings.speed.settingsName,
+                write: { (settings: inout AppSettings, text: String) in
+                    if let speed = AssistantSpeed.parse(text) {
+                        settings.speed = speed
+                    }
+                }),
+            Field(
+                "holdToTalkKey", "Hold-to-talk key for commands", hint: holdToTalkHint, .choice(holdToTalkChoices),
+                text: settings.holdToTalkKey.label,
+                write: { (settings: inout AppSettings, text: String) in
+                    if let key = HoldToTalkKeys.HoldKey.allCases.first(where: { $0.label == text }) {
+                        settings.holdToTalkKey = key
+                    }
+                }),
+            Field(
+                "commandRecognition", "Command recognition", hint: commandRecognitionHint,
+                .choice(commandRecognitionChoices), text: settings.commandRecognition.label,
+                write: { (settings: inout AppSettings, text: String) in
+                    if let model = CommandRecognition.allCases.first(where: { $0.label == text }) {
+                        settings.commandRecognition = model
+                    }
+                }),
+        ]
     }
 
     private nonisolated static func check(
@@ -763,6 +818,10 @@ struct SettingsContent: View {
                 rows(
                     "wakeWordEnabled", "awakeSeconds", "hotkey", "pasteLastHotkey", "quickCaptureHotkey",
                     "dictationLanguageHotkey")
+            }
+
+            section("Speed") {
+                rows("speed", "holdToTalkKey", "commandRecognition")
             }
 
             section("AI brain (runs on this Mac)") {

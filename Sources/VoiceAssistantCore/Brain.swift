@@ -40,6 +40,10 @@ public protocol BrainModel: AnyObject, Sendable {
     /// sleeping. Throws `CancellationError` when its task is cancelled.
     func complete(_ messages: [ChatTurn]) async throws -> String
 
+    /// `complete` with a shorter reply, at most `maxTokens` (Fast mode's plans, `BrainPlan.fastMaxTokens`). Default:
+    /// `complete`.
+    func complete(_ messages: [ChatTurn], maxTokens: Int) async throws -> String
+
     /// A request is probably coming ("Hey Jarvis" on its own): if the model is sleeping, it starts loading in the
     /// background so the request waits less. Never throws. Default: nothing.
     func prepare()
@@ -56,6 +60,10 @@ public protocol BrainModel: AnyObject, Sendable {
 
 extension BrainModel {
     public func prepare() {}
+
+    public func complete(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        try await complete(messages)
+    }
 
     public func rewrite(_ text: String, as instruction: String) async throws -> String {
         throw BrainRewriteUnsupported()
@@ -102,6 +110,10 @@ public struct BrainPlan: Hashable, Sendable {
     }
 
     public static let maxSteps = 8
+
+    /// The longest plan Fast mode asks for, in tokens: a plan of two or three steps takes 40 to 90 (Qwen3), and a
+    /// reply cut off at the limit is never run.
+    public static let fastMaxTokens = 160
     public static let maxFieldLength = 300
 
     /// The tools by the names the model uses, in the C#'s order (a reply's names are read ignoring case).

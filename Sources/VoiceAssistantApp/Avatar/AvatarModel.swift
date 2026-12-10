@@ -474,7 +474,8 @@ public final class AvatarModel: ObservableObject {
                 sidecar: sidecar,
                 replies: replies,
                 runCommand: { [assistant] request, plan in await assistant.runAvatarRequest(request, plan: plan) },
-                jarvisAwaitsAnswer: { [assistant] in assistant.avatarAwaitingAnswer() })
+                jarvisAwaitsAnswer: { [assistant] in assistant.avatarAwaitingAnswer() },
+                fastMode: assistant.fastMode)
             let audioRef = audio
             local.isSpeakerActive = { [weak audioRef] in
                 audioRef?.isSpeakerOrTailActive ?? false

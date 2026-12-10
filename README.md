@@ -29,7 +29,14 @@ only when you add your own API key and start an avatar session).
   [thumbfree-mac](https://github.com/shivam098/thumbfree-mac).
 - **"Hey Jarvis".** Open and switch apps, start typing in the right box and send, go to a tab by position or name,
   click buttons by name or by number, and edit what you've typed ("delete the last three words", "replace Monday with
-  Tuesday").
+  Tuesday"). Or hold **Right Command**, say the command and let go: it runs at once, with no wake word and no wait for
+  a pause (the key is a setting, under Speed: on in a new install, off after an update until you turn it on).
+- **Speed.** Settings › Speed › **Fast** makes Jarvis act in about a second: the AI brain runs the standard model
+  (Qwen3 4B, even when Large is chosen, if it's on the Mac), reads less of the screen, plans once with a short reply,
+  waits at most 2 seconds for a window to appear, and says when it can't (with a hint to switch) rather than handing
+  the request to slower helpers. **Accurate**, the default, is how it has always worked. Commands can also be heard
+  with the fast English model (Parakeet 110M) instead of Whisper; "Hey Jarvis" is always heard with Whisper. Each
+  command's timings (end of speech → transcript → command or plan → done, never words) are one line in the log.
 - **Idea board.** "Add renew passport to my to-do list", "remind me to call mom tomorrow at 5 pm" (read back as
   "Reminder set for Fri 4 Dec, 5:00 PM"; within 20 seconds "no, 6 pm" or "make it Friday" moves it, and "undo that"
   within 10 seconds takes back anything just saved), "note down call the bank". Captures land in an Inbox to sort (Task,
@@ -44,7 +51,9 @@ only when you add your own API key and start an avatar session).
 - **AI brain.** Requests the commands don't cover ("open the MrBeast video on YouTube", "open Photo Booth and then
   capture the photo", "reply thanks to Rahul on WhatsApp") are planned by an on-device language model on your Mac
   (Qwen3 4B by default, or Qwen3 8B in Settings), reading window controls and the app's menu bar, with a 10-second
-  follow-up window after each command and asking before it sends, deletes or closes anything. Select text and say
+  follow-up window after each command and asking before it sends, deletes or closes anything. Its fixed instructions
+  are read once and kept in llama-server's prompt cache, saved to disk so the next launch restores them in milliseconds
+  rather than reading them again (about 100 MB in brain/prompt-cache). Select text and say
   "make this more formal", "fix the grammar" or "translate it into Hindi" (after "Hey Jarvis", or with the dictation
   key) and it's rewritten in place.
 - **Live avatar.** Talk face-to-face with a switchable **3D Human** (60 fps `SceneKit` facial morphs and hand gestures)

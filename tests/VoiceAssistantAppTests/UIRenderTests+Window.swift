@@ -94,6 +94,13 @@ extension UIRenderTests {
             microphone.listenWith = .builtIn
             microphone.headphonePress = .muteMicrophone
             Renderer.render(Self.settings(rig.settings(microphone)), "settings-6-built-in-microphone-press-mutes")
+
+            // Settings › Speed with Fast mode, Right Shift to hold and the fast English model for commands.
+            var fast = AppSettings()
+            fast.speed = .fast
+            fast.holdToTalkKey = .rightShift
+            fast.commandRecognition = .fastEnglish
+            Renderer.render(Self.settings(rig.settings(fast)), "settings-7-speed-fast")
         }
     }
 

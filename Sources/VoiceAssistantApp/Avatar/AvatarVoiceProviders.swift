@@ -1366,6 +1366,9 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
     private let runCommand: (@Sendable (String, Bool) async -> AvatarRequestOutcome?)?
     /// Jarvis waits for an answer ("yes", "the second one") to what it asked during a request.
     private let jarvisAwaitsAnswer: (@Sendable () -> Bool)?
+    /// Settings › Speed is Fast: an action that couldn't be done is said so at once, never handed to Copilot CLI
+    /// (9 to 13 s).
+    private let fastMode: Bool
     private let segmenter: UtteranceSegmenter
     private static let segmenterOptions = SegmenterOptions(endSilenceMs: 650)
     private let segmenterLock = NSLock()
@@ -1395,7 +1398,8 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         sidecar: VibeVoiceSidecarSupervisor,
         replies: AvatarReplyService? = nil,
         runCommand: (@Sendable (String, Bool) async -> AvatarRequestOutcome?)? = nil,
-        jarvisAwaitsAnswer: (@Sendable () -> Bool)? = nil
+        jarvisAwaitsAnswer: (@Sendable () -> Bool)? = nil,
+        fastMode: Bool = false
     ) {
         self.settings = settings
         self.paths = paths
@@ -1404,6 +1408,7 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         self.replies = replies
         self.runCommand = runCommand
         self.jarvisAwaitsAnswer = jarvisAwaitsAnswer
+        self.fastMode = fastMode
         self.segmenter = UtteranceSegmenter(Self.segmenterOptions)
         wireSegmenter()
     }
@@ -1767,9 +1772,8 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
             reply = question
             source = "jarvis-asking"
         } else if let why = failure {
-            // An action that couldn't be done isn't handed to the chat brain to pretend: Copilot CLI tries it; else
-            // the reply says what went wrong.
-            let retried = await retryWithCopilot(userText, why, currentSettings)
+            // An action that couldn't be done isn't handed to the chat brain to pretend.
+            let retried = await replyToFailedAction(userText, why, currentSettings)
             reply = retried.0
             source = retried.1
         } else if let replies {
@@ -1874,6 +1878,23 @@ public final class LocalVibeVoiceBackend: AvatarVoiceBackend, @unchecked Sendabl
         let note = " (Jarvis couldn't do this: \(why) Say so honestly; don't claim it was done.)"
         let answer = await replies.reply(to: userText + note, history: past, settings: chatOnly)
         return answer.source == .none ? (honest, "action-failed") : (answer.text, answer.source.rawValue)
+    }
+
+    /// The reply, and its source, when an action couldn't be done: Copilot CLI tries it (`retryWithCopilot`); Fast
+    /// mode says so at once instead (`fastFailure`).
+    func replyToFailedAction(_ userText: String, _ why: String, _ settings: AvatarSettings) async -> (String, String) {
+        if fastMode {
+            return (Self.fastFailure(why), "action-failed")
+        }
+
+        return await retryWithCopilot(userText, why, settings)
+    }
+
+    /// What Fast mode says when an action couldn't be done: briefly, with the hint to switch to Accurate.
+    static func fastFailure(_ why: String) -> String {
+        let reason = why.hasSuffix(AssistantSpeed.fastModeHint)
+            ? why : why + " " + AssistantSpeed.fastModeHint
+        return "Sorry, I couldn't do that. \(reason)"
     }
 
     /// VibeVoice isn't ready yet but may become so (not installed, or failed: it won't).

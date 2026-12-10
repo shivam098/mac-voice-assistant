@@ -114,6 +114,9 @@ final class BrainFakeLlama: BrainHTTP, @unchecked Sendable {
 
     var completions: [BrainHTTPRequest] { requests.filter { $0.method == "POST" } }
 
+    /// The chat completions alone, without saving or restoring the prompt cache.
+    var chats: [BrainHTTPRequest] { completions.filter { $0.url.path.hasSuffix("/chat/completions") } }
+
     var healthChecks: Int { requests.filter { $0.method == "GET" }.count }
 
     func send(_ request: BrainHTTPRequest) async throws -> BrainHTTPResponse {

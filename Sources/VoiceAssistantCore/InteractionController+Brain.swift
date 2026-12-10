@@ -17,6 +17,12 @@ extension InteractionController {
     /// before it asked never answers it. Safe to read from any thread.
     public var brainChanges: Int { brainActivity.count }
 
+    /// Fast mode (Settings › Speed).
+    var fast: Bool { options.speed == .fast }
+
+    /// What a message about something the brain couldn't do adds in Fast mode: Accurate may manage it.
+    var fastHint: String { fast ? " " + AssistantSpeed.fastModeHint : "" }
+
     var brainTakes: Bool {
         guard let availability = brain?.availability else { return false }
         return availability != .off && availability != .notInstalled
@@ -122,7 +128,7 @@ extension InteractionController {
 
                 if error is CancellationError || error is BrainPlanTimeout {
                     trace("brain: no answer in time")
-                    report(.warning, "The AI brain took too long. Try again, or say it another way.", heard)
+                    report(.warning, "The AI brain took too long. Try again, or say it another way." + fastHint, heard)
                     return nil
                 }
 
@@ -138,9 +144,11 @@ extension InteractionController {
                 plan = parsed
             case .failure(let unusable):
                 trace("brain: unusable reply (\(unusable.reason))")
-                report(.warning, "I couldn't work out how to do that. Try saying it another way.", heard)
+                report(.warning, "I couldn't work out how to do that. Try saying it another way." + fastHint, heard)
                 return nil
             }
+
+            lastTiming = CommandTiming(outcome: .plan, planMs: elapsed())
 
             var steps = BrainPlan.tidy(plan.steps)
             var say = plan.say
@@ -184,12 +192,17 @@ extension InteractionController {
     }
 
     /// The model's reply, or `BrainPlanTimeout` after `ControllerOptions.brainPlanLimit` (C#'s linked token that
-    /// cancels after 60 s).
+    /// cancels after 60 s). Fast mode asks for a shorter one.
     private func complete(_ brain: BrainModel, _ messages: [ChatTurn]) async throws -> String {
         // At most a day, which also stands for .infinity ("no limit"), so the sleep's nanoseconds stay in range.
         let limit = min(max(0, options.brainPlanLimit), 86_400)
+        let fast = self.fast
         return try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { try await brain.complete(messages) }
+            group.addTask {
+                fast
+                    ? try await brain.complete(messages, maxTokens: BrainPlan.fastMaxTokens)
+                    : try await brain.complete(messages)
+            }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
                 return nil
@@ -300,9 +313,10 @@ extension InteractionController {
     }
 
     /// Re-scans the newly opened screen at most once per request and asks the brain for the remaining steps, capped at
-    /// `BrainPlan.maxSteps - run.stepsRun`. Returns nil quietly when no brain reply is available.
+    /// `BrainPlan.maxSteps - run.stepsRun`. Returns nil quietly when no brain reply is available, and in Fast mode,
+    /// which plans once.
     private func replanRemaining(_ run: BrainRun) async throws -> [BrainStep]? {
-        guard let brain, !run.replanned, !run.onlyPages, !run.request.isEmpty else { return nil }
+        guard let brain, !fast, !run.replanned, !run.onlyPages, !run.request.isEmpty else { return nil }
         let remainingBudget = BrainPlan.maxSteps - run.stepsRun
         guard remainingBudget > 0 else { return nil }
         run.replanned = true
@@ -581,7 +595,7 @@ extension InteractionController {
         }
 
         let app = appLabel(window, apps.findProfileForProcess(window.processName, window.title))
-        report(.warning, "I couldn't find “\(Self.short(name, 40))” in \(app).", heard)
+        report(.warning, "I couldn't find “\(Self.short(name, 40))” in \(app)." + fastHint, heard)
         return .stop
     }
 
@@ -1018,28 +1032,31 @@ extension InteractionController {
 
     /// The windows (front first) and, for a few of them, what can be clicked or typed into: the screen text the model
     /// plans from. Never logged. The C# reads the chosen windows at once; here they're read one after the other, in
-    /// the same order.
+    /// the same order. Fast mode reads less (`ScreenSummary.Limits.fast`), and the menu bar only when the request
+    /// names a menu.
     func describeScreen(_ request: String) async throws -> (text: String, scanned: Int, items: Int) {
+        let limits: ScreenSummary.Limits = fast ? .fast : .accurate
+        let readsMenus = !fast || ScreenSummary.namesMenu(request)
         let listed = try await desktop.listWindows()
-        var windows = Array(listed.prefix(ScreenSummary.maxWindows))
+        var windows = Array(listed.prefix(limits.maxWindows))
         if windows.isEmpty, let front = desktop.foregroundWindow() {
             // Platforms without a window list: at least the window in front.
             windows.append(DesktopWindow(window: front, show: .normal, rect: desktop.windowRect(front)))
         }
 
-        let toScan = ScreenSummary.chooseWindowsToScan(windows, request) { brainAppName($0) }
+        let toScan = ScreenSummary.chooseWindowsToScan(windows, request, limits: limits) { brainAppName($0) }
         let frontHandle = windows.first?.window.handle
         var items: [Int: [UiElement]] = [:]
         for scanned in toScan {
             let clickable = try await desktop.listClickable(scanned.window)
             let boxes = try await desktop.listTextBoxes(scanned.window)
-            let menus = scanned.window.handle == frontHandle && !desktop.isCommandWindow(scanned.window)
+            let menus = readsMenus && scanned.window.handle == frontHandle && !desktop.isCommandWindow(scanned.window)
                 ? try await desktop.listMenuItems(scanned.window)
                 : []
             items[scanned.window.handle] = clickable + boxes + menus
         }
 
-        let text = ScreenSummary.format(windows, items, request) { brainAppName($0) }
+        let text = ScreenSummary.format(windows, items, request, limits: limits) { brainAppName($0) }
         return (text, toScan.count, items.values.reduce(0) { $0 + $1.count })
     }
 

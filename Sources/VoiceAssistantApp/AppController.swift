@@ -146,6 +146,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var boardAI: BoardAssistant?
     private var hotkeys: [GlobalHotkey] = []
     private var keys: HotkeyTap?
+    private var holdKeys: HoldToTalkTap?
     private var tapAllowed: HotkeyTap.Mode?
     private var desktopAllowed = true
     private var permissionsSeen: [Permissions.Status] = []
@@ -154,6 +155,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var subscriptions: [HostSubscription] = []
     private var recording = false
     private var recordingId = 0
+    private var holding = false
+    private var holdId = 0
     private var quitting = false
     private var headphonePress: HeadphonePress?
 
@@ -219,6 +222,10 @@ public final class AppController: NSObject, NSApplicationDelegate {
         }
 
         self.desktop = desktop
+        if settings.speed == .fast {
+            // Fast mode doesn't wait long to see a window appear.
+            (desktop.desktop as? MacDesktop)?.windowWaitLimit = MacDesktop.fastWindowWait
+        }
 
         // Chromium and Electron apps describe their pages to Accessibility only once an assistive app asks.
         reader.startWaking()
@@ -234,6 +241,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
         self.host = host
         subscriptions.append(host.captureStopped.subscribe { [weak self] id in
             MainActor.assumeIsolated { self?.captureStopped(id) }
+        })
+        subscriptions.append(host.heldCommandStopped.subscribe { [weak self] id in
+            MainActor.assumeIsolated { self?.heldCommandStopped(id) }
         })
 
         // The board asks the brain only while nothing else uses it; "what's on today" says its brief.
@@ -251,6 +261,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
         if settings.pushToTalk {
             installDictationKeys(settings)
         }
+
+        installHoldToTalk(settings)
 
         warnIfThumbFreeRuns()
         checkDesktopPermissions()
@@ -423,7 +435,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private func keyCommand(_ command: FnTapKeys.Command) {
         switch command {
         case .start:
-            if !recording {
+            if !recording && !holding {
                 recording = true
                 recordingId += 1
                 keys?.isRecording = true
@@ -444,6 +456,48 @@ public final class AppController: NSObject, NSApplicationDelegate {
         recording = false
         keys?.isRecording = false
         host?.endDictationCapture(cancel: cancel)
+    }
+
+    /// Hold the hold-to-talk key, say a command, let go: it runs (Settings › Speed). Its own event tap, beside the
+    /// dictation key's; none when it's Off.
+    private func installHoldToTalk(_ settings: AppSettings) {
+        guard settings.holdToTalkKey != .off else { return }
+        let tap = HoldToTalkTap(holdKey: settings.holdToTalkKey)
+        tap.onCommand = { [weak self] command in self?.holdCommand(command) }
+        holdKeys = tap
+        tapAllowed = tapAllowed ?? allowedTap()
+        Log.info("hold-to-talk key: \(tap.start())")
+    }
+
+    private func holdCommand(_ command: HoldToTalkKeys.Command) {
+        switch command {
+        case .start:
+            guard !recording, !holding else { return }
+            holding = true
+            holdId += 1
+            let id = holdId
+            host?.beginHeldCommand(id)
+
+            // Shown only once it's held, so a shortcut with the key (Right ⌘ C) doesn't flash the pill.
+            DispatchQueue.main.asyncAfter(deadline: .now() + HoldToTalkKeys.minimumHold) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.holding, self.holdId == id else { return }
+                    self.host?.showHeldCommand(id)
+                }
+            }
+        case .finish, .cancel:
+            guard holding else { return }
+            holding = false
+            host?.endHeldCommand(cancel: command == .cancel)
+        }
+    }
+
+    /// A hold went on too long and was stopped: its key-up may have been lost, so the keys forget the press and the
+    /// next one starts afresh.
+    private func heldCommandStopped(_ id: Int) {
+        guard holding, holdId == id else { return }
+        holding = false
+        holdKeys?.reset()
     }
 
     /// The recording couldn't start or stopped by itself: the keys stop treating the next tap (and Esc) as recording.
@@ -474,13 +528,19 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private func permissionsMayHaveChanged() {
         checkDesktopPermissions()
         notePermissionChanges()
-        guard let keys, !recording else { return }
+        guard !recording, !holding else { return }
         let allowed = allowedTap()
         if allowed != tapAllowed {
             tapAllowed = allowed
-            let mode = keys.start()
-            Log.info("dictation keys: \(mode)")
-            noteDictationKeys(mode)
+            if let keys {
+                let mode = keys.start()
+                Log.info("dictation keys: \(mode)")
+                noteDictationKeys(mode)
+            }
+
+            if let holdKeys {
+                Log.info("hold-to-talk key: \(holdKeys.start())")
+            }
         }
     }
 
@@ -538,6 +598,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
         permissionTimer?.invalidate()
         permissionTimer = nil
         keys?.stop()
+        holdKeys?.stop()
         for hotkey in hotkeys {
             hotkey.unregister()
         }

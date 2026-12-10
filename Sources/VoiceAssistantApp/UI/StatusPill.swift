@@ -143,6 +143,13 @@ public enum StatusPill {
 
         private var confirmedWake = false
 
+        /// The mode the latest status was shown in.
+        private var messageMode = InteractionMode.paused
+
+        /// A command's result is still showing though listening went straight back to standby (a hold-to-talk
+        /// command): the glass stays until the result fades, as it does in the command window.
+        private var resultLingers = false
+
         mutating func woke() {
             fadeStatus()
             showMode(.command)
@@ -151,7 +158,7 @@ public enum StatusPill {
 
         func surface(glassEnabled: Bool, canWake: Bool) -> Surface {
             guard glassEnabled else { return isShown ? .plain : .hidden }
-            if dictating || mode == .dictation || avatar != nil { return .glass }
+            if dictating || mode == .dictation || avatar != nil || resultLingers { return .glass }
             if mode == .command && (commandModeIsIdle ? activity != nil || heard != nil : confirmedWake) {
                 return .glass
             }
@@ -188,6 +195,12 @@ public enum StatusPill {
             let wasListening = self.activity == StatusPill.listening
             let wasTranscribing = self.activity == StatusPill.transcribing
             let wasDictationTranscribing = dictating && wasTranscribing
+            if self.mode == .command && mode == .standby && message != nil && messageMode == .command {
+                resultLingers = true
+            } else if mode != .standby {
+                resultLingers = false
+            }
+
             self.mode = mode
             if mode == .standby || mode == .paused { confirmedWake = false }
             self.activity = activity
@@ -231,6 +244,10 @@ public enum StatusPill {
         /// where, until `fadeStatus`. A dictation's recording or transcription stays on screen meanwhile.
         public mutating func showStatus(_ update: AssistantStatus) {
             showMode(update.mode, activity: dictating ? activity : nil)
+
+            // A new status in standby isn't a command's result.
+            resultLingers = false
+            messageMode = update.mode
             message = update.message.isEmpty ? nil : update.message
             messageKind = update.kind
             heard = update.heard.flatMap { (words: String) -> String? in words.isEmpty ? nil : "Heard: “\(words)”" }
@@ -244,6 +261,7 @@ public enum StatusPill {
             message = nil
             heard = nil
             place = nil
+            resultLingers = false
             updateVisibility()
         }
 
@@ -271,6 +289,7 @@ public enum StatusPill {
             preview = Self.latestWords(text)
             message = nil
             heard = nil
+            resultLingers = false
             updateVisibility()
         }
 

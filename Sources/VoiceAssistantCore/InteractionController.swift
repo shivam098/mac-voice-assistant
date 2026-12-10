@@ -58,6 +58,9 @@ public struct ControllerOptions {
     /// Casual style in chat apps (on in the app unless Settings turns it off): a message ends without its full stop
     /// (`ChatStyle`).
     public var casualChat: Bool
+
+    /// Settings › Speed (`AssistantSpeed`): Fast keeps the AI brain's screen, plan and waits short.
+    public var speed: AssistantSpeed
     public var clock: () -> Date
 
     public init(
@@ -72,6 +75,7 @@ public struct ControllerOptions {
         smartFormatting: Bool = false,
         vocabulary: [String] = [],
         casualChat: Bool = false,
+        speed: AssistantSpeed = .accurate,
         clock: @escaping () -> Date = { Date() }
     ) {
         self.returnToCommandModeAfterSend = returnToCommandModeAfterSend
@@ -85,6 +89,7 @@ public struct ControllerOptions {
         self.smartFormatting = smartFormatting
         self.vocabulary = vocabulary
         self.casualChat = casualChat
+        self.speed = speed
         self.clock = clock
     }
 }
@@ -275,6 +280,10 @@ public final class InteractionController {
     /// The window dictation types into.
     public internal(set) var target: WindowInfo?
 
+    /// How the last `handleTranscript` or `handleHeldCommand` went, for the host's timing line: a fixed command, the AI
+    /// brain's plan (and how long it took), or nothing.
+    public internal(set) var lastTiming = CommandTiming(outcome: .nothing)
+
     /// Where the assistant last acted, e.g. "Google Chrome › YouTube › Search".
     public internal(set) var place: String?
 
@@ -373,19 +382,144 @@ public final class InteractionController {
     /// utterance is to be typed. `brainChangesWhenSpoken`: `brainChanges` when the speech started; if the AI brain
     /// started or stopped since, the speech is ignored (it was said before the brain's question or result was shown).
     /// Throws `ControllerBusy` if another call was still running: the speech was dropped.
+    /// `unscored`: the transcript comes from a model without token probabilities (Parakeet), so `confidence` means
+    /// nothing: the confidence gate is skipped, and instead a request reaches the AI brain only when it's plainly
+    /// addressed to Jarvis (the wake word in the same breath, or "Hey Jarvis" alone just before), never from the
+    /// follow-up window or because no wake word is needed. Fixed commands still have to match the command grammar, and
+    /// one that can't be taken back (`CommandKind.isIrreversible`: send, delete, clear, close, "yes"…) runs only once
+    /// `recheck` (the same audio heard again with Whisper) gives the same command with enough confidence; without
+    /// `recheck` it's ignored.
     public func handleTranscript(
         _ transcript: String,
         _ confidence: Float,
         followsForcedCut: Bool = false,
         dictationTranscript: (() async throws -> String)? = nil,
-        brainChangesWhenSpoken: Int? = nil
+        brainChangesWhenSpoken: Int? = nil,
+        unscored: Bool = false,
+        recheck: (() async throws -> (text: String, confidence: Float))? = nil
     ) async throws {
         guard beginCall("handleTranscript") else { throw ControllerBusy(call: "handleTranscript") }
         defer { calls.leave() }
+        lastTiming = CommandTiming(outcome: .nothing)
         if mode == .paused {
             return
         }
 
+        try await handleUtterance(
+            transcript, confidence, followsForcedCut: followsForcedCut, dictationTranscript: dictationTranscript,
+            brainChangesWhenSpoken: brainChangesWhenSpoken, unscored: unscored, held: false, recheck: recheck)
+    }
+
+    // MARK: Hold-to-talk
+
+    /// The hold-to-talk key is held: Jarvis listens for one command, without the wake word. Out of standby or pause it
+    /// listens for a command (the pill shows it); while typing, the command is read as if said after "Hey Jarvis".
+    /// The AI brain starts loading if it's asleep. Returns the mode before, for `handleHeldCommand` or
+    /// `cancelHeldCommand`; nil if another call was still running (nothing changed).
+    public func beginHeldCommand() -> InteractionMode? {
+        guard beginCall("beginHeldCommand") else { return nil }
+        defer { calls.leave() }
+        let before = mode
+        if mode == .standby || mode == .paused {
+            awake()
+        } else if mode == .command {
+            awakeSince = options.clock()
+        }
+
+        if brainTakes {
+            brain?.prepare()
+        }
+
+        onWake?()
+        trace("wake: hold-to-talk key")
+        return before
+    }
+
+    /// The hold-to-talk key was let go (or Esc pressed) without a command: back to the mode `before`, paused or
+    /// standby, so nothing overheard runs as a command without the wake word. False if another call was still running.
+    @discardableResult
+    public func cancelHeldCommand(_ before: InteractionMode) -> Bool {
+        guard beginCall("cancelHeldCommand") else { return false }
+        defer { calls.leave() }
+        restoreAfterHeld(before)
+        return true
+    }
+
+    /// What was said while the hold-to-talk key was held, run as a command addressed to Jarvis whatever the mode: a
+    /// fixed command, or a request for the AI brain. The key press is the consent, so there's no wake word, and an
+    /// `unscored` transcript (Parakeet) isn't held to the confidence gate. `before` is what `beginHeldCommand`
+    /// returned: after the command, listening that was paused is paused again, and out of standby it's back to standby
+    /// (one hold, one command: nothing overheard afterwards runs without the wake word); the result stays in the pill.
+    /// A command that starts typing keeps typing out of standby. Throws `ControllerBusy` if another call was
+    /// still running.
+    public func handleHeldCommand(
+        _ transcript: String, _ confidence: Float, unscored: Bool = false, before: InteractionMode
+    ) async throws {
+        guard beginCall("handleHeldCommand") else { throw ControllerBusy(call: "handleHeldCommand") }
+        defer { calls.leave() }
+        lastTiming = CommandTiming(outcome: .nothing)
+        defer { restoreAfterHeld(before) }
+        if mode == .paused {
+            // Paused since the key went down (the microphone was turned off): nothing to run.
+            return
+        }
+
+        try await handleUtterance(
+            transcript, unscored ? 1 : confidence, followsForcedCut: false, dictationTranscript: nil,
+            brainChangesWhenSpoken: nil, unscored: unscored, held: true, recheck: nil)
+    }
+
+    /// `parsed`'s commands as Whisper hears the same audio (`recheck`), when it's sure (`minCommandConfidence`) and hears
+    /// the same commands (kinds, and the keys, words or item they name, case aside); nil otherwise.
+    private func recheckCommand(
+        _ parsed: ParsedUtterance, _ recheck: (() async throws -> (text: String, confidence: Float))?
+    ) async throws -> ParsedUtterance? {
+        guard let recheck else { return nil }
+        let second = try await recheck()
+        guard second.confidence >= options.minCommandConfidence else { return nil }
+        let again = parser.parse(second.text, mode)
+        func same(_ a: VoiceCommand, _ b: VoiceCommand) -> Bool {
+            func fold(_ text: String?) -> String { TranscriptText.normalize(text ?? "") }
+            return a.kind == b.kind && fold(a.argument) == fold(b.argument) && fold(a.target?.name) == fold(b.target?.name)
+        }
+
+        guard again.commands.count == parsed.commands.count,
+              zip(again.commands, parsed.commands).allSatisfy({ same($0, $1) })
+        else { return nil }
+        return again
+    }
+
+    /// Listening that was paused when the hold-to-talk key went down is paused again, whatever the command did (the
+    /// microphone is off). Out of standby it's standby again unless the command started typing: one hold, one command.
+    /// A question the command asked is answered by holding the key again (or with the wake word).
+    private func restoreAfterHeld(_ before: InteractionMode) {
+        let back: Bool
+        switch before {
+        case .paused:
+            back = mode != .paused
+        case .standby:
+            back = mode == .command
+        case .command, .dictation:
+            back = false
+        }
+
+        if back {
+            mode = before
+            brainAddressed = false
+            lastCommandAt = nil
+        }
+    }
+
+    private func handleUtterance(
+        _ transcript: String,
+        _ confidence: Float,
+        followsForcedCut: Bool,
+        dictationTranscript: (() async throws -> String)?,
+        brainChangesWhenSpoken: Int?,
+        unscored: Bool,
+        held: Bool,
+        recheck: (() async throws -> (text: String, confidence: Float))?
+    ) async throws {
         if let spoken = brainChangesWhenSpoken, spoken != brainChanges {
             trace("speech from while the AI brain was busy: ignored")
             return
@@ -406,7 +540,7 @@ public final class InteractionController {
             return
         }
 
-        let parsed = parser.parse(transcript, mode)
+        var parsed = parser.parse(transcript, mode, addressed: held)
         if let dictationTranscript, mode == .dictation, parsed.isEmpty || parsed.dictationText != nil {
             // Not a command: what the English model heard may be empty or garbled (Hindi), so the second model's text.
             let text = TranscriptText.clean(try await dictationTranscript())
@@ -435,7 +569,8 @@ public final class InteractionController {
         // conversation in the 30 s awake window is never planned.
         let inFollowUp = mode == .command && options.brainFollowUpTimeout > 0
             && lastCommandAt.map { options.clock().timeIntervalSince($0) <= options.brainFollowUpTimeout } == true
-        let addressed = parsed.wokeUp || brainAddressed || inFollowUp || !options.wakeWordEnabled
+        let explicitly = held || parsed.wokeUp || brainAddressed
+        let addressed = explicitly || (!unscored && (inFollowUp || !options.wakeWordEnabled))
         brainAddressed = false
 
         if parsed.isEmpty {
@@ -448,13 +583,25 @@ public final class InteractionController {
             return
         }
 
-        if (!parsed.commands.isEmpty || parsed.isWakeOnly) && confidence < options.minCommandConfidence {
+        let unclear = !unscored && confidence < options.minCommandConfidence
+        if (!parsed.commands.isEmpty || parsed.isWakeOnly) && unclear {
             trace("low confidence command ignored")
             report(.warning, "Not sure I heard that right — ignored.", heard)
             return
         }
 
-        if parsed.wokeUp && mode != .dictation && confidence >= options.minCommandConfidence {
+        if unscored && !held && parsed.commands.contains(where: { $0.kind.isIrreversible }) {
+            // Heard without a confidence and not said with the key held: Whisper must hear the same command, surely.
+            guard let checked = try await recheckCommand(parsed, recheck) else {
+                trace("unscored command not confirmed by the recheck: ignored")
+                report(.warning, "Not sure I heard that right — ignored.", heard)
+                return
+            }
+
+            parsed = checked
+        }
+
+        if parsed.wokeUp && mode != .dictation && !unclear {
             onWake?()
         }
 
@@ -467,7 +614,7 @@ public final class InteractionController {
         }
 
         // While typing, only after the wake word: there "undo that" and "no, 6 pm" are the user's own text.
-        if mode != .dictation || parsed.wokeUp, try followUpCapture(transcript, heard) {
+        if mode != .dictation || parsed.wokeUp || held, try followUpCapture(transcript, heard) {
             return
         }
 
@@ -479,7 +626,7 @@ public final class InteractionController {
             }
 
             if brainTakes && addressed {
-                if confidence < options.minCommandConfidence {
+                if unclear {
                     // Unclear speech is never planned and acted on.
                     trace("low confidence request ignored")
                     report(.warning, "Not sure I heard that right — ignored.", heard)
@@ -548,6 +695,10 @@ public final class InteractionController {
                 }
 
                 let ok = try await execute(command, heard)
+                if lastTiming.outcome == .nothing {
+                    lastTiming = CommandTiming(outcome: .command)
+                }
+
                 let learned = parsed.fromLearnedPhrase ? " (learned phrase)" : ""
                 trace("command \(Self.name(of: command.kind)) \(ok ? "ok" : "failed")\(learned)")
                 if !ok {

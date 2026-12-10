@@ -54,6 +54,22 @@ public final class MacDesktop: JarvisDesktop, @unchecked Sendable {
     let automationAsks = KeySet()
     private let insertMethod: @Sendable () -> String
     private let logger: (@Sendable (String) -> Void)?
+    private let waitLock = NSLock()
+    private var waitLimit: TimeInterval?
+
+    /// Fast mode's longest wait to see a window appear (`fastWindowWait`): an app's after starting it, a new window,
+    /// or the browser's after opening a page. Past it the desktop goes on without the window, rather than checking for
+    /// up to 15, 4 or 8 seconds. Nil (the default) waits as long as it always has. Set before the first command.
+    public var windowWaitLimit: TimeInterval? {
+        get { waitLock.withLock { waitLimit } }
+        set { waitLock.withLock { waitLimit = newValue } }
+    }
+
+    /// Fast mode's `windowWaitLimit`.
+    public static let fastWindowWait: TimeInterval = 2
+
+    /// `seconds`, or `windowWaitLimit` when that's shorter.
+    func windowWait(_ seconds: TimeInterval) -> TimeInterval { min(seconds, windowWaitLimit ?? seconds) }
 
     /// The Mac itself.
     /// - Parameters:

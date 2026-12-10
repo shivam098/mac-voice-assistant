@@ -15,8 +15,10 @@ final class HelpPageTests: XCTestCase {
                 "Ask for anything: the AI brain (Settings › AI brain › Download, runs on this Mac)",
             ])
         XCTAssertEqual(
-            help.sections.map(\.lines.count), [8, 14, 9, 4, 5, 8],
-            "as many lines as Windows, and the Mac's rewriting of selected text and headphones' press")
+            help.sections.map(\.lines.count), [8, 14, 10, 4, 5, 8],
+            "as many lines as Windows, and the Mac's rewriting of selected text, headphones' press and hold-to-talk key")
+        let noHold = HelpModel(keys: KeyNames(holdToTalk: ""))
+        XCTAssertEqual(noHold.sections[2].lines.count, 9, "no hold-to-talk key: no line about it")
     }
 
     @MainActor
@@ -103,6 +105,8 @@ final class HelpPageTests: XCTestCase {
             "⌃⇧H → Hindi + English (typed in Roman letters); press again for English",
             "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
             "“Go up” (Finder)", "runs on this Mac",
+            "Hold Right Command, say a command and let go → it runs at once, without “Hey Jarvis” or a pause "
+                + "(Settings › Speed, where Fast makes the AI brain quicker too)",
         ] {
             XCTAssertTrue(fn.contains(mac), mac)
         }

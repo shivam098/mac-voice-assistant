@@ -411,4 +411,145 @@ final class WakeWordAndActionTests: XCTestCase {
             XCTAssertEqual(message, statuses.last?.message)
         }
     }
+
+    // MARK: Hold-to-talk
+
+    /// What's said while the hold-to-talk key is held runs without the wake word, even with an unsure transcript or
+    /// none of Whisper's confidence (Parakeet); then it's back to standby: one hold, one command, so nothing overheard
+    /// afterwards runs without the wake word.
+    func testAHeldCommandRunsWithoutTheWakeWord() async throws {
+        let woke = Recorder<Bool>()
+        controller.onWake = { woke.add(true) }
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        XCTAssertEqual(.standby, before)
+        XCTAssertEqual(.command, controller.mode, "listening for the command, so the pill shows it")
+        XCTAssertEqual(1, woke.all.count)
+
+        try await controller.handleHeldCommand("Open Notepad.", 0.1, unscored: true, before: before)
+        XCTAssertEqual(["open:Notepad"], desktop.actions)
+        XCTAssertEqual(CommandTiming(outcome: .command), controller.lastTiming)
+        XCTAssertEqual(.standby, controller.mode)
+        try await say("Open Chrome.")
+        XCTAssertEqual(["open:Notepad"], desktop.actions, "standby again: overheard speech runs nothing")
+
+        // Unsure Whisper is still ignored, as for any command.
+        desktop.actions.removeAll()
+        let again = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("Open Notepad.", 0.1, before: again)
+        XCTAssertEqual([], desktop.actions)
+        XCTAssertEqual(CommandTiming(outcome: .nothing), controller.lastTiming)
+    }
+
+    /// With listening paused, the key still works, and listening is paused again after; a tap (cancelled) changes
+    /// nothing.
+    func testAHeldCommandWhilePausedLeavesListeningPaused() async throws {
+        controller.setListening(false)
+        let tap = try XCTUnwrap(controller.beginHeldCommand())
+        XCTAssertTrue(controller.cancelHeldCommand(tap))
+        XCTAssertEqual(.paused, controller.mode)
+
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        XCTAssertEqual(.paused, before)
+        try await controller.handleHeldCommand("open chrome", 0.9, before: before)
+        XCTAssertEqual(["open:Google Chrome"], desktop.actions)
+        XCTAssertEqual(.paused, controller.mode)
+
+        // Even after a command that starts typing: the microphone is off.
+        let typing = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("start typing", 0.9, before: typing)
+        XCTAssertEqual(.paused, controller.mode)
+    }
+
+    /// A hold cancelled (a slow shortcut with the key, Esc) after the pill showed it goes back to standby, so nothing
+    /// overheard runs without the wake word.
+    func testACancelledHoldGoesBackToStandby() throws {
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        XCTAssertEqual(.command, controller.mode)
+        XCTAssertTrue(controller.cancelHeldCommand(before))
+        XCTAssertEqual(.standby, controller.mode)
+    }
+
+    /// While typing, a held command is a command, as if said after "Hey Jarvis": typing stops for a command that
+    /// leaves, and nothing is typed.
+    func testAHeldCommandWhileTypingIsACommandNotText() async throws {
+        try await say("Hey Jarvis, open Notepad")
+        try await say("start typing")
+        XCTAssertEqual(.dictation, controller.mode)
+        desktop.actions.removeAll()
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("open chrome", 0.9, before: before)
+        XCTAssertEqual(["open:Google Chrome"], desktop.actions)
+        XCTAssertFalse(desktop.actions.contains { $0.hasPrefix("type:") })
+    }
+
+    /// Parakeet's transcripts have no confidence: they aren't held to the gate, but a request reaches the AI brain only
+    /// when plainly addressed to Jarvis, never from the follow-up window.
+    func testUnscoredSpeechReachesTheBrainOnlyWhenAddressed() async throws {
+        let parser = CommandParser()
+        let desktop = ActionDesktop()
+        desktop.openResults["Notepad"] = Self.notepadWindow
+        let clock = self.clock
+        let controller = InteractionController(
+            desktop, AppCatalog([Self.notepadApp]), parser,
+            options: ControllerOptions(brainFollowUpTimeout: 10, clock: { clock.now }))
+        let brain = CountingBrain()
+        controller.brain = brain
+        controller.setListening(true)
+        try await controller.handleTranscript("Hey Jarvis, open Notepad", 0.9)
+        try await controller.handleTranscript("what's the weather like", 1, unscored: true)
+        XCTAssertEqual(0, brain.requests, "the follow-up window doesn't take unscored speech")
+        try await controller.handleTranscript("Hey Jarvis, what's the weather like", 1, unscored: true)
+        XCTAssertEqual(1, brain.requests)
+    }
+}
+
+extension WakeWordAndActionTests {
+    /// Parakeet's commands have no confidence: one that can't be taken back (here Enter, which sends) runs only when
+    /// Whisper, hearing the same audio again, is sure of the same command; others run at once, and a held one needs no
+    /// recheck.
+    func testAnUnscoredIrreversibleCommandRunsOnlyWhenWhisperAgrees() async throws {
+        try await controller.handleTranscript("Hey Jarvis, open Notepad", 0.9)
+        let asked = Counter()
+        func recheck(_ text: String, _ confidence: Float) -> () async throws -> (text: String, confidence: Float) {
+            { asked.value += 1; return (text, confidence) }
+        }
+
+        desktop.actions.removeAll()
+        try await controller.handleTranscript("press enter", 1, unscored: true)
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("press enter", 0.1))
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("press escape", 0.9))
+        XCTAssertEqual([], desktop.actions)
+        XCTAssertEqual("Not sure I heard that right — ignored.", statuses.last?.message)
+
+        try await controller.handleTranscript("press enter", 1, unscored: true, recheck: recheck("Press Enter.", 0.9))
+        XCTAssertEqual(["keys:Enter"], desktop.actions)
+        XCTAssertEqual(3, asked.value)
+
+        desktop.actions.removeAll()
+        try await controller.handleTranscript("open chrome", 1, unscored: true, recheck: recheck("x", 0))
+        XCTAssertEqual(["open:Google Chrome"], desktop.actions, "opening an app isn't rechecked")
+        XCTAssertEqual(3, asked.value)
+
+        desktop.actions.removeAll()
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("press enter", 1, unscored: true, before: before)
+        XCTAssertEqual(["keys:Enter"], desktop.actions, "the held key is the consent")
+    }
+}
+
+private final class Counter {
+    var value = 0
+}
+
+/// A brain that counts requests and answers with no steps.
+private final class CountingBrain: BrainModel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var availability: BrainAvailability { .ready }
+    var requests: Int { lock.withLock { count } }
+
+    func complete(_ messages: [ChatTurn]) async throws -> String {
+        lock.withLock { count += 1 }
+        return #"{"steps":[],"say":"Sunny."}"#
+    }
 }

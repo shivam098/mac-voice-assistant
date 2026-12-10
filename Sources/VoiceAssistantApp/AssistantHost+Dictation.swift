@@ -133,6 +133,14 @@ extension AssistantHost {
     ///   - onlyId: Stops only if this recording is still the one in progress (the time limit).
     func endCapture(cancel: Bool, onlyId: Int? = nil) async throws {
         guard capturing.value else { return }
+        if heldCommand.value != nil {
+            // The hold-to-talk key's recording, not a dictation: only ever cancelled from here (pausing).
+            if onlyId == nil {
+                try await endHeld(cancel: true, releasedAt: parts.clock())
+            }
+
+            return
+        }
         if let onlyId, onlyId != captureId.value {
             return
         }

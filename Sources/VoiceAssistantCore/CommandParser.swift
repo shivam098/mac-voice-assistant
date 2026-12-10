@@ -85,6 +85,21 @@ public enum CommandKind: Sendable {
     case rewrite
 }
 
+extension CommandKind {
+    /// Commands that send, delete, clear, close, confirm, click or press keys: a mishearing of one can't simply be
+    /// ignored. Heard without a confidence (Parakeet), they're checked again with Whisper before they run
+    /// (`InteractionController.handleTranscript`'s `recheck`).
+    public var isIrreversible: Bool {
+        switch self {
+        case .send, .clearBox, .deleteText, .replaceText, .scratchThat, .confirm, .choose, .click, .pressKeys, .rewrite,
+             .board:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 public enum WebBrowser: String, CaseIterable, Sendable {
     case brave = "Brave", chrome = "Chrome", edge = "Edge", firefox = "Firefox", safari = "Safari"
 }
@@ -375,7 +390,9 @@ public final class CommandParser {
 
     /// Parses one complete, pause-delimited utterance. Commands must match the whole utterance (after polite padding
     /// is removed), so "please send me the logs" is dictation while "Send." is a command.
-    public func parse(_ transcript: String?, _ mode: InteractionMode) -> ParsedUtterance {
+    /// - Parameter addressed: Said to Jarvis without the wake word (the hold-to-talk key was held): read as if it
+    ///   started with the wake word or the command prefix, so it's a command in standby and while typing too.
+    public func parse(_ transcript: String?, _ mode: InteractionMode, addressed: Bool = false) -> ParsedUtterance {
         let cleaned = TranscriptText.clean(transcript)
         var normalized = TranscriptText.normalize(cleaned)
         if normalized.isEmpty || mode == .paused {
@@ -384,13 +401,13 @@ public final class CommandParser {
 
         let normalizedBefore = normalized
         let woke = tryStripWakeWord(&normalized)
-        let prefixed = woke || tryStripPrefix(&normalized)
+        let prefixed = woke || tryStripPrefix(&normalized) || addressed
 
         // The idea board keeps the note's own capitals and punctuation, so it reads the transcript as said.
         let spoken = Self.dropLeadingWords(cleaned, Self.wordCount(normalizedBefore) - Self.wordCount(normalized))
 
         switch mode {
-        case .standby where !woke:
+        case .standby where !woke && !addressed:
             return .empty
 
         case .dictation:

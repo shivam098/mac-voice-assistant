@@ -148,6 +148,14 @@ GitHub Actions the 6 Accessibility tests skip too.
    JARVIS_REAL_BRAIN=1 JARVIS_REAL_BRAIN_REPORT="$HOME/board-brain.md" swift test --filter BoardBrainRealModelTests
    ```
 
+6. **The AI brain's latency with the real model** (`BrainLatencyRealModelTests`, the same variables) times a launch
+   (load and warm-up), plans, a Live Avatar chat, a Fast mode plan and a second launch that restores the saved prompt
+   cache, with the server's token counts (how much of each prompt was cached):
+
+   ```sh
+   JARVIS_REAL_BRAIN=1 JARVIS_REAL_BRAIN_REPORT="$HOME/brain-latency.md" swift test --filter BrainLatencyRealModelTests
+   ```
+
 Anything that fails here but passes on CI is a finding: write it down (section 6).
 
 ## 4. Install and set up the app

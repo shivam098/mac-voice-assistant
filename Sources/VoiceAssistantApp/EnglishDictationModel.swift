@@ -53,3 +53,37 @@ public enum EnglishDictationModel: CaseIterable, Sendable {
         return "\(Int((Double(spec.bytes) / 1_000_000).rounded())) MB"
     }
 }
+
+/// How voice commands are heard (`AppSettings.commandRecognition`): Whisper small.en, which gives each transcript a
+/// confidence (the default), or the fast English model, Parakeet 110M (English dictation's Standard model, loaded once
+/// for both), which hears a short command in a fraction of the time but gives no confidence. The wake word is always
+/// checked with Whisper, and so are commands while dictation is in Hindi + English.
+public enum CommandRecognition: CaseIterable, Sendable {
+    case whisper
+    case fastEnglish
+
+    /// Its name in settings.json ("Whisper" or "FastEnglish").
+    public var settingsName: String {
+        switch self {
+        case .whisper: return "Whisper"
+        case .fastEnglish: return "FastEnglish"
+        }
+    }
+
+    /// What Settings calls it.
+    public var label: String {
+        switch self {
+        case .whisper: return "Whisper"
+        case .fastEnglish: return "Fast English model"
+        }
+    }
+
+    /// A settings.json value, in any case and with spaces around it.
+    public static func parse(_ name: String) -> CommandRecognition? {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        return allCases.first { $0.settingsName.caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
+
+    /// The model it uses besides Whisper: Parakeet 110M.
+    public static let fastModel = EnglishDictationModel.standard
+}

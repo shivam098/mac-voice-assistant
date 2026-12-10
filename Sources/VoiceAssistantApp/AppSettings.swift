@@ -10,9 +10,9 @@ import VoiceAssistantMac
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
 /// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
-/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel`, `quickCaptureHotkey`, `headphonePress` and
-/// `listenWith`, which Windows ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the
-/// same.
+/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel`, `quickCaptureHotkey`, the weekly review's reminder,
+/// `headphonePress` and `listenWith`, and Speed's `speed`, `holdToTalkKey` and `commandRecognition`, which Windows
+/// ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -210,6 +210,22 @@ public struct AppSettings: Equatable, Sendable {
     /// the lid closed). The Mac's default input and output never change. Mac only.
     public var listenWith = MicrophoneSource.selectedInput
 
+    // Settings › Speed.
+
+    /// "Accurate" (how Jarvis has always worked) or "Fast": the AI brain plans once from a shorter screen description
+    /// with the standard model, waits less for windows, and says when it can't rather than handing over to slower
+    /// helpers (`AssistantSpeed`). Mac only.
+    public var speed = AssistantSpeed.accurate
+
+    /// The key to hold while saying a command, which runs when it's let go (`HoldToTalkKeys`): "RightCommand",
+    /// "RightShift", "RightControl", or "Off". Right Command for a new install (the settings.json it creates says so);
+    /// a settings.json without the key, from an earlier version or Windows, means Off, so an update never turns it on
+    /// (null keeps the file's default, Off, too). Mac only.
+    public var holdToTalkKey = HoldToTalkKeys.HoldKey.rightCommand
+
+    /// How voice commands are heard: "Whisper", or "FastEnglish" for Parakeet 110M (`CommandRecognition`). Mac only.
+    public var commandRecognition = CommandRecognition.whisper
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -328,21 +344,30 @@ extension AppSettings {
 
     /// Reads settings.json at `path` (`LoadOrCreate`). A file that can't be read gives the defaults and is left alone,
     /// so a mistake in it is never replaced; the log has a warning. A missing file, or one that holds `null`, gets the
-    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it.
+    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it. Hold-to-talk is on only in a
+    /// new install, the file created here: a file that exists (unreadable, or `null`) is an existing user's, so it's
+    /// off, as in a file without the key.
     public static func loadOrCreate(from path: String) -> AppSettings {
         let file: AppSettings??
         do {
             file = try read(path)
         } catch {
             Log.warn("settings unreadable, using defaults: \(logKind(error))")
-            return AppSettings()
+            var defaults = AppSettings()
+            defaults.holdToTalkKey = .off
+            return defaults
         }
 
         if case .some(.some(let settings)) = file {
             return settings
         }
 
-        let settings = AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // The file holds null.
+            settings.holdToTalkKey = .off
+        }
+
         do {
             try settings.save(to: path)
         } catch {
@@ -369,7 +394,13 @@ extension AppSettings {
             return settings
         }
 
-        return AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // A file holding null is an existing user's: hold-to-talk stays off, as in `loadOrCreate`.
+            settings.holdToTalkKey = .off
+        }
+
+        return settings
     }
 
     /// Writes every setting to `path` through a temporary file (`Save`), as Windows writes them, with "\n" line ends
@@ -399,6 +430,9 @@ extension AppSettings {
             settings = nil
         case .objectStart:
             var loaded = AppSettings()
+
+            // A file from before hold-to-talk (or Windows') doesn't turn it on: only a new install's file does.
+            loaded.holdToTalkKey = .off
             while case .name(let name) = try reader.nextMember() {
                 let key = try reader.readable(name)
                 if let field = fieldsByKey[DotNet.ordinal(key)] {
@@ -523,6 +557,17 @@ extension AppSettings {
                mistake: "The headphone press must be \"PlayPause\" or \"MuteMicrophone\"."),
         choice("listenWith", \.listenWith, MicrophoneSource.parse, \.settingsName,
                mistake: "The microphone to listen with must be \"SelectedInput\" or \"BuiltIn\"."),
+        // Settings › Speed.
+        choice(
+            "speed", \.speed, AssistantSpeed.parse, \.settingsName,
+            mistake: "The speed must be \"Accurate\" or \"Fast\"."),
+        choice(
+            "holdToTalkKey", \.holdToTalkKey, HoldToTalkKeys.HoldKey.parse, \.settingsName,
+            mistake: "The hold-to-talk key must be \"RightCommand\", \"RightShift\", \"RightControl\" or \"Off\".",
+            whenNull: .off),
+        choice(
+            "commandRecognition", \.commandRecognition, CommandRecognition.parse, \.settingsName,
+            mistake: "Command recognition must be \"Whisper\" or \"FastEnglish\"."),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -611,10 +656,11 @@ extension AppSettings {
         })
     }
 
-    /// One of a few names, case aside (an enum as settings.json writes it); null keeps the default.
+    /// One of a few names, in any case and with spaces around it (an enum as settings.json writes it); null keeps the
+    /// default (or `whenNull`), and anything else is a mistake, as a value of the wrong kind is in every other setting.
     private static func choice<Value>(
         _ key: String, _ path: WritableKeyPath<AppSettings, Value>, _ parse: @escaping (String) -> Value?,
-        _ name: KeyPath<Value, String>, mistake: String
+        _ name: KeyPath<Value, String>, mistake: String, whenNull: Value? = nil
     ) -> Field {
         Field(key: key, read: { settings, reader in
             switch try reader.value() {
@@ -622,7 +668,7 @@ extension AppSettings {
                 guard let value = try parse(DotNet.trim(reader.readable(text))) else { throw reader.mistake(mistake) }
                 settings[keyPath: path] = value
             case .null:
-                settings[keyPath: path] = Self.defaults[keyPath: path]
+                settings[keyPath: path] = whenNull ?? Self.defaults[keyPath: path]
             default:
                 throw reader.mistake(cannotConvert("System.String"))
             }

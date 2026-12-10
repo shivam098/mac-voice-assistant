@@ -202,6 +202,39 @@ This page records the Mac decisions made since, the shape of the code, and the o
   devices are averaged to mono, as `AudioCapture` does). With the lid
   closed (IOKit's AppleClamshellState) or no built-in microphone it uses the default input and says so, and it
   watches the devices, the default input and the lid to switch back. The Mac's default input and output never change.
+- **Hold-to-talk** (`holdToTalkKey`: Right Command in a new install's settings.json; Off in a file from before it, so
+  an update never turns it on; Right Shift, Right Control or Off): hold the key, say a
+  command, let go, and it runs as a command addressed to Jarvis, with no wake word and no wait for the segmenter's
+  pause; the recording is transcribed as the key goes up. Right Command because nothing in the app uses it (the
+  dictation key is Fn or Right Option, the hotkeys ⌃⇧ chords) and every Mac keyboard has it; held with another key
+  or a click it's the usual ⌘ shortcut. `HoldToTalkKeys` reads the keys from an event tap of its own
+  (`HoldToTalkTap`, ThumbFreeMac's `HotkeyTap.SystemTap`), as `FnTapKeys` does the dictation key's: recording starts
+  as the key goes down, so the first words aren't lost; another key, a click or Esc cancels it (a shortcut), as does a
+  press under 0.3 s (a tap); with Secure Input on (a password box hides the other keys of a shortcut), a press never
+  starts and a hold is cancelled at key-up, as `FnTapKeys` does. Until the hold is confirmed (0.3 s, no other key)
+  nothing changes: a paused microphone isn't started, and with listening on the segmenter carries on as ever while the
+  audio is also kept for the command. Once confirmed, the pill shows "Listening, release to send" (an activity, as
+  "Listening…" is for dictation), the microphone starts if it was paused, and the half-heard phrase is dropped. A hold
+  recording past 17 s (15 s heard, plus a margin: its key-up may have been lost) is stopped and thrown away, the keys
+  forget the press, and the pill says so. The recording is the dictation's (`capturing`), so the wake word isn't
+  listened for meanwhile, Live Avatar's dictation gate covers it, and it works while listening is paused (paused
+  again after) and during a Live Avatar session. One hold is one command: out of standby it's straight back to
+  standby after it (unless the command started typing), so nothing overheard runs without the wake word, and the
+  result stays in the pill and the notch's glass for its usual 6 seconds. While typing, a held command is read as if said after "Hey Jarvis".
+- **Command recognition** (`commandRecognition`): Whisper (default), or the fast English model, Parakeet 110M
+  (English dictation's Standard model, loaded once for both). It hears held commands and commands in the window after
+  "Hey Jarvis"; the wake word, speech while typing, and commands while dictation is in Hindi + English stay on
+  Whisper. Parakeet gives no token probabilities, so instead of the confidence gate an unscored transcript must match
+  the command grammar to run as a fixed command, and reaches the AI brain only when plainly addressed (the wake word
+  in the same breath, "Hey Jarvis" alone just before, or the held key), never from the follow-up window. A command
+  that can't be taken back (`CommandKind.isIrreversible`: send, clear, delete, replace, scratch that, "yes", a
+  numbered choice, a click, a key press such as "close tab", a rewrite, the board) outside a hold runs only once
+  Whisper, hearing the same audio again, is sure of the same command (its confidence gate, and the same kind and
+  argument); otherwise it's ignored as unclear. That re-check rather than requiring the wake word: it keeps Accurate's
+  own gate for exactly these commands, two models must agree, so a mishearing doesn't run, and the awake window still
+  works for them (it costs Whisper's 0.1 to 0.2 s, only then).
+- **Timings**: one line per command, never words: `timing: speed=fast via=hold asr=parakeet end→text=…ms
+  text→plan=…ms →done=…ms total=…ms` (`via=voice` adds the segmenter's `pause`).
 
 ## The Mac desktop layer
 
@@ -292,6 +325,21 @@ The porting guide's capability map is the plan. These are the points it leaves o
     can't be read.
   - A Mac version of the prompt and the key rules is measured with the brain's test requests in phase 5.
 - Apple silicon first. Whether 8 GB Macs and Intel Macs run it usefully is measured before it's offered there.
+- **The prompt cache.** Every plan's prompt starts with exactly the same turns, the system prompt and the four
+  examples (`BrainPrompt.messages`); the screen and the request come last, so llama-server's prompt cache (one slot,
+  `cache_prompt`) reads only them. The warm-up sends that prefix with a one-token reply; the server is started with
+  `--slot-save-path brain/prompt-cache`, the warm-up saves the slot there, and the next start restores it (about 10
+  ms, rather than 0.7 to 4 s of reading the prefix while the app starts). The file is named for the model, its size,
+  llama.cpp's build and the prompt, so any change makes a new one. The warm-up then puts Live Avatar's chat
+  instructions in the cache too (llama-server keeps both in memory). Measured with `BrainLatencyRealModelTests`
+  (`JARVIS_REAL_BRAIN=1`).
+- **Fast mode** (Settings › Speed, `AssistantSpeed`): the standard model (Qwen3 4B) even when Large is chosen, decided
+  when the brain is made at launch (settings apply at a restart, so a model is never swapped mid-use), unless only
+  Large is on the Mac or a model file is chosen in settings.json; a shorter screen (`ScreenSummary.Limits.fast`: four
+  windows, the front one's items, ten at most, the menu bar only when the request names a menu); plans of at most
+  160 tokens, with thinking off as always, and no second plan after a window opens; a 20-second plan limit; window
+  waits capped at 2 seconds (`MacDesktop.windowWaitLimit`); and no hand-off of a failed avatar action to Copilot CLI:
+  it says it couldn't, with a hint to switch to Accurate. Accurate is unchanged.
 
 ## Permissions
 
