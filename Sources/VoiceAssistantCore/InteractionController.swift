@@ -431,13 +431,13 @@ public final class InteractionController {
         return before
     }
 
-    /// The hold-to-talk key was let go (or Esc pressed) before a command: back to the mode `before`, if listening was
-    /// paused (the microphone is off then) or nothing changed it since. False if another call was still running.
+    /// The hold-to-talk key was let go (or Esc pressed) without a command: back to the mode `before`, paused or
+    /// standby, so nothing overheard runs as a command without the wake word. False if another call was still running.
     @discardableResult
     public func cancelHeldCommand(_ before: InteractionMode) -> Bool {
         guard beginCall("cancelHeldCommand") else { return false }
         defer { calls.leave() }
-        restoreAfterHeld(before)
+        restoreAfterHeld(before, cancelled: true)
         return true
     }
 
@@ -453,7 +453,7 @@ public final class InteractionController {
         guard beginCall("handleHeldCommand") else { throw ControllerBusy(call: "handleHeldCommand") }
         defer { calls.leave() }
         lastTiming = CommandTiming(outcome: .nothing)
-        defer { restoreAfterHeld(before) }
+        defer { restoreAfterHeld(before, cancelled: false) }
         if mode == .paused {
             // Paused since the key went down (the microphone was turned off): nothing to run.
             return
@@ -464,11 +464,22 @@ public final class InteractionController {
             brainChangesWhenSpoken: nil, unscored: unscored, held: true)
     }
 
-    /// Listening that was paused when the hold-to-talk key went down is paused again, unless a question waits for its
-    /// answer.
-    private func restoreAfterHeld(_ before: InteractionMode) {
-        if before == .paused && mode == .command && !isAwaitingAnswer {
-            mode = .paused
+    /// Listening that was paused when the hold-to-talk key went down is paused again, whatever the command did (the
+    /// microphone is off: a question it asked is answered with the key again). A hold `cancelled` out of standby goes
+    /// back to standby.
+    private func restoreAfterHeld(_ before: InteractionMode, cancelled: Bool) {
+        let back: Bool
+        switch before {
+        case .paused:
+            back = mode != .paused
+        case .standby:
+            back = cancelled && mode == .command && !isAwaitingAnswer
+        case .command, .dictation:
+            back = false
+        }
+
+        if back {
+            mode = before
             brainAddressed = false
             lastCommandAt = nil
         }

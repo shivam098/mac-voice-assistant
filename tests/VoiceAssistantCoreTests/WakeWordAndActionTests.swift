@@ -451,6 +451,20 @@ final class WakeWordAndActionTests: XCTestCase {
         try await controller.handleHeldCommand("open chrome", 0.9, before: before)
         XCTAssertEqual(["open:Google Chrome"], desktop.actions)
         XCTAssertEqual(.paused, controller.mode)
+
+        // Even after a command that starts typing: the microphone is off.
+        let typing = try XCTUnwrap(controller.beginHeldCommand())
+        try await controller.handleHeldCommand("start typing", 0.9, before: typing)
+        XCTAssertEqual(.paused, controller.mode)
+    }
+
+    /// A hold cancelled (a slow shortcut with the key, Esc) after the pill showed it goes back to standby, so nothing
+    /// overheard runs without the wake word.
+    func testACancelledHoldGoesBackToStandby() throws {
+        let before = try XCTUnwrap(controller.beginHeldCommand())
+        XCTAssertEqual(.command, controller.mode)
+        XCTAssertTrue(controller.cancelHeldCommand(before))
+        XCTAssertEqual(.standby, controller.mode)
     }
 
     /// While typing, a held command is a command, as if said after "Hey Jarvis": typing stops for a command that
