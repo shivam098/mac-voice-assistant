@@ -67,7 +67,8 @@ lipo -create \
   "$(swift build --build-system native -c release --arch arm64 --show-bin-path)/$executable" \
   "$(swift build --build-system native -c release --arch x86_64 --show-bin-path)/$executable" \
   -output "$binary"
-lipo "$binary" -verify_arch arm64 x86_64
+# One architecture per check: newer lipo takes exactly one after -verify_arch.
+for arch in arm64 x86_64; do lipo "$binary" -verify_arch "$arch"; done
 echo "Architectures: $(lipo -archs "$binary")"
 
 # The bundle identifier is the app's own (VoiceAssistantApp.bundleIdentifier), which ThumbFree for Mac looks for.
