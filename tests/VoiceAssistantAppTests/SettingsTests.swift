@@ -390,10 +390,18 @@ final class SettingsTests: XCTestCase {
         let path = folder.file("settings.json")
         TestFiles.write(path, "null")
 
-        XCTAssertEqual(try AppSettings.loadForEdit(from: path), AppSettings())
+        XCTAssertEqual(try AppSettings.loadForEdit(from: path), Self.existingUsersDefaults)
         XCTAssertEqual(TestFiles.text(path), "null")
-        XCTAssertEqual(AppSettings.loadOrCreate(from: path), AppSettings())
-        XCTAssertEqual(TestFiles.text(path), try AppSettings().fileText())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path), Self.existingUsersDefaults)
+        XCTAssertEqual(TestFiles.text(path), try Self.existingUsersDefaults.fileText())
+    }
+
+    /// The defaults for a settings.json that exists but gives none (unreadable, or `null`): an existing user's, so
+    /// hold-to-talk stays off; only a new install, whose file is created, gets Right Command.
+    static var existingUsersDefaults: AppSettings {
+        var settings = AppSettings()
+        settings.holdToTalkKey = .off
+        return settings
     }
 
     func testAFileThatCantBeReadGivesTheDefaultsAndIsLeftAlone() throws {
@@ -408,7 +416,9 @@ final class SettingsTests: XCTestCase {
         let file = "{\n  \"threads\": 4,\n  \"hotkey\": Ctrl+Alt+Space\n}"
         TestFiles.write(path, file)
 
-        XCTAssertEqual(AppSettings.loadOrCreate(from: path), AppSettings())
+        let loaded = AppSettings.loadOrCreate(from: path)
+        XCTAssertEqual(loaded, Self.existingUsersDefaults)
+        XCTAssertEqual(loaded.holdToTalkKey, .off, "a broken file never turns hold-to-talk on")
         XCTAssertEqual(TestFiles.text(path), file)
         let warning = "WARN settings unreadable, using defaults: JSON mistake near line 3"
         XCTAssertEqual(TestFiles.lastLogLine(folder.file("logs")), warning)

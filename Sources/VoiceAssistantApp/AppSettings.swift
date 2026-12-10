@@ -334,21 +334,30 @@ extension AppSettings {
 
     /// Reads settings.json at `path` (`LoadOrCreate`). A file that can't be read gives the defaults and is left alone,
     /// so a mistake in it is never replaced; the log has a warning. A missing file, or one that holds `null`, gets the
-    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it.
+    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it. Hold-to-talk is on only in a
+    /// new install, the file created here: a file that exists (unreadable, or `null`) is an existing user's, so it's
+    /// off, as in a file without the key.
     public static func loadOrCreate(from path: String) -> AppSettings {
         let file: AppSettings??
         do {
             file = try read(path)
         } catch {
             Log.warn("settings unreadable, using defaults: \(logKind(error))")
-            return AppSettings()
+            var defaults = AppSettings()
+            defaults.holdToTalkKey = .off
+            return defaults
         }
 
         if case .some(.some(let settings)) = file {
             return settings
         }
 
-        let settings = AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // The file holds null.
+            settings.holdToTalkKey = .off
+        }
+
         do {
             try settings.save(to: path)
         } catch {
@@ -375,7 +384,13 @@ extension AppSettings {
             return settings
         }
 
-        return AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // A file holding null is an existing user's: hold-to-talk stays off, as in `loadOrCreate`.
+            settings.holdToTalkKey = .off
+        }
+
+        return settings
     }
 
     /// Writes every setting to `path` through a temporary file (`Save`), as Windows writes them, with "\n" line ends
