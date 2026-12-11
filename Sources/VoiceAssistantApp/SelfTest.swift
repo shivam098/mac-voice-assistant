@@ -186,7 +186,11 @@ public enum SelfTest {
             platform.showBadges?(badges)
         }
         host.highlight.subscribe { rect in platform.flash?(rect) }
-        host.pointer.subscribe { cue in output.add(pointerLine(cue)) }
+        host.pointer.subscribe { cue in
+            if let line = pointerLine(cue) {
+                output.add(line)
+            }
+        }
         host.steps.subscribe { checklist in
             if checklist.finished {
                 output.add(stepsLine(checklist))
@@ -441,8 +445,11 @@ public enum SelfTest {
 
     /// Where the pointer went and what its caption said, names left out: "   pointer: Click “…”", or with
     /// "(show)" when it only pointed.
-    static func pointerLine(_ cue: PointerCue) -> String {
-        "   pointer\(cue.intent == .show ? " (show)" : ""): \(redact(cue.caption))"
+    /// Nil for a pointer that follows keys to the focus: it comes when the focus has moved, before the status or
+    /// after, so it's left out and the output doesn't depend on timing.
+    static func pointerLine(_ cue: PointerCue) -> String? {
+        guard !cue.followsFocus else { return nil }
+        return "   pointer\(cue.intent == .show ? " (show)" : ""): \(redact(cue.caption))"
     }
 
     /// A finished task's steps and how each went, names left out: "   steps: ✓ Open “…” · ✕ Click “…”".

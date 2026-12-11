@@ -662,8 +662,9 @@ public final class AssistantHost: @unchecked Sendable {
                     }
                     avatarAwaiting.value = controller.isAwaitingAnswer
                 }
-            } onCancel: { [actions] in
+            } onCancel: { [actions, controller] in
                 cancelled.value = true
+                controller.dropFocusPointer()
                 actions.cancel()
             }
         } catch {
@@ -782,6 +783,8 @@ public final class AssistantHost: @unchecked Sendable {
 
     /// Esc while the AI brain plans or acts: stops it. Listening carries on.
     public func cancelBrainAction() {
+        // A pointer still following keys to the focus doesn't come after Esc.
+        controller.dropFocusPointer()
         if controller.isBrainRunning {
             Log.info("brain: stopped with Esc")
             actions.cancel()
@@ -883,6 +886,7 @@ public final class AssistantHost: @unchecked Sendable {
         pauseSerial.update { $0 += 1 }
         pausePending.value = true
         generation.update { $0 += 1 }
+        controller.dropFocusPointer()
         actions.cancel()
     }
 

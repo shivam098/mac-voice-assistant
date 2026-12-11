@@ -29,6 +29,21 @@ private final class CueDesktop: JarvisDesktop {
     private var delay: TimeInterval?
     private var movesAt: TimeInterval?
     private var movesTo: ScreenRect?
+    private var slow: TimeInterval = 0
+    private var reads = 0
+
+    /// How long each read of the focus after the first takes (Accessibility waiting on the app).
+    var slowReads: TimeInterval {
+        get { lock.withLock { slow } }
+        set { lock.withLock { slow = newValue } }
+    }
+
+    /// How long listing what can be clicked takes.
+    var listDelay: TimeInterval = 0
+
+    /// What `prepareTextTarget` says: whether the focus takes text, or that the task was cancelled.
+    var focusIsEditable: Bool? = true
+    var prepareThrows = false
 
     /// What happened, in order; the pointer's cues come from another task after keys.
     var log: [String] { lock.withLock { entries } }
@@ -47,7 +62,16 @@ private final class CueDesktop: JarvisDesktop {
     }
 
     func focusedFrame() -> ScreenRect? {
-        lock.withLock {
+        let wait: TimeInterval = lock.withLock {
+            reads += 1
+            return reads > 1 ? slow : 0
+        }
+
+        if wait > 0 {
+            Thread.sleep(forTimeInterval: wait)
+        }
+
+        return lock.withLock {
             if let at = movesAt, ProcessInfo.processInfo.systemUptime >= at {
                 focusedRect = movesTo
                 movesAt = nil
@@ -73,7 +97,11 @@ private final class CueDesktop: JarvisDesktop {
 
     func prepareTextTarget(_ window: WindowInfo, profile: AppEntry?) async throws -> TextTargetResult {
         moveFocusNow()
-        return TextTargetResult(success: true, message: "", hasTrailingText: false, focusIsEditable: true)
+        if prepareThrows {
+            throw CancellationError()
+        }
+
+        return TextTargetResult(success: true, message: "", hasTrailingText: false, focusIsEditable: focusIsEditable)
     }
 
     func focusSearchBox(_ window: WindowInfo) async throws -> TextTargetResult {
@@ -106,7 +134,13 @@ private final class CueDesktop: JarvisDesktop {
 
     func windowRect(_ window: WindowInfo) -> ScreenRect? { ScreenRect(x: 0, y: 0, width: 1000, height: 700) }
 
-    func listClickable(_ window: WindowInfo) async throws -> [UiElement] { clickable[window.handle] ?? [] }
+    func listClickable(_ window: WindowInfo) async throws -> [UiElement] {
+        if listDelay > 0 {
+            try await Task.sleep(nanoseconds: UInt64(listDelay * 1_000_000_000))
+        }
+
+        return clickable[window.handle] ?? []
+    }
 
     func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] { window.handle == mail.handle ? menus : [] }
 
@@ -293,7 +327,8 @@ final class PointerCueTests: XCTestCase {
         try await say("Go to the address bar.")
         XCTAssertEqual(statuses.last?.kind, .success)
         let shown = try await cuesAfterKeys()
-        XCTAssertEqual(shown, [PointerCue(rect: addressBar, caption: "Go to the address bar", intent: .act)])
+        XCTAssertEqual(
+            shown, [PointerCue(rect: addressBar, caption: "Go to the address bar", intent: .act, followsFocus: true)])
         XCTAssertEqual(desktop.log, ["keys:Cmd+L", "cue:Go to the address bar"], "the keys first, then the pointer")
     }
 
@@ -316,7 +351,9 @@ final class PointerCueTests: XCTestCase {
         desktop.focus(page, keysMoveItTo: addressBar)
         try await say("Scroll down.")
         try await say("Close the tab.")
-        // The focus went nowhere, moved onto the whole page, or moved too late.
+        // The focus didn't move, went nowhere, moved onto the whole page, or moved too late.
+        desktop.focus(addressBar, keysMoveItTo: addressBar)
+        try await say("New tab.")
         desktop.focus(addressBar, keysMoveItTo: ScreenRect(x: 0, y: 0, width: 990, height: 690))
         try await say("New tab.")
         desktop.focus(page, keysMoveItTo: addressBar, after: 0.5)
@@ -325,7 +362,7 @@ final class PointerCueTests: XCTestCase {
         try await say("Go to the address bar.")
         try await Task.sleep(nanoseconds: 700_000_000)
         XCTAssertEqual(cues.all, [])
-        XCTAssertEqual(desktop.log.filter { $0.hasPrefix("keys:") }.count, 5)
+        XCTAssertEqual(desktop.log.filter { $0.hasPrefix("keys:") }.count, 6)
     }
 
     func testAFocusThatWasThereAlreadyIsPointedAtOnceTheWaitIsOver() async throws {
@@ -339,21 +376,76 @@ final class PointerCueTests: XCTestCase {
     }
 
     func testStartTypingPointsAtTheBoxTheAppFocused() async throws {
-        desktop.focus(page, keysMoveItTo: subject.rect)
+        // As an app does, a moment after it's asked.
+        desktop.focus(page, keysMoveItTo: subject.rect, after: 0.03)
         try await say("Start typing.")
         XCTAssertEqual(controller.mode, .dictation)
         let shown = try await cuesAfterKeys()
-        XCTAssertEqual(shown, [PointerCue(rect: subject.rect, caption: "Type here", intent: .act)])
+        XCTAssertEqual(shown, [PointerCue(rect: subject.rect, caption: "Type here", intent: .act, followsFocus: true)])
     }
 
     func testTheBrainsFindKeysGetThePointerToo() async throws {
         controller = makeController(brain: true)
-        desktop.focus(page, keysMoveItTo: ScreenRect(x: 600, y: 60, width: 220, height: 24))
+        desktop.focus(page, keysMoveItTo: ScreenRect(x: 600, y: 60, width: 220, height: 24), after: 0.03)
         brain.enqueue(planReply("", [("press", "Ctrl+F", "")]))
         try await say("Find something on this page.")
         XCTAssertEqual(desktop.log.first, "keys:Ctrl+F")
         let shown = try await cuesAfterKeys()
         XCTAssertEqual(shown.map(\.caption), ["Find"])
+    }
+
+    /// A read of the focus can take a while: a follow that ended meanwhile (the next step clicked) sends nothing, so
+    /// the pointer never jumps back from the click to where the keys went.
+    func testAFollowEndedDuringASlowReadSendsNothing() async throws {
+        controller = makeController(brain: true)
+        desktop.slowReads = 0.15
+        desktop.listDelay = 0.08
+        desktop.focus(page, keysMoveItTo: addressBar)
+        brain.enqueue(planReply("", [("press", "Tab", ""), ("click", "Cancel", "")]))
+        try await say("Tab to the next field, then cancel.")
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(desktop.log, ["keys:Tab", "cue:Click “Cancel”", "click:2"])
+        XCTAssertEqual(cues.all.map(\.caption), ["Click “Cancel”"])
+    }
+
+    func testACancelledStartTypingPointsNowhere() async throws {
+        desktop.focus(page, keysMoveItTo: subject.rect)
+        desktop.prepareThrows = true
+        do {
+            try await say("Start typing.")
+            XCTFail("the cancellation goes through")
+        } catch is CancellationError {}
+
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(cues.all, [])
+    }
+
+    func testEscAfterKeysDropsTheirPointer() async throws {
+        desktop.foreground = browser
+        desktop.focus(page, keysMoveItTo: addressBar, after: 0.1)
+        try await say("New tab.")
+        controller.dropFocusPointer()
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(cues.all, [])
+    }
+
+    /// When nothing took the focus to type, "start typing" picks the box itself (and points at it then) or asks
+    /// which: the old focus, unchanged, is never pointed at as "Type here".
+    func testStartTypingWithoutATextFocusPointsOnlyAtTheBoxItPicks() async throws {
+        desktop.foreground = browser
+        desktop.focusIsEditable = false
+        desktop.focus(addressBar, keysMoveItTo: addressBar)
+        desktop.boxes[browser.handle] = [subject]
+        try await say("Start typing.")
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(cues.all.map(\.caption), ["Type in “Subject”"])
+
+        try await say("Stop typing.")
+        desktop.boxes[browser.handle] = [subject, UiElement(id: 8, name: "Body", role: .textBox, rect: box(100, 220, 600, 200))]
+        try await say("Start typing.")
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(cues.all.map(\.caption), ["Type in “Subject”"], "“Which box?” points nowhere")
+        XCTAssertEqual(statuses.last?.message, "Which box? Say the number.")
     }
 
     func testAClickRightAfterKeysReplacesTheirPointer() async throws {

@@ -101,7 +101,7 @@ leaves what it did, and once more whole at the end.
 | `> <line>` | A script line, as it starts. |
 | `   [<Mode>] <Kind>: <message>` | A status line from the assistant: `[Command] Success: Typed.` |
 | `   choices shown: <n> at <x>,<y> <w>x<h>; …` | Number badges on the screen, never what they label. |
-| `   pointer: Click “…”`, `   pointer (show): …` | Where the pointer went before an action, or (show) only pointed; the caption without names. |
+| `   pointer: Click “…”`, `   pointer (show): …` | Where the pointer went before an action, or (show) only pointed; the caption without names. A pointer that follows keys to the focus ("go to the address bar") isn't recorded: when it comes depends on timing. |
 | `   steps: ✓ Open “…” · ✕ Click “…” · ○ …` | A task with several steps once it ended: ✓ done, ✕ failed, ? waiting for an answer, ○ not run. |
 | `   foreground: <bundle identifier>` | `fg`. |
 | `   focused: <role> len=<n> hash=<hex>` | `read` (below). |

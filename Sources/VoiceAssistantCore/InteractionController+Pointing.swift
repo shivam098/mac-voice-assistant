@@ -10,6 +10,7 @@ extension InteractionController {
     /// Shows where Jarvis is about to act, then waits `pointerLead` so the pointer is there as it acts.
     func pointBeforeActing(_ rect: ScreenRect, _ caption: String) async throws {
         guard !rect.isEmpty, let onPointer else { return }
+        // Bumps the generation under its lock: a follow's cue already sent comes before this one, none after.
         stopFollowingFocus()
         onPointer(PointerCue(rect: rect, caption: caption, intent: .act))
         let lead = min(max(0, options.pointerLead), Self.maxPointerLead)
@@ -50,8 +51,9 @@ extension InteractionController {
     }
 
     /// Presses `chord`, then flies the pointer to wherever the focus goes (`followFocus`); the keys never wait for it.
-    func pressFollowingFocus(_ chord: String, _ caption: String, _ window: WindowInfo?) throws {
-        followFocus(caption, window)
+    func pressFollowingFocus(_ chord: String, _ caption: String, _ window: WindowInfo?, alreadyThere: Bool = false)
+        throws {
+        followFocus(caption, window, alreadyThere: alreadyThere)
         do {
             try desktop.pressKeys(chord)
         } catch {
@@ -62,20 +64,31 @@ extension InteractionController {
 
     /// Starts watching the keyboard focus, just before keys or a focus change are sent: in another task, the focused
     /// element's frame is read at once (as the keys go out), then every `focusPollInterval` for `focusWait` at most.
-    /// The first frame that differs gets the pointer with `caption`; when none differs (the focus was there already,
-    /// or moved before the first read), the last one does, at the end. Never a frame that's most of `window` (a page
-    /// or a document, nowhere in particular), and nothing when nothing has the focus. Nothing waits for it. `window`:
-    /// the one the keys go to, when known; else the one in front is read there.
-    func followFocus(_ caption: String, _ window: WindowInfo?) {
+    /// The first frame that differs gets the pointer with `caption`. Nothing shows when the focus didn't move, except
+    /// with `alreadyThere` ("go to the address bar" when the cursor is in it already): the last frame then, at the
+    /// end. Never a frame that's most of `window` (a page or a document, nowhere in particular), and nothing when
+    /// nothing has the focus. Nothing waits for it. `window`: the one the keys go to, when known; else the one in front
+    /// is read there. A later follow, `stopFollowingFocus`, a pointer on a control and `dropFocusPointer` each end it:
+    /// a cue is sent only while its follow is the latest (`FocusGeneration`).
+    func followFocus(_ caption: String, _ window: WindowInfo?, alreadyThere: Bool = false) {
         stopFollowingFocus()
         guard let onPointer else { return }
-        let watch = FocusWatch(desktop: desktop, window: window, caption: caption, pointer: onPointer)
+        let watch = FocusWatch(
+            desktop: desktop, window: window, caption: caption, alreadyThere: alreadyThere,
+            generation: focusGeneration, follow: focusGeneration.next(), pointer: onPointer)
         focusFollow = Task.detached(priority: .userInitiated) { await watch.run() }
     }
 
+    /// Ends the follow of the focus, if one is running: it sends nothing from now on.
     func stopFollowingFocus() {
+        focusGeneration.next()
         focusFollow?.cancel()
         focusFollow = nil
+    }
+
+    /// Ends the follow of the focus from any thread (Esc, pausing): it sends nothing from now on.
+    public func dropFocusPointer() {
+        focusGeneration.next()
     }
 
     /// Whether the focused element's frame, read after the keys, is somewhere to point: it has a size and isn't most
@@ -230,15 +243,18 @@ extension InteractionController {
 
     /// The checklist of a plan as it runs: sent while it has several steps.
     func sendSteps(_ run: BrainRun, finished: Bool = false) {
-        guard run.checklist.count > 1 else { return }
         run.checklistEnded = finished
+        guard run.checklist.count > 1 else { return }
         onSteps?(StepChecklist(steps: run.checklist, finished: finished, window: run.window))
     }
 
     /// Ends the plan's checklist when it stopped without saying so (cancelled, or an error between steps): the step
     /// running, else the next one, failed.
     func endSteps(_ run: BrainRun) {
-        guard !run.checklistEnded, run.checklist.count > 1 else { return }
+        guard !run.checklistEnded else { return }
+        // The plan stopped without saying so: nothing it started points after it.
+        stopFollowingFocus()
+        guard run.checklist.count > 1 else { return }
         if let running = run.checklist.firstIndex(where: { $0.state == .running }) {
             run.checklist[running].state = .failed
         } else if let next = run.checklist.firstIndex(where: { $0.state == .pending }) {
@@ -321,41 +337,82 @@ final class ChainSteps {
     }
 }
 
+/// The latest follow of the focus (`InteractionController.followFocus`), counted under a lock: a follow sends its cue
+/// only while no later follow, stop or pointer has come, checked and sent in one step.
+final class FocusGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = 0
+
+    /// A new generation: every follow before it is over.
+    @discardableResult
+    func next() -> Int {
+        lock.withLock {
+            latest += 1
+            return latest
+        }
+    }
+
+    /// Runs `send` if `follow` is still the latest, under the lock. False when it isn't.
+    @discardableResult
+    func send(if follow: Int, _ send: () -> Void) -> Bool {
+        lock.withLock {
+            guard follow == latest else { return false }
+            send()
+            return true
+        }
+    }
+
+    func isLatest(_ follow: Int) -> Bool { lock.withLock { follow == latest } }
+}
+
 /// One watch of the keyboard focus (`InteractionController.followFocus`), off the controller's task. The desktop's
 /// `focusedFrame` may be called from any thread.
 private struct FocusWatch: @unchecked Sendable {
     let desktop: JarvisDesktop
     let window: WindowInfo?
     let caption: String
+    let alreadyThere: Bool
+    let generation: FocusGeneration
+    let follow: Int
     let pointer: (PointerCue) -> Void
+
+    private var over: Bool { Task.isCancelled || !generation.isLatest(follow) }
 
     func run() async {
         let started = ProcessInfo.processInfo.systemUptime
         let before = desktop.focusedFrame()
         let area = (window ?? desktop.foregroundWindow()).flatMap { desktop.windowRect($0) }
         var last: ScreenRect?
-        while !Task.isCancelled {
+        while !over {
             try? await Task.sleep(nanoseconds: UInt64(InteractionController.focusPollInterval * 1_000_000_000))
-            if Task.isCancelled {
-                return
-            }
-
-            if ProcessInfo.processInfo.systemUptime - started > InteractionController.focusWait {
+            if over || ProcessInfo.processInfo.systemUptime - started > InteractionController.focusWait {
                 break
             }
 
+            // A read takes up to 0.1 s: a follow ended meanwhile sends nothing (`point`).
             last = desktop.focusedFrame()
+            if over {
+                return
+            }
+
             if let frame = last, frame != before {
                 if InteractionController.isFocusTarget(frame, window: area) {
-                    pointer(PointerCue(rect: frame, caption: caption, intent: .act))
+                    point(frame)
                 }
 
                 return
             }
         }
 
-        if !Task.isCancelled, let frame = last, InteractionController.isFocusTarget(frame, window: area) {
-            pointer(PointerCue(rect: frame, caption: caption, intent: .act))
+        if alreadyThere, let frame = last, frame == before, InteractionController.isFocusTarget(frame, window: area) {
+            point(frame)
+        }
+    }
+
+    private func point(_ frame: ScreenRect) {
+        guard !Task.isCancelled else { return }
+        generation.send(if: follow) {
+            pointer(PointerCue(rect: frame, caption: caption, intent: .act, followsFocus: true))
         }
     }
 }

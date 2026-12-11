@@ -198,6 +198,9 @@ public final class InteractionController {
     /// Following the keyboard focus after keys moved it, to fly the pointer there (`followFocus`).
     var focusFollow: Task<Void, Never>?
 
+    /// Counts follows of the focus and what ends them: a follow sends its cue only while it's the latest.
+    let focusGeneration = FocusGeneration()
+
     /// An explicit wake without a command: the next utterance is addressed to Jarvis.
     var brainAddressed = false
 
@@ -739,6 +742,8 @@ public final class InteractionController {
                 }
             }
         } catch {
+            // Cancelled (Esc, pausing) or failed: nothing points after it.
+            stopFollowingFocus()
             brainRequest = nil
             currentSpoken = nil
             currentHasChainedStartTyping = false
@@ -1592,9 +1597,20 @@ public final class InteractionController {
         let profile = apps.findProfileForProcess(window.processName, window.title)
         // The app's text area may take the focus now (`AppEntry.textArea`): the pointer goes there.
         followFocus("Type here", window)
-        let prepared = try await desktop.prepareTextTarget(window, profile: profile)
-        if !prepared.success {
+        let prepared: TextTargetResult
+        do {
+            prepared = try await desktop.prepareTextTarget(window, profile: profile)
+        } catch {
             stopFollowingFocus()
+            throw error
+        }
+
+        if !prepared.success || prepared.focusIsEditable == false {
+            // Nothing took the focus to type: the box is picked below (and pointed at then), or asked for.
+            stopFollowingFocus()
+        }
+
+        if !prepared.success {
             report(.warning, prepared.message, heard)
             return false
         }
@@ -1643,14 +1659,22 @@ public final class InteractionController {
                 return false
             }
 
-            try pressFollowingFocus(boxKeys, addressBar ? "Go to the address bar" : "Go to the search box", window)
+            try pressFollowingFocus(
+                boxKeys, addressBar ? "Go to the address bar" : "Go to the search box", window, alreadyThere: addressBar)
             try await Task.sleep(nanoseconds: 150_000_000)
         } else if addressBar {
             report(.warning, "\(name) doesn't have an address bar I know.", heard)
             return false
         } else {
             followFocus("Go to the search box", window)
-            let focused = try await desktop.focusSearchBox(window)
+            let focused: TextTargetResult
+            do {
+                focused = try await desktop.focusSearchBox(window)
+            } catch {
+                stopFollowingFocus()
+                throw error
+            }
+
             if !focused.success {
                 stopFollowingFocus()
                 report(.warning, focused.message, heard)

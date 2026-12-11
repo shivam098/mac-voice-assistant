@@ -278,8 +278,10 @@ The porting guide's capability map is the plan. These are the points it leaves o
   Commands that act with keys or move the focus without a control to resolve ("go to the address bar", "new tab",
   "start typing", Tab, the brain's ⌘F) send the keys first; another task then reads the focused element's frame
   (`focusedFrame`) every 40 ms for at most 250 ms and flies the pointer there once the focus has moved, unless it
-  didn't move, has no frame or is most of the window (a page). Keys with nowhere to point (scrolling, closing a tab,
-  back) show nothing. The
+  didn't move (except "go to the address bar" with the cursor there already), has no frame or is most of the window
+  (a page). A follow sends its cue only while it's the latest (a locked generation): a later pointer, a failed or
+  cancelled command or plan, Esc and pausing end it. Keys with nowhere to point (scrolling, closing a tab, back) show
+  nothing, and the self-test leaves follows out of its output. The
   app's pointer is the logo's gold beacon flying 300 ms (eased out) from the pill along a thin teal tether, then a
   glowing box on the control and a glass caption under it, for 1.2 s; Reduce Motion skips the flight. It's a
   borderless, non-activating panel on the control's display, above other windows, that clicks go through

@@ -46,10 +46,15 @@ public struct PointerCue: Equatable, Sendable {
     public var caption: String
     public var intent: Intent
 
-    public init(rect: ScreenRect, caption: String, intent: Intent) {
+    /// It came after keys moved the focus there (`InteractionController.followFocus`), from another task, possibly
+    /// after the command's status: the self-test leaves these out so its output doesn't depend on timing.
+    public var followsFocus: Bool
+
+    public init(rect: ScreenRect, caption: String, intent: Intent, followsFocus: Bool = false) {
         self.rect = rect
         self.caption = caption
         self.intent = intent
+        self.followsFocus = followsFocus
     }
 
     /// How long the box and the caption stay after the pointer lands, in seconds.

@@ -202,6 +202,7 @@ extension InteractionController {
                 browser: browser, onlyPages: onlyPages)
             return try await runPlan(run, steps, 0, confirmedFirst: false)
         } catch is CancellationError where Task.isCancelled {
+            stopFollowingFocus()
             trace("brain: stopped")
             report(.info, "Stopped.", heard)
             return false
@@ -252,6 +253,7 @@ extension InteractionController {
         do {
             return try await runPlan(pending.run, pending.steps, pending.next, confirmedFirst: true)
         } catch is CancellationError where Task.isCancelled {
+            stopFollowingFocus()
             trace("brain: stopped")
             report(.info, "Stopped.", heard)
             return false
@@ -287,6 +289,7 @@ extension InteractionController {
             try Task.checkCancellation()
             if options.clock().timeIntervalSince(run.started) > Self.brainRunLimit {
                 trace("brain: time limit")
+                stopFollowingFocus()
                 markStep(run, index, .failed)
                 report(.warning, "That was taking too long, so I stopped.", run.heard)
                 return false
@@ -298,6 +301,7 @@ extension InteractionController {
             do {
                 result = try await runStep(run, currentSteps, index, confirmed: useConfirmedFirst && index == start)
             } catch {
+                stopFollowingFocus()
                 markStep(run, index, .failed)
                 throw error
             }
@@ -313,6 +317,7 @@ extension InteractionController {
             }
 
             if result == .stop || result == .notFoundOnNewScreen {
+                stopFollowingFocus()
                 markStep(run, index, .failed)
                 return false
             }
@@ -786,9 +791,20 @@ extension InteractionController {
         }
 
         followFocus("Type here", window)
-        let prepared = try await desktop.prepareTextTarget(window, profile: profile)
-        if !prepared.success {
+        let prepared: TextTargetResult
+        do {
+            prepared = try await desktop.prepareTextTarget(window, profile: profile)
+        } catch {
             stopFollowingFocus()
+            throw error
+        }
+
+        if !prepared.success || prepared.focusIsEditable == false {
+            // Nothing took the focus to type: a box is picked below (and pointed at then), or none is.
+            stopFollowingFocus()
+        }
+
+        if !prepared.success {
             report(.warning, prepared.message, heard)
             return (false, nil)
         }

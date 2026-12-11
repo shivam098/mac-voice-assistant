@@ -130,6 +130,10 @@ final class SelfTestTests: XCTestCase {
             SelfTest.pointerLine(PointerCue(rect: ScreenRect(x: 1, y: 2, width: 3, height: 4),
                                             caption: "Type in “Subject”", intent: .act)),
             "   pointer: Type in “…”")
+        XCTAssertNil(
+            SelfTest.pointerLine(PointerCue(rect: ScreenRect(x: 1, y: 2, width: 3, height: 4),
+                                            caption: "Go to the address bar", intent: .act, followsFocus: true)),
+            "a pointer following keys comes whenever the focus moves: left out")
         XCTAssertEqual(
             SelfTest.stepsLine(StepChecklist(
                 steps: [TaskStep("Open “Mail”", .done), TaskStep("Press ⌘N", .failed), TaskStep("Click “Send”")],

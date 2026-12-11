@@ -85,6 +85,14 @@ extension InteractionController {
 
         let chain = chainSteps(parsed.commands)
         defer { chain?.end() }
+        var completed = false
+        defer {
+            if !completed {
+                // Cancelled or failed by an error: nothing points after it.
+                stopFollowingFocus()
+            }
+        }
+
         for (index, command) in parsed.commands.enumerated() {
             try Task.checkCancellation()
             chain?.running(index)
@@ -93,14 +101,17 @@ extension InteractionController {
             trace("avatar command \(Self.name(of: command.kind)) \(ok ? "ok" : "failed")")
             if isAwaitingAnswer {
                 // A click that can't be undone, or a choice between matches: Jarvis asks first.
+                completed = true
                 return .asking(reports.question ?? "Should I go ahead? Say yes or no.")
             }
 
             if !ok {
+                completed = true
                 return .failed(reports.last(.warning, .error) ?? "That didn't work.")
             }
         }
 
+        completed = true
         return .done(reports.last(.success, .info) ?? "Done.")
     }
 }
