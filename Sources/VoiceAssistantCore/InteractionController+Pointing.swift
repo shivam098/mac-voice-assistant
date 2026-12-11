@@ -10,6 +10,7 @@ extension InteractionController {
     /// Shows where Jarvis is about to act, then waits `pointerLead` so the pointer is there as it acts.
     func pointBeforeActing(_ rect: ScreenRect, _ caption: String) async throws {
         guard !rect.isEmpty, let onPointer else { return }
+        stopFollowingFocus()
         onPointer(PointerCue(rect: rect, caption: caption, intent: .act))
         let lead = min(max(0, options.pointerLead), Self.maxPointerLead)
         if lead > 0 {
@@ -20,7 +21,72 @@ extension InteractionController {
     /// Points at a control without acting on it (a click waiting for "yes", "show me …").
     func pointWithoutActing(_ rect: ScreenRect, _ caption: String) {
         guard !rect.isEmpty else { return }
+        stopFollowingFocus()
         onPointer?(PointerCue(rect: rect, caption: caption, intent: .show))
+    }
+
+    // MARK: Following the focus
+
+    /// The longest the pointer waits for keys to move the focus, in seconds, and how often it looks.
+    static let focusWait: TimeInterval = 0.25
+    static let focusPollInterval: TimeInterval = 0.04
+
+    /// What pressing `chord` is called when it moves the focus somewhere worth pointing at: a new tab's address bar,
+    /// the find bar, the address bar, the next control. Nil for keys with nowhere to point (scrolling, closing a tab,
+    /// back, copy), which show nothing.
+    func focusCaption(for chord: String) -> String? {
+        let pressed = DotNet.lowerInvariant(chord)
+        if pressed == DotNet.lowerInvariant(keys.newTab) {
+            return "New tab"
+        }
+
+        switch pressed {
+        case "cmd+f", "ctrl+f": return "Find"
+        case "cmd+l", "ctrl+l", "alt+d", "f6": return "Go to the address bar"
+        case "tab": return "Press Tab"
+        case "shift+tab": return "Press Shift+Tab"
+        default: return nil
+        }
+    }
+
+    /// Presses `chord`, then flies the pointer to wherever the focus goes (`followFocus`); the keys never wait for it.
+    func pressFollowingFocus(_ chord: String, _ caption: String, _ window: WindowInfo?) throws {
+        followFocus(caption, window)
+        do {
+            try desktop.pressKeys(chord)
+        } catch {
+            stopFollowingFocus()
+            throw error
+        }
+    }
+
+    /// Starts watching the keyboard focus, just before keys or a focus change are sent: in another task, the focused
+    /// element's frame is read at once (as the keys go out), then every `focusPollInterval` for `focusWait` at most.
+    /// The first frame that differs gets the pointer with `caption`; when none differs (the focus was there already,
+    /// or moved before the first read), the last one does, at the end. Never a frame that's most of `window` (a page
+    /// or a document, nowhere in particular), and nothing when nothing has the focus. Nothing waits for it. `window`:
+    /// the one the keys go to, when known; else the one in front is read there.
+    func followFocus(_ caption: String, _ window: WindowInfo?) {
+        stopFollowingFocus()
+        guard let onPointer else { return }
+        let watch = FocusWatch(desktop: desktop, window: window, caption: caption, pointer: onPointer)
+        focusFollow = Task.detached(priority: .userInitiated) { await watch.run() }
+    }
+
+    func stopFollowingFocus() {
+        focusFollow?.cancel()
+        focusFollow = nil
+    }
+
+    /// Whether the focused element's frame, read after the keys, is somewhere to point: it has a size and isn't most
+    /// of the window (a web page or a document).
+    static func isFocusTarget(_ frame: ScreenRect, window: ScreenRect?) -> Bool {
+        guard !frame.isEmpty else { return false }
+        if let window, !window.isEmpty, frame.width * frame.height > 0.5 * window.width * window.height {
+            return false
+        }
+
+        return true
     }
 
     // MARK: Show me
@@ -252,5 +318,44 @@ final class ChainSteps {
         guard steps.indices.contains(index), !ended else { return }
         steps[index].state = state
         send(StepChecklist(steps: steps, finished: finished, window: window))
+    }
+}
+
+/// One watch of the keyboard focus (`InteractionController.followFocus`), off the controller's task. The desktop's
+/// `focusedFrame` may be called from any thread.
+private struct FocusWatch: @unchecked Sendable {
+    let desktop: JarvisDesktop
+    let window: WindowInfo?
+    let caption: String
+    let pointer: (PointerCue) -> Void
+
+    func run() async {
+        let started = ProcessInfo.processInfo.systemUptime
+        let before = desktop.focusedFrame()
+        let area = (window ?? desktop.foregroundWindow()).flatMap { desktop.windowRect($0) }
+        var last: ScreenRect?
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(InteractionController.focusPollInterval * 1_000_000_000))
+            if Task.isCancelled {
+                return
+            }
+
+            if ProcessInfo.processInfo.systemUptime - started > InteractionController.focusWait {
+                break
+            }
+
+            last = desktop.focusedFrame()
+            if let frame = last, frame != before {
+                if InteractionController.isFocusTarget(frame, window: area) {
+                    pointer(PointerCue(rect: frame, caption: caption, intent: .act))
+                }
+
+                return
+            }
+        }
+
+        if !Task.isCancelled, let frame = last, InteractionController.isFocusTarget(frame, window: area) {
+            pointer(PointerCue(rect: frame, caption: caption, intent: .act))
+        }
     }
 }

@@ -311,6 +311,12 @@ public protocol JarvisDesktop: AnyObject {
     /// What has the keyboard focus in the front window, for the brain's typing and Enter checks; nil if unknown.
     func describeFocus() -> FocusInfo?
 
+    /// The frame of the element with the keyboard focus, in Accessibility's coordinates, read quickly (about 0.1 s at
+    /// most): the pointer follows commands that move the focus with keys ("go to the address bar", "new tab"). Nil
+    /// when nothing has the focus, it has no frame, or there's no answer in time. It may be called from another thread
+    /// while the controller goes on. Default: nil.
+    func focusedFrame() -> ScreenRect?
+
     /// The front window's default button, which Return presses on the Mac whatever has the focus (`AXDefaultButton`:
     /// an alert's "Erase", a sheet's "Send"). On the Mac the brain asks before a key that submits when it sends,
     /// deletes or runs something, and when it can't be read; Windows doesn't read it. Default: `.unknown`, so a Mac
@@ -414,6 +420,8 @@ extension JarvisDesktop {
     }
 
     public func describeFocus() -> FocusInfo? { nil }
+
+    public func focusedFrame() -> ScreenRect? { nil }
 
     public func describeDefaultButton() -> DefaultButtonInfo { .unknown }
 

@@ -785,8 +785,10 @@ extension InteractionController {
             }
         }
 
+        followFocus("Type here", window)
         let prepared = try await desktop.prepareTextTarget(window, profile: profile)
         if !prepared.success {
+            stopFollowingFocus()
             report(.warning, prepared.message, heard)
             return (false, nil)
         }
@@ -930,7 +932,12 @@ extension InteractionController {
             }
         }
 
-        try desktop.pressKeys(toPress)
+        if let caption = focusCaption(for: toPress) {
+            try pressFollowingFocus(toPress, caption, window)
+        } else {
+            try desktop.pressKeys(toPress)
+        }
+
         forgetPhrases()
         typedTail = nil
         if Self.tabChangingChords(.windows).contains(chord) {

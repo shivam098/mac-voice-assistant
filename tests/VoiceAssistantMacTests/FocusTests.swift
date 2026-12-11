@@ -288,6 +288,16 @@ final class FocusTests: XCTestCase {
         XCTAssertEqual(true, rig.desktop.focusedTextEndsWithNonWhitespace())
     }
 
+    /// The pointer follows keys that move the focus to the focused element's frame; nothing has none.
+    func testTheFocusedElementsFrameIsReadForThePointer() {
+        let rig = Rig()
+        let box = FakeElement.textField(name: "Address", frame: CGRect(x: 200, y: 40, width: 500, height: 28))
+        rig.front(focus: box)
+        XCTAssertEqual(rig.desktop.focusedFrame(), ScreenRect(x: 200, y: 40, width: 500, height: 28))
+        rig.ax.focused = nil
+        XCTAssertNil(rig.desktop.focusedFrame())
+    }
+
     /// A question that gets no answer stays unanswered (fail closed): the apps aren't asked instead.
     func testNoAnswerIsNotAskedElsewhere() {
         let rig = Rig()

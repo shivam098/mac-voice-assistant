@@ -195,6 +195,9 @@ public final class InteractionController {
     var currentHasChainedStartTyping = false
     let brainActivity = BrainActivity()
 
+    /// Following the keyboard focus after keys moved it, to fly the pointer there (`followFocus`).
+    var focusFollow: Task<Void, Never>?
+
     /// An explicit wake without a command: the next utterance is addressed to Jarvis.
     var brainAddressed = false
 
@@ -276,7 +279,9 @@ public final class InteractionController {
 
     /// A control Jarvis is about to act on (a click, a press, focusing a box to type, a menu item, a link, a tab), or
     /// only points at ("show me …", a click waiting for "yes"): the host flies its pointer there. For an action it comes
-    /// `ControllerOptions.pointerLead` before the action, so the pointer lands as the action happens.
+    /// `ControllerOptions.pointerLead` before the action, so the pointer lands as the action happens. After keys that
+    /// move the focus ("go to the address bar", "new tab") it comes once the focus has moved, within a quarter of a
+    /// second: then from another task, possibly after the call has ended (`followFocus`), so the keys never wait.
     public var onPointer: ((PointerCue) -> Void)?
 
     /// A task with several steps (the AI brain's plan, chained commands): its steps as they're planned and run, then
@@ -1585,8 +1590,11 @@ public final class InteractionController {
         }
 
         let profile = apps.findProfileForProcess(window.processName, window.title)
+        // The app's text area may take the focus now (`AppEntry.textArea`): the pointer goes there.
+        followFocus("Type here", window)
         let prepared = try await desktop.prepareTextTarget(window, profile: profile)
         if !prepared.success {
+            stopFollowingFocus()
             report(.warning, prepared.message, heard)
             return false
         }
@@ -1635,14 +1643,16 @@ public final class InteractionController {
                 return false
             }
 
-            try desktop.pressKeys(boxKeys)
+            try pressFollowingFocus(boxKeys, addressBar ? "Go to the address bar" : "Go to the search box", window)
             try await Task.sleep(nanoseconds: 150_000_000)
         } else if addressBar {
             report(.warning, "\(name) doesn't have an address bar I know.", heard)
             return false
         } else {
+            followFocus("Go to the search box", window)
             let focused = try await desktop.focusSearchBox(window)
             if !focused.success {
+                stopFollowingFocus()
                 report(.warning, focused.message, heard)
                 return false
             }
@@ -1707,7 +1717,11 @@ public final class InteractionController {
             return false
         }
 
-        try desktop.pressKeys(chord)
+        if let caption = focusCaption(for: chord) {
+            try pressFollowingFocus(chord, caption, nil)
+        } else {
+            try desktop.pressKeys(chord)
+        }
 
         // Keys can move the cursor or change the text, so earlier phrases can no longer be undone by length.
         forgetPhrases()

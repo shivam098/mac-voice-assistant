@@ -352,6 +352,15 @@ extension MacDesktop {
         }
     }
 
+    /// The focused element's frame (`focus`), 0.1 s at most: the pointer follows keys that move the focus. Nil when
+    /// nothing has the focus, it has no frame, or no answer came in time. Any thread.
+    public func focusedFrame() -> ScreenRect? {
+        switch Background.wait(0.1, { [self] in focus().flatMap { try? ax.screenRect($0) } }) {
+        case .finished(let frame): return frame
+        case .timedOut: return nil
+        }
+    }
+
     /// The default button of the window Return goes to (AXDefaultButton), 0.6 s at most: its name (empty when it can't
     /// be read) when it has one; `.unknown` when that window can't be told or doesn't answer, or when it's a sheet
     /// whose default button can't be read (the save panel's buttons are another process's).
