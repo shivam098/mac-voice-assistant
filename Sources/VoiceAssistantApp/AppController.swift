@@ -74,6 +74,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        MainWindow.managesDockPresence = true
         let controller = AppController(paths: .standard, parts: parts, options: options)
         app.delegate = controller
         withExtendedLifetime(controller) {
@@ -115,6 +116,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
     /// The idea board in board.json.
     public private(set) var board: BoardStore?
 
+    /// History, in Dictations.noindex/history.txt.
+    public private(set) var history: HistoryStore?
+
     /// The settings as they were read at launch; changes apply after a restart, as on Windows.
     public private(set) var settings: AppSettings?
 
@@ -138,8 +142,11 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private let reader = FocusedField.Reader()
     private var desktop: DesktopParts?
     private var ui: AppUI?
+    /// The board's AI: suggestions for captures, summaries and the daily brief.
+    private var boardAI: BoardAssistant?
     private var hotkeys: [GlobalHotkey] = []
     private var keys: HotkeyTap?
+    private var holdKeys: HoldToTalkTap?
     private var tapAllowed: HotkeyTap.Mode?
     private var desktopAllowed = true
     private var permissionsSeen: [Permissions.Status] = []
@@ -148,7 +155,10 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var subscriptions: [HostSubscription] = []
     private var recording = false
     private var recordingId = 0
+    private var holding = false
+    private var holdId = 0
     private var quitting = false
+    private var headphonePress: HeadphonePress?
 
     init(paths: AppPaths, parts: AppParts, options: LaunchOptions) {
         self.paths = paths
@@ -195,7 +205,8 @@ public final class AppController: NSObject, NSApplicationDelegate {
         insertMethod.value = settings.insertMethod
         let board: BoardStore
         do {
-            board = try BoardStore(path: paths.boardFile)
+            board = try BoardStore(
+                path: paths.boardFile, extrasPath: paths.boardExtrasFile, log: { Log.warn($0) })
         } catch {
             Self.failedToStart(error, logs: paths.logs)
             return
@@ -211,33 +222,61 @@ public final class AppController: NSObject, NSApplicationDelegate {
         }
 
         self.desktop = desktop
+        if settings.speed == .fast {
+            // Fast mode doesn't wait long to see a window appear.
+            (desktop.desktop as? MacDesktop)?.windowWaitLimit = MacDesktop.fastWindowWait
+        }
 
         // Chromium and Electron apps describe their pages to Accessibility only once an assistive app asks.
         reader.startWaking()
+        let history = HistoryStore(path: paths.historyFile, keeps: settings.keepHistory)
+        self.history = history
+
+        // The browsers on this Mac are read now, in the background, so no dictation waits for them (History leaves
+        // out their private windows).
+        Browsers.prepare()
         let host = AssistantHost(
-            settings: settings, paths: paths, parts: parts.hostParts(settings, paths, desktop: desktop), board: board)
+            settings: settings, paths: paths, parts: parts.hostParts(settings, paths, desktop: desktop), board: board,
+            history: history)
         self.host = host
         subscriptions.append(host.captureStopped.subscribe { [weak self] id in
             MainActor.assumeIsolated { self?.captureStopped(id) }
         })
+        subscriptions.append(host.heldCommandStopped.subscribe { [weak self] id in
+            MainActor.assumeIsolated { self?.heldCommandStopped(id) }
+        })
+
+        // The board asks the brain only while nothing else uses it; "what's on today" says its brief.
+        let boardAI = BoardAssistant(
+            board: board, brain: host.brain, brainFree: { [weak host] in host?.brainIsFree ?? false },
+            report: { [weak self] message in self?.ui?.menuBar.showBalloon(message, warning: true) },
+            statePath: paths.appStateFile)
+        self.boardAI = boardAI
+        host.dailyBrief = { [weak boardAI] in boardAI?.spokenBrief() }
 
         // The UI listens before anything is told, so the notices of what follows reach it as they're sent.
-        let ui = makeUI(host, settings, board)
+        let ui = makeUI(host, settings, board, boardAI)
         self.ui = ui
-        registerHotkeys(settings, host)
+        registerHotkeys(settings, host, ui)
         if settings.pushToTalk {
             installDictationKeys(settings)
         }
 
+        installHoldToTalk(settings)
+
         warnIfThumbFreeRuns()
         checkDesktopPermissions()
         watchPermissions()
+        startHeadphonePress(settings, host)
         host.start()
+        boardAI.start()
         ui.showAtLaunch(background: launchedInBackground)
     }
 
     /// The menu bar item, the pill, the window and the reminder cards, wired to the host and to this app's events.
-    private func makeUI(_ host: AssistantHost, _ settings: AppSettings, _ board: BoardStore) -> AppUI {
+    private func makeUI(
+        _ host: AssistantHost, _ settings: AppSettings, _ board: BoardStore, _ boardAI: BoardAssistant
+    ) -> AppUI {
         let events = AppUI.AppEvents(
             notice: notice, thumbFreeChanged: thumbFreeChanged, permissionsChanged: permissionsChanged,
             showRequested: showRequested, thumbFreeRunsToo: thumbFreeRunsToo)
@@ -245,7 +284,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
             self?.restart(windowVisible: windowVisible)
         }
 
-        let parts = AppUI.Parts.standard(settings: settings, paths: paths, board: board, host: host, restart: restart)
+        let parts = AppUI.Parts.standard(
+            settings: settings, paths: paths, board: board, host: host, desktop: desktop, boardAI: boardAI,
+            restart: restart)
         let ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
         Log.info("ui: menu bar item, pill and window ready")
         return ui
@@ -267,7 +308,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
         quitting = true
         Log.info("exiting")
         stopInput()
+        let currentUI = ui
         Task { @MainActor in
+            await currentUI?.shutdownAvatar()
             await host.shutdown()
             NSApp.reply(toApplicationShouldTerminate: true)
         }
@@ -277,7 +320,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         stopInput()
+        boardAI?.stop()
         ui?.close()
+        history?.flush(timeout: 1)
         instance.release()
     }
 
@@ -320,11 +365,17 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     // MARK: Keys
 
-    /// C#'s `TryRegister` for the three hotkeys, as the Mac registers them (`AppSettings.macHotkey`).
-    private func registerHotkeys(_ settings: AppSettings, _ host: AssistantHost) {
+    /// C#'s `TryRegister` for the three hotkeys, as the Mac registers them (`AppSettings.macHotkey`), and the Mac's
+    /// quick-capture hotkey, which opens Quick Entry (none when it's empty).
+    private func registerHotkeys(_ settings: AppSettings, _ host: AssistantHost, _ ui: AppUI) {
         register(settings.macHotkey, "pause/resume") { host.toggleListening() }
         register(settings.macPasteLastHotkey, "paste last dictation") { host.pasteLastTranscript() }
         register(settings.macDictationLanguageHotkey, "switch dictation language") { host.toggleDictationLanguage() }
+        if !settings.macQuickCaptureHotkey.isEmpty {
+            register(settings.macQuickCaptureHotkey, "quick capture") { [weak ui] in
+                MainActor.assumeIsolated { ui?.showQuickEntry() }
+            }
+        }
     }
 
     /// Registers one of the hotkeys, telling the UI when another app has it or settings.json's chord can't be read (a
@@ -384,7 +435,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private func keyCommand(_ command: FnTapKeys.Command) {
         switch command {
         case .start:
-            if !recording {
+            if !recording && !holding {
                 recording = true
                 recordingId += 1
                 keys?.isRecording = true
@@ -405,6 +456,48 @@ public final class AppController: NSObject, NSApplicationDelegate {
         recording = false
         keys?.isRecording = false
         host?.endDictationCapture(cancel: cancel)
+    }
+
+    /// Hold the hold-to-talk key, say a command, let go: it runs (Settings › Speed). Its own event tap, beside the
+    /// dictation key's; none when it's Off.
+    private func installHoldToTalk(_ settings: AppSettings) {
+        guard settings.holdToTalkKey != .off else { return }
+        let tap = HoldToTalkTap(holdKey: settings.holdToTalkKey)
+        tap.onCommand = { [weak self] command in self?.holdCommand(command) }
+        holdKeys = tap
+        tapAllowed = tapAllowed ?? allowedTap()
+        Log.info("hold-to-talk key: \(tap.start())")
+    }
+
+    private func holdCommand(_ command: HoldToTalkKeys.Command) {
+        switch command {
+        case .start:
+            guard !recording, !holding else { return }
+            holding = true
+            holdId += 1
+            let id = holdId
+            host?.beginHeldCommand(id)
+
+            // Shown only once it's held, so a shortcut with the key (Right ⌘ C) doesn't flash the pill.
+            DispatchQueue.main.asyncAfter(deadline: .now() + HoldToTalkKeys.minimumHold) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.holding, self.holdId == id else { return }
+                    self.host?.showHeldCommand(id)
+                }
+            }
+        case .finish, .cancel:
+            guard holding else { return }
+            holding = false
+            host?.endHeldCommand(cancel: command == .cancel)
+        }
+    }
+
+    /// A hold went on too long and was stopped: its key-up may have been lost, so the keys forget the press and the
+    /// next one starts afresh.
+    private func heldCommandStopped(_ id: Int) {
+        guard holding, holdId == id else { return }
+        holding = false
+        holdKeys?.reset()
     }
 
     /// The recording couldn't start or stopped by itself: the keys stop treating the next tap (and Esc) as recording.
@@ -435,13 +528,19 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private func permissionsMayHaveChanged() {
         checkDesktopPermissions()
         notePermissionChanges()
-        guard let keys, !recording else { return }
+        guard !recording, !holding else { return }
         let allowed = allowedTap()
         if allowed != tapAllowed {
             tapAllowed = allowed
-            let mode = keys.start()
-            Log.info("dictation keys: \(mode)")
-            noteDictationKeys(mode)
+            if let keys {
+                let mode = keys.start()
+                Log.info("dictation keys: \(mode)")
+                noteDictationKeys(mode)
+            }
+
+            if let holdKeys {
+                Log.info("hold-to-talk key: \(holdKeys.start())")
+            }
         }
     }
 
@@ -482,16 +581,32 @@ public final class AppController: NSObject, NSApplicationDelegate {
         return permissions.status(.inputMonitoring) == .granted ? .listenOnly : .off
     }
 
+    /// AirPods' and Beats' press while Jarvis listens with their microphone (macOS 14 and later): play/pause or mute,
+    /// as settings.json's `headphonePress` says.
+    private func startHeadphonePress(_ settings: AppSettings, _ host: AssistantHost) {
+        let press = HeadphonePress(
+            action: settings.headphonePress, control: HeadphonePress.systemControl(), mediaKeys: SystemMediaKeys(),
+            mute: { [weak host] muted in host?.headphoneMute(muted) ?? false },
+            jarvisMuted: { [weak host] in host?.headphoneMuted.value ?? false })
+        InputActivity.shared.observeSystem()
+        host.releaseInputMute = { [weak press] reason in press?.releaseMute(reason) }
+        press.start()
+        headphonePress = press
+    }
+
     private func stopInput() {
         permissionTimer?.invalidate()
         permissionTimer = nil
         keys?.stop()
+        holdKeys?.stop()
         for hotkey in hotkeys {
             hotkey.unregister()
         }
 
         hotkeys = []
         otherApp?.stop()
+        headphonePress?.stop()
+        headphonePress = nil
     }
 
     // MARK: Telling

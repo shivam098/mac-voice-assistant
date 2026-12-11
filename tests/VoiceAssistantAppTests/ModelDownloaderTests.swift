@@ -88,6 +88,39 @@ final class ModelDownloaderTests: XCTestCase {
         XCTAssertEqual(TestFiles.bytes(shared), bytes)
     }
 
+    /// One app stopped part way through a model, and the other has the rest: Voice Assistant fetches only what neither
+    /// has, then copies ThumbFree's files over, so the whole model is in its folder (where both apps can load it).
+    func testAModelSplitBetweenTheTwoAppsFoldersEndsUpWholeHere() async throws {
+        let folder = TempFolder()
+        defer { folder.remove() }
+        let encoder = Self.bytes(300_000)
+        let tokens = Self.bytes(1_000)
+        let spec = ModelSpec(
+            id: "split-test", label: "Split", language: .english, engine: .parakeet,
+            files: [
+                FakeServer.add("split-test/encoder.int8.onnx", encoder),
+                FakeServer.add("split-test/tokens.txt", tokens),
+            ])
+        TestFiles.write(folder.file("thumbfree/split-test/encoder.int8.onnx"), bytes: encoder)
+        let downloader = Self.downloader(folder, catalog: [])
+        XCTAssertFalse(downloader.isInstalled(spec))
+
+        let reported = Locked<[Int]>([])
+        try await downloader.download(spec) { percent in reported.update { $0.append(percent) } }
+
+        XCTAssertTrue(downloader.isInstalled(spec))
+        XCTAssertEqual(downloader.directory(of: spec), folder.file("models/split-test"))
+        // Compared whole, so a failure doesn't print 300 KB.
+        XCTAssertTrue(TestFiles.bytes(folder.file("models/split-test/encoder.int8.onnx")) == encoder, "copied here")
+        XCTAssertTrue(TestFiles.bytes(folder.file("models/split-test/tokens.txt")) == tokens, "downloaded here")
+        XCTAssertFalse(TestFiles.exists(folder.file("models/split-test/encoder.int8.onnx.copy")))
+        XCTAssertEqual(FakeServer.requests(for: "split-test/encoder.int8.onnx"), 0, "copied, not downloaded")
+        XCTAssertEqual(FakeServer.requests(for: "split-test/tokens.txt"), 1)
+        XCTAssertEqual(reported.value.last, 100)
+        XCTAssertTrue(
+            TestFiles.bytes(folder.file("thumbfree/split-test/encoder.int8.onnx")) == encoder, "ThumbFree's is kept")
+    }
+
     func testADamagedDownloadIsDeletedAndSaysSo() async throws {
         let folder = TempFolder()
         defer { folder.remove() }

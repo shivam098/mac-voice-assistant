@@ -252,6 +252,29 @@ public enum BrainSafety {
 
     private static let clipboardReason = "I type text myself rather than use the clipboard"
 
+    /// Why a clipboard menu item is never clicked by the brain (`"I won't click “Paste”: …"`).
+    public static func clipboardMenuRefusal(_ label: String) -> String {
+        "I won't click “\(label)”: \(clipboardReason)."
+    }
+
+    /// Menu bar items that read or paste the clipboard (`Copy`, `Cut`, `Paste`, `Paste and Match Style`, `Paste and Go`).
+    public static func isClipboardMenuItem(_ name: String) -> Bool {
+        let n = TranscriptText.normalize(NameMatcher.cleanElementName(name))
+        return ["copy", "cut", "paste"].contains { w in
+            DotNet.ordinalEquals(n, w) || DotNet.startsWith(n, w + " ")
+        }
+    }
+
+    /// Menu bar items that close windows/tabs or discard edits (`Close`, `Close Window`, `Close Tab`, `Close All`,
+    /// `Revert to Saved`), which require a `"yes"` just like `Cmd+W` does.
+    public static func isCloseOrRevertMenuItem(_ name: String) -> Bool {
+        let n = TranscriptText.normalize(NameMatcher.cleanElementName(name))
+        return DotNet.ordinalEquals(n, "close")
+            || DotNet.startsWith(n, "close ")
+            || DotNet.ordinalEquals(n, "revert")
+            || DotNet.startsWith(n, "revert ")
+    }
+
     /// Windows chords whose Mac chord is neither a `ShortcutKeys` shortcut's nor what the modifier rule gives.
     private static let macEquivalents = IgnoreCaseMap<String>([
         ("Alt+F4", "Cmd+W"), ("Ctrl+F4", "Cmd+W"), ("Ctrl+F5", "Shift+Cmd+R"), ("F11", "Ctrl+Cmd+F"),
@@ -469,6 +492,35 @@ public enum BrainSafety {
             || NetText.startsWithOrdinalIgnoreCase(t, "http")
             ? link
             : nil
+    }
+
+    /// Only exact spoken aliases (ignoring spaces and case); otherwise require a real web address.
+    static func namedBrowserPage(_ name: String) -> WebLink? {
+        switch TranscriptText.compact(name) {
+        case "youtube": return webAddress("www.youtube.com")
+        case "instagram", "instageram": return webAddress("instagram.com")
+        case "wikipedia", "wiki": return webAddress("www.wikipedia.org")
+        case "github": return webAddress("github.com")
+        case "google": return webAddress("www.google.com")
+        case "gmail", "googlemail": return webAddress("mail.google.com")
+        case "googledrive": return webAddress("drive.google.com")
+        case "googledocs": return webAddress("docs.google.com")
+        case "googlemaps": return webAddress("maps.google.com")
+        case "googlecalendar": return webAddress("calendar.google.com")
+        case "reddit": return webAddress("www.reddit.com")
+        case "x", "twitter": return webAddress("x.com")
+        case "linkedin": return webAddress("www.linkedin.com")
+        case "facebook": return webAddress("www.facebook.com")
+        case "whatsapp": return webAddress("web.whatsapp.com")
+        case "chatgpt": return webAddress("chatgpt.com")
+        case "claude": return webAddress("claude.ai")
+        case "netflix": return webAddress("www.netflix.com")
+        case "spotify": return webAddress("open.spotify.com")
+        case "amazon": return webAddress("www.amazon.com")
+        case "stackoverflow": return webAddress("stackoverflow.com")
+        case "hackernews": return webAddress("news.ycombinator.com")
+        default: return webAddress(name)
+        }
     }
 
     /// The site's own search results page; Google for sites without one.

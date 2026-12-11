@@ -12,6 +12,37 @@ public enum ScreenSummary {
     public static let maxItems = 28
     public static let maxNameLength = 64
 
+    /// How much of the screen is described: `accurate` is the measured prompt's (above); `fast` (Fast mode) reads fewer
+    /// windows and items, so the screen is read and the prompt processed sooner.
+    public struct Limits: Equatable, Sendable {
+        public var maxWindows: Int
+        public var maxScannedWindows: Int
+        public var maxItemsPerWindow: Int
+        public var maxItems: Int
+
+        public init(maxWindows: Int, maxScannedWindows: Int, maxItemsPerWindow: Int, maxItems: Int) {
+            self.maxWindows = maxWindows
+            self.maxScannedWindows = maxScannedWindows
+            self.maxItemsPerWindow = maxItemsPerWindow
+            self.maxItems = maxItems
+        }
+
+        public static let accurate = Limits(
+            maxWindows: ScreenSummary.maxWindows, maxScannedWindows: ScreenSummary.maxScannedWindows,
+            maxItemsPerWindow: ScreenSummary.maxItemsPerWindow, maxItems: ScreenSummary.maxItems)
+
+        /// The front window's items only, and the first four windows.
+        public static let fast = Limits(maxWindows: 4, maxScannedWindows: 1, maxItemsPerWindow: 10, maxItems: 10)
+    }
+
+    /// Whether the request names a menu ("click Save in the File menu"): only then does Fast mode read the menu bar.
+    public static func namesMenu(_ request: String) -> Bool {
+        NetText.words(TranscriptText.normalize(request)).contains { word in
+            DotNet.ordinalEquals(word, "menu") || DotNet.ordinalEquals(word, "menus")
+                || DotNet.ordinalEquals(word, "menubar")
+        }
+    }
+
     private static let commonWords = OrdinalSet([
         "the", "and", "for", "with", "this", "that", "these", "those", "from", "into", "onto", "about", "please", "can",
         "you", "your", "my", "me", "its", "it", "on", "in", "at", "to", "of", "a", "an", "is", "are", "be", "do", "go",
@@ -48,10 +79,10 @@ public enum ScreenSummary {
     /// The windows whose items are listed: the front one, then those the request seems to be about, then the next ones
     /// behind (minimized windows can't be read).
     public static func chooseWindowsToScan(
-        _ windows: [DesktopWindow], _ request: String, _ appName: (WindowInfo) -> String
+        _ windows: [DesktopWindow], _ request: String, limits: Limits = .accurate, _ appName: (WindowInfo) -> String
     ) -> [DesktopWindow] {
         let words = requestWords(request)
-        let visible = windows.prefix(maxWindows).filter { $0.show != .minimized }
+        let visible = windows.prefix(limits.maxWindows).filter { $0.show != .minimized }
         var chosen = Array(visible.prefix(1))
         chosen += visible.dropFirst().filter { mentions(words, $0.window.title + " " + appName($0.window)) }
         chosen += visible.dropFirst()
@@ -60,15 +91,16 @@ public enum ScreenSummary {
             distinct.append(window)
         }
 
-        return Array(distinct.prefix(maxScannedWindows))
+        return Array(distinct.prefix(limits.maxScannedWindows))
     }
 
     /// The screen text, starting with "Windows (front first):". `items` are by window handle.
     public static func format(
-        _ windows: [DesktopWindow], _ items: [Int: [UiElement]], _ request: String, _ appName: (WindowInfo) -> String
+        _ windows: [DesktopWindow], _ items: [Int: [UiElement]], _ request: String, limits: Limits = .accurate,
+        _ appName: (WindowInfo) -> String
     ) -> String {
         var lines = ["Windows (front first):"]
-        let listed = Array(windows.prefix(maxWindows))
+        let listed = Array(windows.prefix(limits.maxWindows))
         if listed.isEmpty {
             lines.append("(no windows open)")
         }
@@ -81,10 +113,10 @@ public enum ScreenSummary {
             lines.append("\(i + 1). \"\(title(w.window))\" (\(BrainSafety.cleanText(appName(w.window), 40))), \(place)")
         }
 
-        var budget = maxItems
+        var budget = limits.maxItems
         for w in listed {
             guard budget > 0, let found = items[w.window.handle] else { continue }
-            let picked = pickItems(found, request, min(maxItemsPerWindow, budget))
+            let picked = pickItems(found, request, min(limits.maxItemsPerWindow, budget))
             budget -= picked.count
             if picked.isEmpty {
                 lines.append("Items in \"\(title(w.window))\": (none found)")

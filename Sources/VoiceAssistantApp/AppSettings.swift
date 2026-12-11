@@ -2,14 +2,17 @@ import Foundation
 import ThumbFreeCore
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 
 /// Voice Assistant's settings, kept in settings.json in the Windows app's format (windows-voice-assistant
 /// `AppSettings`): the same keys, values and defaults, so the file can move between the two, read and written as .NET's
 /// `JsonSerializer` reads and writes it (camelCase keys, comments and trailing commas allowed, a key written twice
 /// taking its last value, keys in another case ignored, and a value of the wrong kind making the whole file
 /// unreadable). The defaults differ where Windows' can't apply on a Mac: the hotkeys (see `hotkey`) and the apps (see
-/// `defaultApps`). The Mac adds `dictationKey`, which Windows ignores. Settings only Windows uses (`microphoneDevice`)
-/// are kept, so the file stays the same.
+/// `defaultApps`). The Mac adds `dictationKey`, `smartFormatting`, `profession`, `casualChatStyle`, `keepHistory`,
+/// `guideDone`, `englishDictationModel`, `liveTyping`, `brainModel`, `quickCaptureHotkey`, the weekly review's reminder,
+/// `headphonePress` and `listenWith`, and Speed's `speed`, `holdToTalkKey` and `commandRecognition`, which Windows
+/// ignores. Settings only Windows uses (`microphoneDevice`) are kept, so the file stays the same.
 public struct AppSettings: Equatable, Sendable {
     /// The Whisper model "Hey Jarvis" and commands are heard with, in the models folder.
     public var modelFile = "ggml-small.en-q8_0.bin"
@@ -38,8 +41,8 @@ public struct AppSettings: Equatable, Sendable {
     /// Optional vocabulary hint. Off by default: Whisper can echo prompt text on near-silent input.
     public var vocabularyPrompt: String?
 
-    /// Windows' recording device (-1: its default one). The Mac records from the input chosen in System Settings; the
-    /// value is kept for Windows.
+    /// Windows' recording device (-1: its default one). The Mac records from the input chosen in System Settings, or
+    /// its built-in microphone (`listenWith`); the value is kept for Windows.
     public var microphoneDevice = -1
 
     /// The pause that ends a phrase.
@@ -50,7 +53,9 @@ public struct AppSettings: Equatable, Sendable {
     public var dictationEndSilenceMs = 1100
 
     /// Words and names you use often (product names, jargon), given to the accurate Hindi + English model as a hint so
-    /// it spells them right ("vibe coding", not "wife coding"). Keep it short; the fast model ignores it.
+    /// it spells them right ("vibe coding", not "wife coding"), and in any dictation written the way they're listed
+    /// when they're heard nearly right ("git hub co-pilot" → "GitHub Copilot"; ThumbFree's `Vocabulary.correct`, up
+    /// to 40 of them). Keep it short.
     public var dictationVocabulary = ["GitHub Copilot", "vibe coding", "iterate", "pull request", "commit"]
 
     /// While waiting for a command, longer phrases (including about 0.9 s of padding) aren't transcribed. Saves work
@@ -148,6 +153,79 @@ public struct AppSettings: Equatable, Sendable {
     /// Windows ignores it (and leaves it out when it saves the file).
     public var dictationKey = FnTapKeys.TapKey.fn
 
+    public var wakeAndClickEffects = true
+
+    /// Smart formatting for dictation, as ThumbFree does it: a corrected time or day keeps only the correction ("Friday
+    /// at 3 PM… actually 4 PM" types "Friday at 4 PM"), and where the box takes line breaks an email gets its greeting
+    /// and sign-off on lines of their own and a spoken list becomes a list. Mac only: Windows ignores it.
+    public var smartFormatting = true
+
+    /// "What do you do?" (Settings): the role whose names and terms were added to `dictationVocabulary`, from
+    /// ThumbFreeCore's `Professions`, as ThumbFree's first-run guide asks it. Mac only: Windows ignores it.
+    public var profession: String?
+
+    /// Casual style in chat apps (Messages, Slack, WhatsApp, Teams, Discord, Telegram, Signal and their web versions):
+    /// a dictated message ends without its full stop. Mac only: Windows ignores it.
+    public var casualChatStyle = true
+
+    /// History: the text of each dictation is kept on this Mac for 30 days (`HistoryStore`), to copy again. Turning it
+    /// off deletes History. Mac only: Windows ignores it.
+    public var keepHistory = true
+
+    /// The first-run guide was finished, skipped or closed: it no longer opens at launch (Home, Settings and the menu
+    /// offer it again). Mac only: Windows ignores it.
+    public var guideDone = false
+
+    /// What English dictation (the dictation key's) is heard with: one of ThumbFree's English models, downloaded once
+    /// in the background (Whisper small.en meanwhile), or Whisper small.en itself, as voice commands always are. Mac
+    /// only: Windows ignores it.
+    public var englishDictationModel = EnglishDictationModel.standard
+
+    /// Type as I speak: each finished phrase of a dictation is typed at a pause while you go on speaking (ThumbFree's
+    /// live typing, `LiveTyping`), rather than all of it at the end. Mac only: Windows ignores it.
+    public var liveTyping = true
+
+    /// Which on-device model the AI brain runs (`Standard` = Qwen3 4B, `Large` = Qwen3 8B). Mac only: Windows ignores
+    /// it.
+    public var brainModel = BrainModelTier.standard
+
+    /// Opens Quick Entry, the small panel that saves a note to the board's Inbox from any app (⌃⇧N, as the other
+    /// hotkeys use Control+Shift). Mac only: Windows ignores it.
+    public var quickCaptureHotkey = AppSettings.defaultQuickCaptureHotkey
+
+    /// A card reminds you of the board's weekly review at `weeklyReviewTime` each week. Off until switched on. Mac
+    /// only.
+    public var weeklyReviewReminder = false
+
+    /// When the weekly review's reminder comes: a day and a time, "Friday 5:00 PM" (`WeeklyReviewTime`). Mac only.
+    public var weeklyReviewTime = WeeklyReviewTime.standard.label
+
+    /// What a press of AirPods' stem or AirPods Max's Digital Crown (and some Beats) does while Jarvis listens with
+    /// their microphone, which macOS 14 and later makes the "mute" gesture: play or pause music, Jarvis listening on
+    /// (`PlayPause`), or mute Jarvis until the next press (`MuteMicrophone`). Mac only.
+    public var headphonePress = HeadphonePressAction.playPause
+
+    /// Which microphone Jarvis listens with: the input chosen in System Settings › Sound, headphones' when they're it
+    /// (`SelectedInput`), or this Mac's built-in microphone (`BuiltIn`; the selected input while there's none, as with
+    /// the lid closed). The Mac's default input and output never change. Mac only.
+    public var listenWith = MicrophoneSource.selectedInput
+
+    // Settings › Speed.
+
+    /// "Accurate" (how Jarvis has always worked) or "Fast": the AI brain plans once from a shorter screen description
+    /// with the standard model, waits less for windows, and says when it can't rather than handing over to slower
+    /// helpers (`AssistantSpeed`). Mac only.
+    public var speed = AssistantSpeed.accurate
+
+    /// The key to hold while saying a command, which runs when it's let go (`HoldToTalkKeys`): "RightCommand",
+    /// "RightShift", "RightControl", or "Off". Right Command for a new install (the settings.json it creates says so);
+    /// a settings.json without the key, from an earlier version or Windows, means Off, so an update never turns it on
+    /// (null keeps the file's default, Off, too). Mac only.
+    public var holdToTalkKey = HoldToTalkKeys.HoldKey.rightCommand
+
+    /// How voice commands are heard: "Whisper", or "FastEnglish" for Parakeet 110M (`CommandRecognition`). Mac only.
+    public var commandRecognition = CommandRecognition.whisper
+
     public init() {}
 
     /// Two thirds of the processors, 2 to 8, as on Windows.
@@ -204,6 +282,7 @@ extension AppSettings {
     public static let defaultHotkey = "Ctrl+Shift+Space"
     public static let defaultPasteLastHotkey = "Ctrl+Shift+Z"
     public static let defaultDictationLanguageHotkey = "Ctrl+Shift+H"
+    public static let defaultQuickCaptureHotkey = "Ctrl+Shift+N"
 
     /// Windows' default hotkeys, which a settings.json copied from Windows holds.
     public static let windowsHotkey = "Ctrl+Alt+Space"
@@ -230,6 +309,9 @@ extension AppSettings {
             dictationLanguageHotkey, windowsDefault: Self.windowsDictationLanguageHotkey,
             macDefault: Self.defaultDictationLanguageHotkey)
     }
+
+    /// The quick-capture hotkey as the Mac registers it: as written (Windows has none); empty turns it off.
+    public var macQuickCaptureHotkey: String { DotNet.trim(quickCaptureHotkey) }
 
     /// A hotkey as macOS shows shortcuts ("⌃⇧Space"); as written when it can't be read.
     public static func hotkeyLabel(_ chord: String) -> String {
@@ -262,21 +344,30 @@ extension AppSettings {
 
     /// Reads settings.json at `path` (`LoadOrCreate`). A file that can't be read gives the defaults and is left alone,
     /// so a mistake in it is never replaced; the log has a warning. A missing file, or one that holds `null`, gets the
-    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it.
+    /// defaults, which are saved there. Windows stops if it can't save them; the Mac logs it. Hold-to-talk is on only in a
+    /// new install, the file created here: a file that exists (unreadable, or `null`) is an existing user's, so it's
+    /// off, as in a file without the key.
     public static func loadOrCreate(from path: String) -> AppSettings {
         let file: AppSettings??
         do {
             file = try read(path)
         } catch {
             Log.warn("settings unreadable, using defaults: \(logKind(error))")
-            return AppSettings()
+            var defaults = AppSettings()
+            defaults.holdToTalkKey = .off
+            return defaults
         }
 
         if case .some(.some(let settings)) = file {
             return settings
         }
 
-        let settings = AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // The file holds null.
+            settings.holdToTalkKey = .off
+        }
+
         do {
             try settings.save(to: path)
         } catch {
@@ -303,7 +394,13 @@ extension AppSettings {
             return settings
         }
 
-        return AppSettings()
+        var settings = AppSettings()
+        if file != nil {
+            // A file holding null is an existing user's: hold-to-talk stays off, as in `loadOrCreate`.
+            settings.holdToTalkKey = .off
+        }
+
+        return settings
     }
 
     /// Writes every setting to `path` through a temporary file (`Save`), as Windows writes them, with "\n" line ends
@@ -333,6 +430,9 @@ extension AppSettings {
             settings = nil
         case .objectStart:
             var loaded = AppSettings()
+
+            // A file from before hold-to-talk (or Windows') doesn't turn it on: only a new install's file does.
+            loaded.holdToTalkKey = .off
             while case .name(let name) = try reader.nextMember() {
                 let key = try reader.readable(name)
                 if let field = fieldsByKey[DotNet.ordinal(key)] {
@@ -440,7 +540,34 @@ extension AppSettings {
         pairs("replacements", \.replacements),
         pairs("snippets", \.snippets),
         appsField,
+        flag("wakeAndClickEffects", \.wakeAndClickEffects),
         dictationKeyField,
+        flag("smartFormatting", \.smartFormatting),
+        optionalText("profession", \.profession),
+        flag("casualChatStyle", \.casualChatStyle),
+        flag("keepHistory", \.keepHistory),
+        flag("guideDone", \.guideDone),
+        englishDictationModelField,
+        flag("liveTyping", \.liveTyping),
+        brainModelField,
+        text("quickCaptureHotkey", \.quickCaptureHotkey),
+        flag("weeklyReviewReminder", \.weeklyReviewReminder),
+        text("weeklyReviewTime", \.weeklyReviewTime),
+        choice("headphonePress", \.headphonePress, HeadphonePressAction.parse, \.settingsName,
+               mistake: "The headphone press must be \"PlayPause\" or \"MuteMicrophone\"."),
+        choice("listenWith", \.listenWith, MicrophoneSource.parse, \.settingsName,
+               mistake: "The microphone to listen with must be \"SelectedInput\" or \"BuiltIn\"."),
+        // Settings › Speed.
+        choice(
+            "speed", \.speed, AssistantSpeed.parse, \.settingsName,
+            mistake: "The speed must be \"Accurate\" or \"Fast\"."),
+        choice(
+            "holdToTalkKey", \.holdToTalkKey, HoldToTalkKeys.HoldKey.parse, \.settingsName,
+            mistake: "The hold-to-talk key must be \"RightCommand\", \"RightShift\", \"RightControl\" or \"Off\".",
+            whenNull: .off),
+        choice(
+            "commandRecognition", \.commandRecognition, CommandRecognition.parse, \.settingsName,
+            mistake: "Command recognition must be \"Whisper\" or \"FastEnglish\"."),
     ]
 
     /// The settings by key, matched as .NET matches them: exactly, case included.
@@ -529,9 +656,63 @@ extension AppSettings {
         })
     }
 
+    /// One of a few names, in any case and with spaces around it (an enum as settings.json writes it); null keeps the
+    /// default (or `whenNull`), and anything else is a mistake, as a value of the wrong kind is in every other setting.
+    private static func choice<Value>(
+        _ key: String, _ path: WritableKeyPath<AppSettings, Value>, _ parse: @escaping (String) -> Value?,
+        _ name: KeyPath<Value, String>, mistake: String, whenNull: Value? = nil
+    ) -> Field {
+        Field(key: key, read: { settings, reader in
+            switch try reader.value() {
+            case .string(let text):
+                guard let value = try parse(DotNet.trim(reader.readable(text))) else { throw reader.mistake(mistake) }
+                settings[keyPath: path] = value
+            case .null:
+                settings[keyPath: path] = whenNull ?? Self.defaults[keyPath: path]
+            default:
+                throw reader.mistake(cannotConvert("System.String"))
+            }
+        }, value: { settings in NetJSON.Value.string(settings[keyPath: path][keyPath: name]) })
+    }
+
     private static let appsField = Field(key: "apps", read: { settings, reader in
         settings.apps = try AppSettings.readApps(&reader)
     }, value: { settings in NetJSON.Value.array(settings.apps.map(AppSettings.appValue)) })
+
+    private static let englishDictationModelField = Field(key: "englishDictationModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let model = EnglishDictationModel.allCases.first(where: {
+                DotNet.equalsOrdinalIgnoreCase($0.settingsName, name)
+            }) else {
+                throw reader.mistake(
+                    "The English dictation model must be \"Standard\", \"Accurate\", \"Live\" or \"Whisper\".")
+            }
+
+            settings.englishDictationModel = model
+        case .null:
+            settings.englishDictationModel = Self.defaults.englishDictationModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.englishDictationModel.settingsName) })
+
+    private static let brainModelField = Field(key: "brainModel", read: { settings, reader in
+        switch try reader.value() {
+        case .string(let text):
+            let name = try DotNet.trim(reader.readable(text))
+            guard let tier = BrainModelTier.parse(name) else {
+                throw reader.mistake("The AI brain model must be \"Standard\" or \"Large\".")
+            }
+
+            settings.brainModel = tier
+        case .null:
+            settings.brainModel = Self.defaults.brainModel
+        default:
+            throw reader.mistake(cannotConvert("System.String"))
+        }
+    }, value: { settings in NetJSON.Value.string(settings.brainModel.settingsName) })
 
     private static let dictationKeyField = Field(key: "dictationKey", read: { settings, reader in
         settings.dictationKey = try AppSettings.readDictationKey(&reader)

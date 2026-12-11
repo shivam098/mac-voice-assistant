@@ -54,6 +54,22 @@ public final class MacDesktop: JarvisDesktop, @unchecked Sendable {
     let automationAsks = KeySet()
     private let insertMethod: @Sendable () -> String
     private let logger: (@Sendable (String) -> Void)?
+    private let waitLock = NSLock()
+    private var waitLimit: TimeInterval?
+
+    /// Fast mode's longest wait to see a window appear (`fastWindowWait`): an app's after starting it, a new window,
+    /// or the browser's after opening a page. Past it the desktop goes on without the window, rather than checking for
+    /// up to 15, 4 or 8 seconds. Nil (the default) waits as long as it always has. Set before the first command.
+    public var windowWaitLimit: TimeInterval? {
+        get { waitLock.withLock { waitLimit } }
+        set { waitLock.withLock { waitLimit = newValue } }
+    }
+
+    /// Fast mode's `windowWaitLimit`.
+    public static let fastWindowWait: TimeInterval = 2
+
+    /// `seconds`, or `windowWaitLimit` when that's shorter.
+    func windowWait(_ seconds: TimeInterval) -> TimeInterval { min(seconds, windowWaitLimit ?? seconds) }
 
     /// The Mac itself.
     /// - Parameters:
@@ -224,10 +240,33 @@ public final class MacDesktop: JarvisDesktop, @unchecked Sendable {
     /// password is being typed somewhere, or Terminal's Secure Keyboard Entry is on, nothing goes out, not even the
     /// new-line keys of a text that starts with a line break, and PasteTyper's `Failure.secureInput` comes through as
     /// it is. Keys asked for by name (`pressKeys`) still go out then, as on Windows.
+    ///
+    /// It goes line by line as `PasteTyper.type` does, so a failure after a line went in throws `TypingInterrupted`
+    /// with the lines that did. A line's paste that fails sends nothing of it: every failure of a paste comes before
+    /// its ⌘V goes out, and key typing's (the permission to post events, making the events) fail on its first key;
+    /// secure input turning on part way is a password case, which nothing files.
     public func typeText(_ text: String, newLineKeys: String) throws {
         let newLine = try presser.resolve(newLineKeys)
         useInsertMethod()
-        try typer.type(text, newLine: newLine)
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        var wentOut = false
+        for (index, line) in lines.enumerated() {
+            do {
+                if index > 0 {
+                    try typer.press(newLine)
+                    wentOut = true
+                }
+
+                if !line.isEmpty {
+                    try typer.paste(String(line))
+                    wentOut = true
+                }
+            } catch {
+                guard wentOut else { throw error }
+                throw TypingInterrupted(typedLines: index, failure: error)
+            }
+        }
     }
 
     /// The insertMethod setting, read before each typing: "Paste", or "Type" for key events.

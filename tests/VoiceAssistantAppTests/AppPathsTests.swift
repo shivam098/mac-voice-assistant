@@ -17,6 +17,7 @@ final class AppPathsTests: XCTestCase {
         XCTAssertEqual(paths.sharedModels, [home + "/Library/Application Support/ThumbFree/models"])
         XCTAssertEqual(paths.settingsFile, paths.data + "/settings.json")
         XCTAssertEqual(paths.boardFile, paths.data + "/board.json")
+        XCTAssertEqual(paths.boardExtrasFile, paths.data + "/board-extras.json")
         XCTAssertEqual(paths.learnedFile, paths.data + "/learned.json")
         XCTAssertEqual(paths.overlayMinimizedFlag, paths.data + "/overlay-minimized")
         XCTAssertEqual(paths.hinglishDictationFlag, paths.data + "/dictation-hinglish")
@@ -40,6 +41,13 @@ final class AppPathsTests: XCTestCase {
         try board.add(.todo, "renew passport")
         XCTAssertTrue(TestFiles.exists(paths.boardFile))
         XCTAssertEqual(try BoardStore(path: paths.boardFile).items.map(\.text), ["Renew passport"])
+
+        // Its extras (stage, pins, notes) go next to it, in board-extras.json.
+        let library = try BoardStore(path: paths.boardFile, extrasPath: paths.boardExtrasFile)
+        try library.pin(try XCTUnwrap(library.items.first).id)
+        XCTAssertTrue(TestFiles.exists(paths.boardExtrasFile))
+        let reopened = try BoardStore(path: paths.boardFile, extrasPath: paths.boardExtrasFile)
+        XCTAssertEqual(reopened.entries.map(\.extras.pinned), [true])
     }
 
     func testTheBrainFolderIsTheSettingWhenThereIsOne() {

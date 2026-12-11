@@ -86,7 +86,12 @@ final class BrainServerTests: XCTestCase {
         XCTAssertEqual(folder.file("llama.cpp-b12483/llama-server"), command.executable)
         XCTAssertEqual(folder.file("llama.cpp-b12483"), command.workingDirectory)
         XCTAssertEqual(
-            LlamaServerClient.serverArguments(modelPath: folder.file("model.gguf"), port: port), command.arguments)
+            LlamaServerClient.serverArguments(
+                modelPath: folder.file("model.gguf"), port: port, promptCacheFolder: folder.file("prompt-cache")),
+            command.arguments)
+        XCTAssertEqual(
+            Array(command.arguments.suffix(2)), ["--slot-save-path", folder.file("prompt-cache")],
+            "the prompt cache can be saved for the next start")
 
         // The key: 16 random bytes in hex, in the server's environment and nowhere on its command line.
         XCTAssertEqual(["LLAMA_API_KEY"], Array(command.environment.keys))
@@ -211,14 +216,16 @@ final class BrainServerTests: XCTestCase {
         XCTAssertEqual(1, launcher.commands.count)
         XCTAssertEqual(1, logLines.filter { $0 == "brain: loading ahead of a request" }.count)
 
-        // It asks what the app asks first, so the instructions and examples are in the prompt cache.
+        // It asks what the app asks first, so the instructions and examples are in the prompt cache; a reply of one
+        // token is enough.
         let client = LlamaServerClient(address: URL(string: "http://127.0.0.1:1/")!, key: "k", http: llama)
-        XCTAssertEqual([client.chatRequest(LlamaServerClient.warmUpMessages).body], llama.completions.map { $0.body })
+        XCTAssertEqual(
+            [client.chatRequest(LlamaServerClient.warmUpMessages, maxTokens: 1).body], llama.chats.map { $0.body })
 
         // Only a sleeping model loads ahead.
         brain.prepare()
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(1, llama.completions.count)
+        XCTAssertEqual(1, llama.chats.count)
     }
 
     func testWarmingUpLoadsTheModelAndFillsItsCache() async throws {
@@ -227,7 +234,37 @@ final class BrainServerTests: XCTestCase {
         let warmed = await BrainWait.eventually { self.logLines.contains("brain: warmed up") }
         XCTAssertTrue(warmed)
         XCTAssertEqual(.ready, brain.status)
-        XCTAssertEqual(1, llama.completions.count)
+        XCTAssertEqual(1, llama.chats.count)
+    }
+
+    /// The warm-up's prompt cache is saved for the next start, which restores it (milliseconds) rather than reading
+    /// the instructions and examples again (seconds); then it fills the cache with the other requests' starts.
+    func testTheWarmUpSavesThePromptCacheAndTheNextStartRestoresIt() async throws {
+        let brain = makeBrain()
+        let chat = [ChatTurn(role: "system", content: "You are Jarvis."), ChatTurn(role: "user", content: "hello")]
+        brain.extraWarmUps = [chat]
+        await brain.warmUpNow()
+        let name = brain.promptCacheFile
+        XCTAssertTrue(name.hasPrefix("plan-") && name.hasSuffix(".bin"), name)
+        XCTAssertEqual(
+            llama.completions.map { $0.url.path + "?" + ($0.url.query ?? "") },
+            ["/v1/chat/completions?", "/slots/0?action=save", "/v1/chat/completions?"])
+        XCTAssertEqual(
+            String(decoding: llama.completions[1].body ?? Data(), as: UTF8.self), #"{"filename":"\#(name)"}"#)
+        XCTAssertTrue(logged(.info, "brain: warmed up"))
+        XCTAssertTrue(String(decoding: llama.chats[1].body ?? Data(), as: UTF8.self).contains("You are Jarvis."))
+
+        // llama-server wrote the file; the next start finds it.
+        try folder.write("prompt-cache/\(name)", "slot")
+        clock.now = 3600
+        brain.unloadIfIdle()
+        let before = llama.completions.count
+        await brain.warmUpNow()
+        XCTAssertEqual(
+            llama.completions.dropFirst(before).map { $0.url.path + "?" + ($0.url.query ?? "") },
+            ["/slots/0?action=restore", "/v1/chat/completions?", "/v1/chat/completions?"])
+        XCTAssertTrue(logged(.info, "brain: warmed up (prompt cache restored)"))
+        XCTAssertEqual(name, brain.promptCacheFile, "the same model and prompt: the same file")
     }
 
     func testTheModelUnloadsAfterTheTimeUnusedAndLoadsAgainForTheNextRequest() async throws {

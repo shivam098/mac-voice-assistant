@@ -68,6 +68,57 @@ final class LlamaServerTests: XCTestCase {
             LlamaServerClient.serverArguments(modelPath: "/models/brain.gguf", port: 8123))
     }
 
+    /// The prompt cache can only skip what's the same as last time from the first token: every plan must start with
+    /// exactly what the warm-up sent (the system prompt and the examples), the screen and the request coming last,
+    /// as sent byte for byte, in Accurate and Fast alike (Fast's shorter screen and reply change only the end).
+    func testEveryPlanStartsWithExactlyTheWarmUpsPrefix() throws {
+        let accurate = BrainPrompt.messages(
+            "Windows (front first):\n1. \"YouTube\" (Safari), maximized, in front\nItems in \"YouTube\": link \"Home\"",
+            "open the MrBeast video")
+        let fast = BrainPrompt.messages("Windows (front first):\n1. \"Mail\" (Mail), in front", "open github")
+        XCTAssertEqual(Array(LlamaServerClient.warmUpMessages.dropLast()), Array(accurate.dropLast()))
+        XCTAssertEqual(Array(accurate.dropLast()), Array(fast.dropLast()))
+        XCTAssertEqual(accurate.count, BrainPrompt.examples.count * 2 + 2)
+
+        let llama = LlamaServerClient(address: address, key: "k", http: FakeLlamaServer([]))
+        let bodies = [
+            llama.chatRequest(LlamaServerClient.warmUpMessages, maxTokens: LlamaServerClient.warmUpMaxTokens),
+            llama.chatRequest(accurate),
+            llama.chatRequest(fast, maxTokens: BrainPlan.fastMaxTokens),
+        ].map { String(decoding: $0.body ?? Data(), as: UTF8.self) }
+        let shared = bodies.dropFirst().reduce(bodies[0]) { String($0.commonPrefix(with: $1)) }
+
+        // Up to the last example's plan, and on to the turn that holds the screen.
+        let lastPlan = JSONText.write(.string(try XCTUnwrap(BrainPrompt.examples.last?.plan))).dropFirst().dropLast()
+        let prefixEnd = try XCTUnwrap(shared.range(of: String(lastPlan))?.upperBound)
+        XCTAssertTrue(
+            shared[prefixEnd...].hasPrefix(#""},{"role":"user","content":"Screen:\nWindows (front first):\n1. \""#),
+            String(shared[prefixEnd...]))
+    }
+
+    func testThePromptCacheIsSavedAndRestoredByFileName() async throws {
+        XCTAssertEqual(
+            Array(
+                LlamaServerClient.serverArguments(
+                    modelPath: "/models/brain.gguf", port: 8123, promptCacheFolder: "/brain/prompt-cache"
+                ).suffix(2)),
+            ["--slot-save-path", "/brain/prompt-cache"])
+        let (llama, server) = client([.status(200, "{}"), .status(400, #"{"error":"no file"}"#)])
+        try await llama.slot(.save, filename: "plan-1.bin")
+        do {
+            try await llama.slot(.restore, filename: "plan-1.bin")
+            XCTFail("restored")
+        } catch {
+            XCTAssertEqual(error as? LlamaServerError, .answered(400))
+        }
+
+        XCTAssertEqual(
+            server.requests.map(\.url.absoluteString),
+            ["http://127.0.0.1:8123/slots/0?action=save", "http://127.0.0.1:8123/slots/0?action=restore"])
+        XCTAssertEqual(server.requests.first?.headers["Authorization"], "Bearer 0123ABCD")
+        XCTAssertEqual(server.requests.first?.body.map { String(decoding: $0, as: UTF8.self) }, #"{"filename":"plan-1.bin"}"#)
+    }
+
     func testACompletionPostsTheMessagesWithTheKey() async throws {
         let answer = #"{"choices":[{"message":{"content":"{\"steps\":[],\"say\":\"Hi.\"}"}}],"#
             + #""timings":{"prompt_n":812,"cache_n":540,"prompt_ms":900.4,"predicted_n":40,"predicted_ms":2000.5}}"#

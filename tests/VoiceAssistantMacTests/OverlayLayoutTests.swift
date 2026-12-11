@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 import VoiceAssistantCore
 import XCTest
 @testable import VoiceAssistantMac
@@ -58,5 +58,22 @@ final class OverlayLayoutTests: XCTestCase {
     @MainActor
     func testThePanelStaysWhenJarvisHides() {
         XCTAssertFalse(MarkerOverlay().hidesWithTheApp)
+    }
+
+    @MainActor
+    func testClickRingUsesTheTargetCentreAndCanBeShownWithoutAnimation() throws {
+        let canvas = OverlayCanvas(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let layout = try XCTUnwrap(OverlayLayout(badges: nil, flash: ScreenRect(x: -200, y: 70, width: 80, height: 20)))
+        canvas.show(layout, newFlash: true)
+        XCTAssertTrue(canvas.ring.isHidden, "a plain highlight isn't a click")
+        canvas.showRipple(animated: true)
+        XCTAssertNotNil(canvas.ring.layer?.animation(forKey: "click"))
+        canvas.showRipple(animated: false)
+        XCTAssertFalse(canvas.ring.isHidden)
+        XCTAssertNil(canvas.ring.layer?.animation(forKey: "click"))
+        XCTAssertEqual(canvas.ring.frame.midX + layout.area.x, -160)
+        XCTAssertEqual(canvas.ring.frame.midY + layout.area.y, 80)
+        canvas.show(nil, newFlash: false)
+        XCTAssertTrue(canvas.ring.isHidden)
     }
 }

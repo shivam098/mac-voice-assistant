@@ -22,6 +22,20 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
     private var typedTexts: [String] = []
     private var openedApps: [String] = []
     private var clickableElements: [UiElement] = []
+    private var dictationBox: DictationTarget?
+    private var selected: String?
+
+    /// The text selected in the focused box; typing replaces it.
+    var selection: String? {
+        get { lock.withLock { selected } }
+        set { lock.withLock { selected = newValue } }
+    }
+
+    /// The focused box as dictation reads it; nil: it can't be read.
+    var box: DictationTarget? {
+        get { lock.withLock { dictationBox } }
+        set { lock.withLock { dictationBox = newValue } }
+    }
 
     var front: WindowInfo? {
         get { lock.withLock { frontWindow } }
@@ -67,8 +81,15 @@ final class FakeDesktop: JarvisDesktop, @unchecked Sendable {
 
     func focusedTextEndsWithNonWhitespace() -> Bool? { false }
 
+    func dictationTarget() -> DictationTarget? { box }
+
+    func selectedText() -> String? { selection }
+
     func typeText(_ text: String) throws {
-        lock.withLock { typedTexts.append(text) }
+        lock.withLock {
+            typedTexts.append(text)
+            selected = nil
+        }
     }
 
     func pressKeys(_ chord: String) throws {}
@@ -87,6 +108,8 @@ final class FakeMicrophone: Microphone, @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
     private var problem: Error?
+    private var holding = false
+    private var begun = 0
     private var samplesHandler: (@Sendable ([Float]) -> Void)?
     private var failureHandler: (@Sendable (Error) -> Void)?
 
@@ -105,7 +128,21 @@ final class FakeMicrophone: Microphone, @unchecked Sendable {
         }
     }
 
+    /// `start` waits until this is false again, as the permission check and the audio engine take a moment.
+    var holdsStart: Bool {
+        get { lock.withLock { holding } }
+        set { lock.withLock { holding = newValue } }
+    }
+
+    /// How many times `start` was called.
+    var startsBegun: Int { lock.withLock { begun } }
+
     func start() async throws {
+        lock.withLock { begun += 1 }
+        while holdsStart {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
         try lock.withLock {
             if let problem {
                 throw problem
@@ -148,6 +185,7 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String] = []
     private var standing = ""
+    private var byLevel: [(level: Float, text: String)] = []
     private var heard: [Int] = []
     private var isClosed = false
 
@@ -166,6 +204,13 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
         set { lock.withLock { standing = newValue } }
     }
 
+    /// Phrases told apart by how loud they are (`TestAudio.tone(_:level:)`): what it hears is the text of each
+    /// stretch of sound in the audio, in order, whatever audio it's given and however often. Before `hears`.
+    var phrases: [(level: Float, text: String)] {
+        get { lock.withLock { byLevel } }
+        set { lock.withLock { byLevel = newValue } }
+    }
+
     /// The lengths of the audio it was given, silence aside.
     var calls: [Int] { lock.withLock { heard } }
 
@@ -176,6 +221,14 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
             // A warm-up's silence hears nothing and doesn't use up a reply.
             guard samples.contains(where: { $0 != 0 }) else { return Transcription(text: "", probability: 0) }
             heard.append(samples.count)
+            if !byLevel.isEmpty {
+                let texts = TestAudio.sounds(in: samples).compactMap { sound in
+                    byLevel.first { abs($0.level - sound.peak) < 0.02 }?.text
+                }
+
+                return Transcription(text: texts.joined(separator: " "), probability: 0.9, elapsed: 0.01)
+            }
+
             let text = replies.isEmpty ? standing : replies.removeFirst()
             return Transcription(text: text, probability: 0.9, elapsed: 0.01)
         }
@@ -186,10 +239,110 @@ final class FakeModel: SpeechModel, @unchecked Sendable {
     }
 }
 
-/// Silero that finds speech in all of the audio, or in none of it.
+/// Kroko in memory, phrases told apart by how loud they are (`phrases`, as `FakeModel.phrases`). A session finishes
+/// each stretch of sound once 0.7 s of silence follows it; the one still going is the partial, unpunctuated; `finish`
+/// finishes it too.
+final class FakeStreamingModel: StreamingSpeechModel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var byLevel: [(level: Float, text: String)] = []
+    private var made: [FakeSession] = []
+    private var whole = 0
+
+    var phrases: [(level: Float, text: String)] {
+        get { lock.withLock { byLevel } }
+        set { lock.withLock { byLevel = newValue } }
+    }
+
+    /// The sessions it started, in order.
+    var sessions: [FakeSession] { lock.withLock { made } }
+
+    /// Recordings it heard whole, rather than as they were spoken (warm-ups aside).
+    var transcriptions: Int { lock.withLock { whole } }
+
+    func text(of peak: Float) -> String {
+        lock.withLock { byLevel.first { abs($0.level - peak) < 0.02 }?.text ?? "" }
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        guard samples.contains(where: { $0 != 0 }) else { return Transcription(text: "", probability: 0) }
+        lock.withLock { whole += 1 }
+        let text = TestAudio.sounds(in: samples).map { self.text(of: $0.peak) }.joined(separator: " ")
+        return Transcription(text: text, probability: 0.9, elapsed: 0.01)
+    }
+
+    func startSession() throws -> SpeechSession {
+        let session = FakeSession(self)
+        lock.withLock { made.append(session) }
+        return session
+    }
+
+    func close() {}
+}
+
+final class FakeSession: SpeechSession, @unchecked Sendable {
+    private let model: FakeStreamingModel
+    private let lock = NSLock()
+    private var audio: [Float] = []
+    private var finishes = 0
+    private var isClosed = false
+
+    init(_ model: FakeStreamingModel) {
+        self.model = model
+    }
+
+    var finished: [String] { heard(atEnd: false).finished }
+
+    var partial: String { heard(atEnd: false).partial }
+
+    var acceptedSamples: Int { lock.withLock { audio.count } }
+
+    var finishCalls: Int { lock.withLock { finishes } }
+
+    var closed: Bool { lock.withLock { isClosed } }
+
+    func accept(_ chunk: [Float]) {
+        lock.withLock { audio += chunk }
+    }
+
+    func finish() -> [String] {
+        lock.withLock { finishes += 1 }
+        return heard(atEnd: true).finished
+    }
+
+    func close() {
+        lock.withLock { isClosed = true }
+    }
+
+    private func heard(atEnd: Bool) -> (finished: [String], partial: String) {
+        let audio = lock.withLock { self.audio }
+        let sounds = TestAudio.sounds(in: audio)
+        var finished: [String] = []
+        var partial = ""
+        for (i, sound) in sounds.enumerated() {
+            let next = i + 1 < sounds.count ? sounds[i + 1].start : audio.count
+            let text = model.text(of: sound.peak)
+            if atEnd || next - sound.end >= 11_200 {
+                finished.append(text)
+            } else {
+                partial = text.trimmingCharacters(in: CharacterSet(charactersIn: ".?!")).lowercased()
+            }
+        }
+
+        return (finished, partial)
+    }
+}
+
+/// Silero that finds speech in all of the audio, or in none of it, or (`bySound`) where there's sound.
 final class FakeDetector: SpeechDetecting, @unchecked Sendable {
     private let lock = NSLock()
     private var finds = true
+    private var sounds = false
+
+    /// Speech is each stretch of sound (`TestAudio.sounds`), so pauses end phrases.
+    var bySound: Bool {
+        get { lock.withLock { sounds } }
+        set { lock.withLock { sounds = newValue } }
+    }
 
     /// False: no speech anywhere, as in music or noise.
     var findsSpeech: Bool {
@@ -199,6 +352,12 @@ final class FakeDetector: SpeechDetecting, @unchecked Sendable {
 
     func detect(_ samples: [Float]) throws -> [SpeechRegion] {
         guard findsSpeech, !samples.isEmpty else { return [] }
+        if bySound {
+            return TestAudio.sounds(in: samples).map {
+                SpeechRegion(start: Double($0.start) / 16_000, end: Double($0.end) / 16_000)
+            }
+        }
+
         return [SpeechRegion(start: 0, end: Double(samples.count) / 16_000)]
     }
 
@@ -231,16 +390,20 @@ final class FakeRecognizer: WhisperRecognizing, @unchecked Sendable {
     func close() {}
 }
 
-/// whisper.cpp in memory: a model for each kind, by file name.
+/// whisper.cpp in memory: a model for each kind, by file name; and English dictation's model (ThumbFree's).
 final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     let english = FakeModel("english")
     let wake = FakeModel("wake")
     let hinglish = FakeModel("hinglish")
     let accurate = FakeModel("accurate")
+    let dictation = FakeModel("dictation")
+    let live = FakeStreamingModel()
     let detector = FakeDetector()
 
     private let lock = NSLock()
     private var loadedFiles: [String] = []
+    private var dictationLoads: [String] = []
+    private var dictationBroken = false
     private var given: [String: WhisperOptions] = [:]
     private var wakeGiven: WhisperOptions?
     private var warmed = 0
@@ -255,6 +418,27 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     var wakeOptions: WhisperOptions? { lock.withLock { wakeGiven } }
 
     var warmUps: Int { lock.withLock { warmed } }
+
+    /// English dictation's models loaded: "<id> from <folder> with <threads> threads".
+    var dictationLoaded: [String] { lock.withLock { dictationLoads } }
+
+    /// English dictation's model can't be loaded, as a damaged file can't.
+    var dictationFails: Bool {
+        get { lock.withLock { dictationBroken } }
+        set { lock.withLock { dictationBroken = newValue } }
+    }
+
+    func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel {
+        try lock.withLock {
+            if dictationBroken {
+                throw SpeechError.invalidData("Couldn't load the Parakeet model.")
+            }
+
+            dictationLoads.append("\(spec.id) from \(directory) with \(threads) threads")
+        }
+
+        return spec.streaming ? live : dictation
+    }
 
     func loadModel(at path: String, options: WhisperOptions) throws -> SpeechModel {
         let file = (path as NSString).lastPathComponent
@@ -286,7 +470,8 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
     }
 }
 
-/// The model files, in a folder that holds `present`; a download makes a file present.
+/// The model files, in a folder that holds `present` (file names, and ThumbFree models' ids); a download makes a file
+/// or model present, unless downloads fail.
 final class FakeModels: ModelFiles, @unchecked Sendable {
     static let small = "ggml-small.en-q8_0.bin"
     static let vad = "ggml-silero-v6.2.0.bin"
@@ -298,27 +483,67 @@ final class FakeModels: ModelFiles, @unchecked Sendable {
     private let lock = NSLock()
     private var present: Set<String>
     private var fetched: [String] = []
+    private var offline = false
+    private var holding = false
 
     init(folder: String, present: Set<String>) {
         self.folder = folder
         self.present = present
     }
 
+    /// What was downloaded, in order: file names, and ThumbFree models' ids.
     var downloads: [String] { lock.withLock { fetched } }
+
+    /// ThumbFree models' downloads fail, as without the internet.
+    var failsDownloads: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
+    }
 
     func find(_ name: String) -> String? {
         lock.withLock { present.contains(name) } ? (folder as NSString).appendingPathComponent(name) : nil
+    }
+
+    /// Whisper downloads wait until this is false again, as a slow first-run download does.
+    var holdsDownloads: Bool {
+        get { lock.withLock { holding } }
+        set { lock.withLock { holding = newValue } }
     }
 
     func isDownloadable(_ name: String) -> Bool { ModelDownloader.canDownload(name) }
 
     func download(_ name: String, progress: @escaping @Sendable (Int) -> Void) async throws {
         lock.withLock { fetched.append(name) }
+        while holdsDownloads {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
         for percent in [0, 50, 100] {
             progress(percent)
         }
 
         _ = lock.withLock { present.insert(name) }
+    }
+
+    func isInstalled(_ spec: ModelSpec) -> Bool { lock.withLock { present.contains(spec.id) } }
+
+    func directory(of spec: ModelSpec) -> String { (folder as NSString).appendingPathComponent(spec.id) }
+
+    func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws {
+        let fails = lock.withLock {
+            fetched.append(spec.id)
+            return offline
+        }
+
+        if fails {
+            throw DownloadError("The Internet connection appears to be offline.")
+        }
+
+        for percent in [0, 5, 50, 100] {
+            progress(percent)
+        }
+
+        _ = lock.withLock { present.insert(spec.id) }
     }
 }
 
@@ -353,6 +578,7 @@ final class FakeBrain: AssistantBrain, @unchecked Sendable {
     private var handler: (@Sendable (BrainStatus) -> Void)?
     private var asked = 0
     private var done: [String] = []
+    private var rewriting: (@Sendable (String, String) -> String)?
 
     /// - Parameters:
     ///   - missingBytes: What a download would fetch.
@@ -391,6 +617,18 @@ final class FakeBrain: AssistantBrain, @unchecked Sendable {
         lock.withLock { asked += 1 }
         try await Task.sleep(nanoseconds: 60_000_000_000)
         return ""
+    }
+
+    /// How it rewrites the text with the instruction; nil: it can't.
+    var rewrites: (@Sendable (String, String) -> String)? {
+        get { lock.withLock { rewriting } }
+        set { lock.withLock { rewriting = newValue } }
+    }
+
+    func rewrite(_ text: String, as instruction: String) async throws -> String {
+        record("rewrite: \(instruction)")
+        guard let rewrites else { throw BrainRewriteUnsupported() }
+        return rewrites(text, instruction)
     }
 
     @discardableResult
@@ -504,6 +742,7 @@ final class HostRig {
         present: Set<String> = [FakeModels.small, FakeModels.vad],
         brain: FakeBrain? = nil,
         board: Board? = nil,
+        history: HistoryStore? = nil,
         persistMemory: Bool = true,
         prepare: (AppPaths) -> Void = { _ in },
         post: AssistantHost.Post? = nil
@@ -524,17 +763,25 @@ final class HostRig {
                 sounds.value = cues
                 return cues
             },
-            copyText: { text in copied.update { $0.append(text) } })
+            copyText: { text in copied.update { $0.append(text) } },
+            bundleIdentifier: { [desktop] processId in
+                // The fake's windows have bundle identifiers for process names.
+                desktop.front.flatMap { $0.processId == processId ? $0.processName : nil }
+            })
         host = AssistantHost(
-            settings: settings, paths: paths, parts: parts, board: board, persistMemory: persistMemory,
-            post: post ?? onEvents)
+            settings: settings, paths: paths, parts: parts, board: board, history: history,
+            persistMemory: persistMemory, post: post ?? onEvents)
         log = HostLog(host)
     }
 
-    /// The defaults, with a fixed number of threads.
+    /// The defaults, with a fixed number of threads, English dictation heard with Whisper small.en (the voice
+    /// commands' model), so no other model loads, and dictation typed at the end, so the live preview doesn't use up
+    /// a model's replies.
     static func settings() -> AppSettings {
         var settings = AppSettings()
         settings.threads = 4
+        settings.englishDictationModel = .whisper
+        settings.liveTyping = false
         return settings
     }
 
@@ -564,8 +811,32 @@ final class HostRig {
 enum TestAudio {
     static func silence(_ seconds: Double) -> [Float] { [Float](repeating: 0, count: Int(seconds * 16_000)) }
 
-    static func tone(_ seconds: Double) -> [Float] {
-        (0..<Int(seconds * 16_000)).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000) * 0.3) }
+    /// A 440 Hz tone `level` loud at its peak.
+    static func tone(_ seconds: Double, level: Float = 0.3) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { Float(sin(2 * Double.pi * 440 * Double($0) / 16_000)) * level }
+    }
+
+    /// The stretches of sound in `samples` (runs without 0.1 s of silence), in order: where each starts and ends,
+    /// and its peak.
+    static func sounds(in samples: [Float]) -> [(start: Int, end: Int, peak: Float)] {
+        var found: [(start: Int, end: Int, peak: Float)] = []
+        var quiet = 0
+        for (i, sample) in samples.enumerated() {
+            if sample == 0 {
+                quiet += 1
+                continue
+            }
+
+            if let last = found.last, i - last.end <= 1_600 {
+                found[found.count - 1] = (last.start, i + 1, max(last.peak, abs(sample)))
+            } else {
+                found.append((i, i + 1, abs(sample)))
+            }
+
+            quiet = 0
+        }
+
+        return found
     }
 
     /// A quiet room, a phrase, and the pause that ends it.

@@ -404,7 +404,7 @@ final class NavigationTests: XCTestCase {
         let button = try XCTUnwrap(found.first)
 
         let result = try await rig.desktop.click(button)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: button.rect), result)
         XCTAssertEqual([kAXPressAction], new.actions)
         XCTAssertTrue(rig.pointer.clicks.isEmpty)
     }
@@ -455,7 +455,7 @@ final class NavigationTests: XCTestCase {
 
         for element in found {
             let result = try await rig.desktop.click(element)
-            XCTAssertEqual(.ok("Clicked."), result, element.name)
+            XCTAssertEqual(.ok("Clicked.", clickedRect: element.rect), result, element.name)
         }
 
         XCTAssertEqual(["AXSelected=true"], tab.changes)
@@ -482,13 +482,13 @@ final class NavigationTests: XCTestCase {
         rig.pointer.windowsAtPoint = [420]
         rig.keys.held = [.command]
         var result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
         XCTAssertEqual([CGPoint(x: 120, y: 210)], rig.pointer.clicks)
         XCTAssertTrue(rig.keys.held.isEmpty)
 
         refused.outcome = .unsupported
         result = try await rig.desktop.click(found[1])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[1].rect), result)
         XCTAssertEqual(CGPoint(x: 330, y: 210), rig.pointer.clicks.last)
         XCTAssertEqual(["accessibility action refused, clicking instead"], rig.log.lines)
 
@@ -516,11 +516,11 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual("click point is not in the target window: a window of this app's there", rig.log.lines.last)
         rig.clickThrough.insert(500)
         result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
 
         rig.pointer.windowsAtPoint = [430]
         result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
         XCTAssertEqual(4, rig.pointer.clicks.count)
 
         rig.permissions.mayPost = false
@@ -564,7 +564,7 @@ final class NavigationTests: XCTestCase {
         rig.ax.screenHit = badges
         rig.pointer.windowsAtPoint = [504, 420]
         let result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
         XCTAssertEqual([CGPoint(x: 120, y: 210)], rig.pointer.clicks)
     }
 
@@ -585,7 +585,7 @@ final class NavigationTests: XCTestCase {
         rig.pointer.windowsAtPoint = [420]
 
         var result = try await rig.desktop.click(button)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: button.rect), result)
         XCTAssertEqual([kAXPressAction], save.actions)
 
         save.outcome = .noAnswer
@@ -603,7 +603,7 @@ final class NavigationTests: XCTestCase {
 
         save.outcome = .unsupported
         result = try await rig.desktop.click(button)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: button.rect), result)
         XCTAssertEqual([CGPoint(x: 330, y: 210)], rig.pointer.clicks)
     }
 
@@ -628,7 +628,7 @@ final class NavigationTests: XCTestCase {
 
         format.children = [make(kAXMenuRole, x: 10, y: 74, width: 160, height: 200)]
         result = try await rig.desktop.click(popUp)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: popUp.rect), result)
         XCTAssertEqual("accessibility action got no answer, but its menu shows", rig.log.lines.last)
 
         save.children = [make(kAXMenuRole, x: 300, y: 74, width: 160, height: 200)]
@@ -733,13 +733,17 @@ final class NavigationTests: XCTestCase {
         let found = try await rig.desktop.listClickable(window)
         let chat = try XCTUnwrap(found.first { $0.name.hasPrefix("Family") })
 
+        let moved = CGRect(x: 0, y: 180, width: 600, height: 60)
+        rig.ax.onPerform = { _, action in
+            if action == AXName.scrollToVisible { row.frame = moved }
+        }
         rig.pointer.windowsAtPoint = [420]
         rig.ax.hit = time
         var result = try await rig.desktop.click(chat)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: ScreenRect(moved)), result)
         XCTAssertEqual([AXName.scrollToVisible], row.actions)
-        XCTAssertEqual([CGPoint(x: 300, y: 150)], rig.pointer.clicks)
-        XCTAssertEqual([CGPoint(x: 300, y: 150)], rig.ax.pointsHit)
+        XCTAssertEqual([CGPoint(x: moved.midX, y: moved.midY)], rig.pointer.clicks)
+        XCTAssertEqual(rig.pointer.clicks, rig.ax.pointsHit)
 
         rig.ax.hit = search
         result = try await rig.desktop.click(chat)
@@ -767,13 +771,13 @@ final class NavigationTests: XCTestCase {
         rig.pointer.windowsAtPoint = [420]
         rig.ax.hit = name
         var result = try await rig.desktop.click(applications)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: applications.rect), result)
         XCTAssertEqual([CGPoint(x: 100, y: 110)], rig.pointer.clicks)
         XCTAssertTrue(row.changes.isEmpty)
 
         rig.ax.hit = outline
         result = try await rig.desktop.click(applications)
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: applications.rect), result)
         XCTAssertEqual(1, rig.pointer.clicks.count)
         XCTAssertEqual(["AXSelected=true"], row.changes)
 
@@ -789,7 +793,7 @@ final class NavigationTests: XCTestCase {
 
             rig.ax.hit = control
             result = try await rig.desktop.click(applications)
-            XCTAssertEqual(.ok("Clicked."), result)
+            XCTAssertEqual(.ok("Clicked.", clickedRect: applications.rect), result)
         }
 
         XCTAssertEqual(1, rig.pointer.clicks.count)
@@ -811,7 +815,7 @@ final class NavigationTests: XCTestCase {
 
         rig.ax.screenHit = box
         var result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
         XCTAssertEqual([CGPoint(x: 120, y: 210)], rig.pointer.clicks)
 
         rig.ax.screenHit = FakeElement(pid: 77, role: kAXButtonRole)
@@ -845,7 +849,7 @@ final class NavigationTests: XCTestCase {
         rig.pointer.windowsAtPoint = [107, 420]
 
         var result = try await rig.desktop.click(found[0])
-        XCTAssertEqual(.ok("Clicked."), result)
+        XCTAssertEqual(.ok("Clicked.", clickedRect: found[0].rect), result)
         XCTAssertEqual([CGPoint(x: 120, y: 210)], rig.pointer.clicks)
 
         icons.frame = CGRect(x: 0, y: 150, width: 600, height: 100)
@@ -939,5 +943,65 @@ final class NavigationTests: XCTestCase {
         box.outcome = .gone
         result = try await rig.desktop.focusTextBox(found)
         XCTAssertEqual(changed, result)
+    }
+
+    func testMenuBarItemsSkipAppleAndAppMenusAndClickThroughPressOnly() async throws {
+        let rig = Rig()
+        let window = try front(rig, [])
+        let app = try XCTUnwrap(rig.ax.apps[42])
+
+        func menuItem(_ title: String, enabled: Bool = true, submenu: FakeElement? = nil) -> FakeElement {
+            let item = FakeElement(pid: 42, role: kAXMenuItemRole, title: title)
+            item[kAXEnabledAttribute] = enabled ? 1 : 0
+            item.actionNames = [kAXPressAction]
+            if let submenu {
+                item.children = [submenu]
+            }
+
+            return item
+        }
+
+        func barItem(_ title: String, _ items: [FakeElement]) -> FakeElement {
+            let menu = FakeElement(pid: 42, role: kAXMenuRole)
+            menu.children = items
+            let top = FakeElement(pid: 42, role: kAXMenuBarItemRole, title: title)
+            top.children = [menu]
+            return top
+        }
+
+        let shutDown = menuItem("Shut Down…")
+        let quit = menuItem("Quit Photo Booth")
+        let takePhoto = menuItem("Take Photo")
+        let disabledFlip = menuItem("Flip Photo", enabled: false)
+        let recentSubmenu = FakeElement(pid: 42, role: kAXMenuRole)
+        recentSubmenu.children = [menuItem("secret.jpg")]
+        let openRecent = menuItem("Open Recent", submenu: recentSubmenu)
+        let exportSubmenu = FakeElement(pid: 42, role: kAXMenuRole)
+        let exportGif = menuItem("Export GIF…")
+        exportSubmenu.children = [exportGif]
+        let share = menuItem("Share", submenu: exportSubmenu)
+
+        let bar = FakeElement(pid: 42, role: kAXMenuBarRole)
+        bar.children = [
+            barItem("Apple", [shutDown]),
+            barItem("Photo Booth", [quit]),
+            barItem("File", [takePhoto, disabledFlip, openRecent, share]),
+        ]
+        app[kAXMenuBarAttribute] = bar
+
+        let items = try await rig.desktop.listMenuItems(window)
+        XCTAssertEqual(["Take Photo", "Export GIF…"], items.map(\.name))
+        XCTAssertTrue(items.allSatisfy { $0.role == .menuItem && $0.rect.isEmpty })
+
+        let clicked = try await rig.desktop.click(items[0])
+        XCTAssertTrue(clicked.success)
+        XCTAssertEqual([kAXPressAction], takePhoto.actions)
+        XCTAssertTrue(rig.pointer.clicks.isEmpty, "never clicks (0, 0) on screen")
+
+        // If an item refuses AXPress, an empty menu rect fails cleanly instead of clicking (0, 0).
+        takePhoto.outcome = .unsupported
+        let refused = try await rig.desktop.click(items[0])
+        XCTAssertFalse(refused.success)
+        XCTAssertTrue(rig.pointer.clicks.isEmpty)
     }
 }

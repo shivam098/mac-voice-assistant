@@ -19,11 +19,11 @@ final class AppUITests: XCTestCase {
         let listening = await rig.startListening()
         XCTAssertTrue(listening)
 
-        for item in [menu.openApp, menu.ideaBoard, menu.whatYouCanSay, menu.settings] {
+        for item in [menu.openApp, menu.liveAvatar, menu.ideaBoard, menu.whatYouCanSay, menu.settings] {
             menu.click(item)
         }
 
-        XCTAssertEqual(rig.window.opened, [.home, .ideas, .help, .settings])
+        XCTAssertEqual(rig.window.opened, [.home, .avatar, .ideas, .help, .settings])
 
         menu.click(menu.toggle)
         let paused = await rig.until { rig.window.statuses.contains("Paused. Microphone is off.") }
@@ -49,12 +49,13 @@ final class AppUITests: XCTestCase {
         let copied = await rig.until { rig.window.statuses.contains("There's no untyped text.") }
         XCTAssertTrue(copied)
 
-        // The pill only while it has something to show: its flag, and once a word on what that does.
+        // The notch only shows during an interaction; its saved setting controls the amount of detail.
+        XCTAssertEqual(menu.showPill.title, StatusPill.expandedGlassTitle)
         XCTAssertEqual(menu.showPill.state, .on)
         menu.click(menu.showPill)
         XCTAssertTrue(rig.ui.pill.minimized)
         XCTAssertTrue(StateFlags.isSet(rig.paths.overlayMinimizedFlag))
-        XCTAssertEqual(rig.menuBar.balloons, [MenuBarRecorder.Shown(StatusPill.minimizedNote, warning: false)])
+        XCTAssertEqual(rig.menuBar.balloons, [MenuBarRecorder.Shown(StatusPill.compactGlassNote, warning: false)])
         menu.prepare()
         XCTAssertEqual(menu.showPill.state, .off)
         menu.click(menu.showPill)
@@ -122,11 +123,128 @@ final class AppUITests: XCTestCase {
         let badges = [ChoiceBadge(number: 1, rect: rect, label: "Issues")]
         host.raise(host.choicesChanged, badges)
         host.raise(host.highlight, rect)
+        host.raise(host.clicked, rect)
         host.raise(host.choicesChanged, nil)
         let drawn = await rig.until { rig.badges.shown.count == 2 }
         XCTAssertTrue(drawn)
         XCTAssertEqual(rig.badges.shown, [badges, nil])
         XCTAssertEqual(rig.badges.flashed, [rect])
+        XCTAssertEqual(rig.badges.ripples, [rect])
+        await rig.close()
+    }
+
+    func testStatusGrowsDownFromTheCutoutOrTheVisibleMenuOnOffsetDisplays() {
+        let frame = CGRect(x: -1600, y: 120, width: 1600, height: 1000)
+        let cutout = WakeNotchLayout(
+            screen: frame, visibleTop: 1087, topInset: 32, left: CGRect(x: -1600, y: 1088, width: 690, height: 32),
+            right: CGRect(x: -730, y: 1088, width: 730, height: 32))
+        XCTAssertTrue(cutout.wrapsCutout)
+        for size in [CGSize(width: 48, height: 16), CGSize(width: 215, height: 34), CGSize(width: 420, height: 110)] {
+            let panel = cutout.statusFrame(size)
+            XCTAssertEqual(panel.maxY, 1088, "flush with the bottom of the physical cutout at every height")
+            XCTAssertEqual(panel.midX, -820, "centre on the reported camera gap, not half the screen")
+        }
+        let flat = WakeNotchLayout(screen: frame, visibleTop: 1096, topInset: 0, left: nil, right: nil)
+        XCTAssertFalse(flat.wrapsCutout)
+        let fallback = flat.statusFrame(CGSize(width: 2000, height: 33))
+        XCTAssertEqual(fallback.midX, frame.midX)
+        XCTAssertEqual(fallback.maxY, 1096)
+        XCTAssertTrue(frame.contains(fallback))
+    }
+
+    @MainActor
+    func testInvisibleNotchTargetWakesOneGlassPanelWithoutTakingFocus() async throws {
+        let rig = try AppUIRig()
+        rig.makeUI()
+        let pill = rig.ui.pill
+        let panel = pill.panel
+        XCTAssertFalse(panel.isVisible, "no startup bubble")
+        let ready = await rig.startListening()
+        XCTAssertTrue(ready)
+        let layout = try XCTUnwrap(WakeNotchLayout.current())
+        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1)
+        XCTAssertEqual(panel.frame.midX, layout.anchor.x, accuracy: 1)
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        let idleFrame = panel.frame
+        for compact in [false, true] {
+            pill.minimized = compact
+            XCTAssertFalse(pill.isOnScreen, "neither detail setting should paint anything in standby")
+            XCTAssertEqual(panel.frame, idleFrame)
+            let view = try XCTUnwrap(panel.contentView)
+            view.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            XCTAssertTrue(Renderer.isBlank(image), "no idle dot, rim, or pill")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(image.colorAt(x: 0, y: 0)).alphaComponent, 1.0 / 255)
+        }
+        XCTAssertNil(Self.notchButton("Pause listening", in: panel.contentView))
+        let button = try XCTUnwrap(Self.notchButton("Wake Jarvis", in: panel.contentView))
+        let hit = panel.convertToScreen(button.convert(button.bounds, to: nil))
+        let point = CGPoint(x: layout.anchor.x, y: idleFrame.minY + 1)
+        XCTAssertTrue(hit.contains(point))
+        let hittable = await rig.until { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == panel.windowNumber }
+        XCTAssertTrue(hittable, "the native wake control must be reachable by the WindowServer, not just VoiceOver")
+        XCTAssertEqual(button.accessibilityLabel(), "Wake Jarvis")
+        XCTAssertNil(button.toolTip, "hovering should not reveal a standby tooltip")
+        XCTAssertTrue(button.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(button.accessibilityPerformPress())
+        let awake = await rig.until { rig.host.mode == .command && pill.surface == .glass && pill.isOnScreen }
+        XCTAssertTrue(awake)
+        let drewGlass = await rig.until {
+            guard let view = panel.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { return false }
+            view.cacheDisplay(in: view.bounds, to: image)
+            return !Renderer.isBlank(image)
+        }
+        XCTAssertTrue(drewGlass)
+        let pause = try XCTUnwrap(Self.notchButton("Pause listening", in: panel.contentView))
+        XCTAssertGreaterThanOrEqual(pause.bounds.width, 28)
+        XCTAssertTrue(pause.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(pause.accessibilityPerformPress())
+        let paused = await rig.until { rig.host.mode == .paused && !rig.hostRig.microphone.isRunning && !panel.isVisible }
+        XCTAssertTrue(paused)
+        rig.menuBar.menu.click(rig.menuBar.menu.toggle)
+        let resumed = await rig.until { rig.host.mode == .standby && pill.surface == .wakeTarget }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(panel.frame, idleFrame, "no visible bubble on resume")
+        rig.host.beginDictationCapture(19)
+        let recording = await rig.until { pill.model.dictating }
+        XCTAssertTrue(recording)
+        pill.showPreview("Preview words from the test microphone.")
+        XCTAssertEqual(pill.surface, .glass)
+        XCTAssertGreaterThan(panel.frame.height, idleFrame.height)
+        XCTAssertEqual(panel.frame.maxY, layout.anchor.y, accuracy: 1, "the transcript grows down, never by the Dock")
+        let pauseRecording = try XCTUnwrap(Self.notchButton("Pause listening", in: panel.contentView))
+        XCTAssertTrue(pauseRecording.accessibilityPerformPress())
+        let ended = await rig.until { rig.host.mode == .paused && !rig.hostRig.microphone.isRunning && !panel.isVisible }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(rig.hostRig.log.stopped, [19])
+        XCTAssertTrue(rig.hostRig.desktop.typed.isEmpty)
+        await rig.close()
+    }
+
+    @MainActor
+    private static func notchButton(_ label: String, in view: NSView?) -> NSButton? {
+        guard let view else { return nil }
+        view.layoutSubtreeIfNeeded()
+        if let button = view as? NSButton, button.accessibilityLabel() == label { return button }
+        return view.subviews.lazy.compactMap { notchButton(label, in: $0) }.first
+    }
+
+    @MainActor
+    func testTurningEffectsOffKeepsTheOriginalClickOutlineOnly() async throws {
+        let rig = try AppUIRig()
+        var settings = AppSettings()
+        settings.wakeAndClickEffects = false
+        rig.makeUI(settings: settings)
+        XCTAssertEqual(rig.ui.pill.surface, .plain)
+        let rect = ScreenRect(x: 10, y: 20, width: 30, height: 40)
+        rig.host.raise(rig.host.highlight, rect)
+        rig.host.raise(rig.host.clicked, rect)
+        await rig.drainMain()
+        XCTAssertEqual(rig.badges.flashed, [rect])
+        XCTAssertTrue(rig.badges.ripples.isEmpty)
         await rig.close()
     }
 
@@ -190,6 +308,113 @@ final class AppUITests: XCTestCase {
         await rig.close()
     }
 
+    /// The menu's Quick capture… opens Quick Entry (made once); ⏎ saves to the Inbox, ⌘⏎ to Today, and the status line
+    /// says where. For 10 seconds the menu offers Undo last capture, which takes it off the board.
+    @MainActor
+    func testQuickCaptureSavesAndTheMenuCanUndoIt() async throws {
+        let now = Locked(Date(timeIntervalSince1970: 1_800_000_000))
+        let board = try BoardStore(path: nil, clock: { now.value })
+        let rig = try AppUIRig(board: board)
+        rig.makeUI()
+        let menu = rig.menuBar.menu
+        let model = rig.ui.quickEntryModel
+        menu.click(menu.quickCapture)
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [true])
+
+        model.draft.title = "Book Goa flights"
+        model.draft.notes = "Long weekend"
+        model.save(today: false)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.inbox])
+        XCTAssertEqual(board.entries.first?.extras.source, .quickEntry)
+        XCTAssertEqual(board.entries.first?.extras.notes, "Long weekend")
+        XCTAssertEqual(rig.quickEntries.map(\.isVisible), [false], "it closes, ready for the next note")
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        let said = await rig.until { rig.window.statuses.contains("Saved to Inbox: “Book Goa flights”.") }
+        XCTAssertTrue(said, "\(rig.window.statuses)")
+
+        menu.menuNeedsUpdate(menu.menu)
+        XCTAssertFalse(menu.undoCapture.isHidden)
+        menu.click(menu.undoCapture)
+        XCTAssertEqual(board.items, [])
+        let removed = await rig.until { rig.window.statuses.contains("Removed “Book Goa flights” from your board.") }
+        XCTAssertTrue(removed)
+
+        // ⌘⏎: Today. Ten seconds on, there's no Undo any more.
+        rig.ui.showQuickEntry()
+        XCTAssertEqual(rig.quickEntries.map(\.shows), [2])
+        model.draft = QuickEntryDraft(title: "Call the bank", kind: .task)
+        model.save(today: true)
+        XCTAssertEqual(board.entries.map(\.extras.stage), [.today])
+        now.update { $0 = $0.addingTimeInterval(11) }
+        menu.prepare()
+        XCTAssertTrue(menu.undoCapture.isHidden)
+
+        // Esc drops the draft.
+        model.draft.title = "Never mind"
+        model.cancel()
+        XCTAssertEqual(model.draft, QuickEntryDraft())
+        XCTAssertEqual(board.items.count, 1)
+        await rig.close()
+    }
+
+    /// What Quick Entry saves: ⏎ to the Inbox, or with a time, a reminder scheduled already; ⌘⏎ to Today; the kind
+    /// picks the list. The time is shown as read before it's saved, and words that aren't a time can't be saved.
+    @MainActor
+    func testQuickEntrySavesWhereItsKeysSay() throws {
+        let india = TimeZone(secondsFromGMT: 19_800)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = india
+        // Thursday 3 Dec 2026, 10:00 in India.
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 10)))
+        let board = try BoardStore(path: nil, clock: { now }, timeZone: india)
+        let model = QuickEntryModel(clock: { now }, timeZone: india)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "tomorrow 5 pm")
+        XCTAssertEqual(model.resolvedWhen, "Fri 4 Dec, 5:00 PM")
+        XCTAssertEqual(model.saveLabel, "Set reminder")
+        let reminder = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(reminder.message, "Reminder set for Fri 4 Dec, 5:00 PM: “Call mom”.")
+        XCTAssertEqual(reminder.item.list, .reminders)
+        XCTAssertEqual(reminder.item.due, calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 17)))
+        XCTAssertEqual(board.entry(reminder.item.id)?.extras.stage, .anytime)
+
+        let idea = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "A voice game", kind: .idea), today: true, on: board, now: now, timeZone: india))
+        XCTAssertEqual(idea.message, "Saved to Today: “A voice game”.")
+        XCTAssertEqual(idea.item.list, .ideas)
+        XCTAssertEqual(board.entry(idea.item.id)?.extras.stage, .today)
+        XCTAssertEqual(board.views().today().map(\.id), [idea.item.id], "tomorrow's reminder is in Upcoming")
+
+        let brainstorm = try XCTUnwrap(QuickEntry.save(
+            QuickEntryDraft(title: "Pricing", kind: .brainstorm), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(brainstorm.item.list, .brainstorm)
+        XCTAssertEqual(board.entry(brainstorm.item.id)?.extras.stage, .inbox)
+
+        model.draft = QuickEntryDraft(title: "Call mom", when: "whenever")
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertTrue(model.whenUnreadable)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(try QuickEntry.save(QuickEntryDraft(title: "  "), today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 3)
+
+        // At 10 am "today" (9 am) has passed: Today, with no time. "Today 9 am" said so can't be saved.
+        model.draft = QuickEntryDraft(title: "File taxes", when: "today")
+        XCTAssertEqual(model.resolvedWhen, "Today, no time")
+        XCTAssertEqual(model.saveLabel, "Save to Today")
+        let late = try XCTUnwrap(QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertNil(late.item.due)
+        XCTAssertEqual(board.entry(late.item.id)?.extras.stage, .today)
+        XCTAssertEqual(late.message, "Saved to Today with no time (9:00 AM has passed): “File taxes”.")
+
+        model.draft = QuickEntryDraft(title: "Call the bank", when: "today 9 am")
+        XCTAssertTrue(model.whenPassed)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.resolvedWhen)
+        XCTAssertNil(try QuickEntry.save(model.draft, today: false, on: board, now: now, timeZone: india))
+        XCTAssertEqual(board.items.count, 4)
+    }
+
     /// At launch the window opens at Home, unless the app started in the background with nothing to ask: Windows shows
     /// it unless started in the background, and a Mac also opens it while a permission is missing, for Home to ask.
     @MainActor
@@ -214,6 +439,7 @@ final class AppUITests: XCTestCase {
     func testClosingTakesTheUIAwayAndStopsListening() async throws {
         let rig = try AppUIRig()
         rig.makeUI()
+        rig.ui.pill.showMode(.dictation)
         XCTAssertTrue(rig.ui.pill.isOnScreen)
         rig.ui.close()
         XCTAssertEqual(rig.window.finishedEditing, 1, "a note being edited is saved first")
@@ -270,16 +496,18 @@ final class AppUITests: XCTestCase {
         rig.makeUI(window: parts.window)
         let window = try XCTUnwrap(rig.ui.window as? MainWindow)
         let ideas = window.model.board
-        ideas.adding[.ideas] = "a voice game for kids"
-        ideas.add(to: .ideas)
+        ideas.show(.ideas)
+        ideas.adding = "a voice game for kids"
+        ideas.add()
         let balloon = try XCTUnwrap(rig.menuBar.balloons.last)
         XCTAssertTrue(balloon.message.hasPrefix("Something went wrong: "), balloon.message)
         XCTAssertTrue(balloon.warning)
-        XCTAssertEqual(ideas.columns[0].notes.map(\.text), ["A voice game for kids"], "the board keeps it in memory")
+        XCTAssertEqual(ideas.rows.map(\.title), ["A voice game for kids"], "the board keeps it in memory")
 
         window.model.showBoard(.reminders)
         XCTAssertEqual(window.model.page, .ideas)
-        XCTAssertEqual(ideas.glowing, .reminders, "“show my reminders” lights the list up")
+        XCTAssertEqual(ideas.list, .today, "“show my reminders” opens Today")
+        XCTAssertEqual(ideas.glowing, .today, "and lights it up")
         await rig.close()
     }
 
@@ -331,6 +559,9 @@ final class AppUIRig {
     private(set) var cards: [CardRecorder] = []
     private(set) var sounds = 0
     private(set) var quits = 0
+    private(set) var quickEntries: [QuickEntryRecorder] = []
+    /// What was said aloud; each is said at once.
+    private(set) var spoken: [String] = []
 
     /// - Parameter board: The idea board; an empty one in memory by default.
     init(brain: FakeBrain? = nil, board: BoardStore? = nil) throws {
@@ -354,7 +585,9 @@ final class AppUIRig {
     /// makes, rather than the recorder, when it's given.
     func makeUI(
         thumbFreeRunsToo: Bool = false,
-        window: (@MainActor (_ notice: @escaping @MainActor (String, Bool) -> Void) -> AppWindow)? = nil
+        settings: AppSettings = AppSettings(),
+        window: (@MainActor (_ notice: @escaping @MainActor (String, Bool) -> Void) -> AppWindow)? = nil,
+        guide: (@MainActor (AppUI.GuideEvents) -> GuideShowing)? = nil
     ) {
         let events = AppUI.AppEvents(
             notice: notice, thumbFreeChanged: thumbFreeChanged, permissionsChanged: permissionsChanged,
@@ -364,7 +597,9 @@ final class AppUIRig {
             parts.window = window
         }
 
-        ui = AppUI(host: host, app: events, settings: AppSettings(), paths: paths, board: board, parts: parts)
+        parts.guide = guide
+
+        ui = AppUI(host: host, app: events, settings: settings, paths: paths, board: board, parts: parts)
     }
 
     /// Starts the host, and waits until it listens for the wake word: the window has its status.
@@ -427,7 +662,32 @@ final class AppUIRig {
             quit: { [weak self] in
                 self?.quits += 1
             },
-            badges: { badges })
+            badges: { badges },
+            quickEntry: { [weak self] _ in
+                let entry = QuickEntryRecorder()
+                self?.quickEntries.append(entry)
+                return entry
+            },
+            speak: { [weak self] text, said in
+                self?.spoken.append(text)
+                said()
+            })
+    }
+}
+
+/// Quick Entry's panel: whether it's open.
+@MainActor
+final class QuickEntryRecorder: QuickEntryShowing {
+    private(set) var isVisible = false
+    private(set) var shows = 0
+
+    func show() {
+        isVisible = true
+        shows += 1
+    }
+
+    func close() {
+        isVisible = false
     }
 }
 
@@ -482,6 +742,7 @@ final class WindowRecorder: AppWindow {
     private(set) var brainChanges = 0
     private(set) var permissionChecks = 0
     private(set) var finishedEditing = 0
+    private(set) var weeklyReviews = 0
 
     func bring() {
         brought += 1
@@ -493,6 +754,10 @@ final class WindowRecorder: AppWindow {
 
     func showBoard(_ list: BoardList?) {
         boards.append(list)
+    }
+
+    func showWeeklyReview() {
+        weeklyReviews += 1
     }
 
     func showStatus(_ update: AssistantStatus) {
@@ -546,6 +811,7 @@ final class CardRecorder: ReminderCardWindow {
 final class BadgeRecorder: NumberBadges {
     private(set) var shown: [[ChoiceBadge]?] = []
     private(set) var flashed: [ScreenRect] = []
+    private(set) var ripples: [ScreenRect] = []
 
     func showBadges(_ badges: [ChoiceBadge]?) {
         shown.append(badges)
@@ -553,5 +819,9 @@ final class BadgeRecorder: NumberBadges {
 
     func flash(_ rect: ScreenRect) {
         flashed.append(rect)
+    }
+
+    func ripple(_ rect: ScreenRect) {
+        ripples.append(rect)
     }
 }

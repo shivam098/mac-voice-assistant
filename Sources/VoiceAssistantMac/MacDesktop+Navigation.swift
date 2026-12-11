@@ -47,6 +47,12 @@ extension MacDesktop {
         try await scanned("clickable scan") { [self] token in scanClickable(window, token) }
     }
 
+    /// Enabled leaf menu items in the app's menu bar (`File › Take Photo`, etc.), skipping the Apple and application
+    /// menus so system-wide power/quit items are never exposed.
+    public func listMenuItems(_ window: WindowInfo) async throws -> [UiElement] {
+        try await scanned("menu scan") { [self] token in scanMenuItems(window, token) }
+    }
+
     /// Enabled text boxes that show in the window and take typed text, but not password boxes (C#'s
     /// `ListTextBoxesAsync`).
     public func listTextBoxes(_ window: WindowInfo) async throws -> [UiElement] {
@@ -97,6 +103,83 @@ extension MacDesktop {
         }
 
         log("clickable scan: \(result.count) of \(found) in \(milliseconds(since: start)) ms")
+        return result
+    }
+
+    /// Walks the app's menu bar (`kAXMenuBarAttribute`), skipping the Apple and app menus (`index < 2`) and
+    /// Services / Open Recent submenus, returning enabled leaf menu items (up to 150 items within 0.6 s).
+    func scanMenuItems(_ window: WindowInfo, _ token: WorkToken) -> [UiElement] {
+        let start = clock.now()
+        guard let pid = pid_t(exactly: window.processId), pid != ownProcess,
+              let bar = try? ax.element(kAXMenuBarAttribute, of: ax.application(pid)),
+              let barNode = try? ax.node(bar) else {
+            return []
+        }
+
+        let deadline = start + 0.6
+        let skippedSubmenus: Set<String> = ["services", "open recent"]
+        var visited = 0
+        var result: [UiElement] = []
+
+        func walkMenu(_ menu: AnyObject, depth: Int) {
+            guard depth <= 2, visited < 300, result.count < 150, !token.isCancelled, clock.now() <= deadline,
+                  let menuNode = try? ax.node(menu) else {
+                return
+            }
+
+            visited += 1
+            for item in menuNode.children {
+                guard visited < 300, result.count < 150, !token.isCancelled, clock.now() <= deadline,
+                      let node = try? ax.node(item) else {
+                    break
+                }
+
+                visited += 1
+                guard node.role == kAXMenuItemRole, node.enabled != false else { continue }
+                guard let raw = node.title ?? node.label else { continue }
+                let title = DotNet.trim(raw)
+                guard !title.isEmpty else { continue }
+
+                var submenu: AnyObject?
+                for child in node.children {
+                    if (try? ax.role(of: child)) == kAXMenuRole {
+                        submenu = child
+                        break
+                    }
+                }
+
+                if let submenu {
+                    if !skippedSubmenus.contains(DotNet.lowerInvariant(title)) {
+                        walkMenu(submenu, depth: depth + 1)
+                    }
+                } else {
+                    let id = registry.register(item, inPage: false)
+                    result.append(
+                        UiElement(id: id, name: title, role: .menuItem, rect: ScreenRect(x: 0, y: 0, width: 0, height: 0)))
+                }
+            }
+        }
+
+        for (index, barItem) in barNode.children.enumerated() where index >= 2 {
+            guard !token.isCancelled, clock.now() <= deadline,
+                  let topNode = try? ax.node(barItem), topNode.enabled != false else {
+                continue
+            }
+
+            let topTitle = DotNet.trim(topNode.title ?? "")
+            if DotNet.equalsOrdinalIgnoreCase(topTitle, "Apple") {
+                continue
+            }
+
+            for child in topNode.children where (try? ax.role(of: child)) == kAXMenuRole {
+                walkMenu(child, depth: 1)
+            }
+        }
+
+        if !result.isEmpty {
+            log("menu scan: \(result.count) in \(milliseconds(since: start)) ms")
+        }
+
         return result
     }
 
@@ -398,8 +481,14 @@ extension MacDesktop {
 
     /// The window's app when it needs asking to describe its pages; nil for one that doesn't, or this app.
     func wakeable(_ window: WindowInfo) -> Wakeable? {
-        guard let pid = pid_t(exactly: window.processId), pid != ownProcess, let app = workspace.app(pid),
-              let attribute = wakeAttribute(app) else { return nil }
+        guard let pid = pid_t(exactly: window.processId), let app = workspace.app(pid) else { return nil }
+        return wakeable(app)
+    }
+
+    /// `app` when it needs asking to describe its pages; nil for one that doesn't, or this app.
+    func wakeable(_ app: RunningApp) -> Wakeable? {
+        let pid = app.processIdentifier
+        guard pid != ownProcess, let attribute = wakeAttribute(app) else { return nil }
         return Wakeable(pid: pid, key: "\(pid) \(app.processName)", attribute: attribute)
     }
 
@@ -483,32 +572,37 @@ extension MacDesktop {
             return .fail("That changed on screen. Try again.")
         }
 
-        let outcome = try await Background.run(Self.accessibilityTimeout) { [self] token -> String? in
+        let outcome = try await Background.run(Self.accessibilityTimeout) { [self] token -> (String?, ScreenRect) in
             // The confirmed name must still be the element's name: a page drawn again must not turn "click 7" or a
             // confirmed "yes" into a click on something else.
             guard let node = try? ax.node(live.element),
                   clickableName(live.element, node, inPage: live.inPage) == element.name else {
-                return Self.changedOnScreen
+                return (Self.changedOnScreen, element.rect)
             }
 
-            return activateElement(
-                live.element, element.rect, preferSelect: element.role == .tab, inPage: live.inPage, front, token)
+            var bounds = node.frame.flatMap { $0.isEmpty ? nil : ScreenRect($0) } ?? element.rect
+            let error = activateElement(
+                live.element, element.rect, preferSelect: element.role == .tab, inPage: live.inPage, front, token,
+                aimedAt: { bounds = $0 })
+            return (error, bounds)
         }
 
         let error: String?
+        let bounds: ScreenRect?
         switch outcome {
         case .finished(let result):
-            error = result
+            (error, bounds) = result
         case .timedOut:
             log("click timed out")
             error = Self.timedOut
+            bounds = nil
         }
 
         if error == Self.unanswered {
             return .fail("\(label(front)) didn't answer, so I didn't click again.")
         }
 
-        return error.map { DesktopResult.fail("I couldn't click that (\($0)).") } ?? .ok("Clicked.")
+        return error.map { DesktopResult.fail("I couldn't click that (\($0)).") } ?? .ok("Clicked.", clickedRect: bounds)
     }
 
     /// C#'s `Activate`. A web grid's row or cell is clicked for real (`clickGridItem`), and so is an app's table or
@@ -520,7 +614,7 @@ extension MacDesktop {
     /// not.
     func activateElement(
         _ element: AnyObject, _ rect: ScreenRect, preferSelect: Bool, inPage: Bool, _ window: WindowInfo,
-        _ token: WorkToken
+        _ token: WorkToken, aimedAt: (ScreenRect) -> Void = { _ in }
     ) -> String? {
         let role: String?
         do {
@@ -533,13 +627,13 @@ extension MacDesktop {
         let isRow: Bool = role == kAXRowRole || role == kAXCellRole
         if isRow && inPage && !preferSelect {
             // Web grid rows (chat lists) only highlight when selected through Accessibility; they open on a real click.
-            return token.isCancelled ? Self.timedOut : clickGridItem(element, rect, window, token, native: false)
+            return token.isCancelled ? Self.timedOut : clickGridItem(element, rect, window, token, native: false, aimedAt)
         }
 
         if isRow && !preferSelect && !token.isCancelled {
             // An app's rows take AXSelected, but some act only on a real click (Finder's sidebar goes to the folder):
             // clicked for real when the click lands on the row itself, else selected below.
-            let clicked = clickGridItem(element, rect, window, token, native: true)
+            let clicked = clickGridItem(element, rect, window, token, native: true, aimedAt)
             if clicked == nil || clicked == Self.timedOut {
                 return clicked
             }
@@ -603,6 +697,11 @@ extension MacDesktop {
             return Self.timedOut
         }
 
+        guard !rect.isEmpty else {
+            return Self.changedOnScreen
+        }
+
+        aimedAt(rect)
         return clickAt(CGPoint(x: rect.centerX, y: rect.centerY), window, token)
     }
 
@@ -614,7 +713,8 @@ extension MacDesktop {
     /// there is asked of the window's app, where the C# asks the whole screen: `clickAt` checks no other window covers
     /// the point. Nil when it clicked, else why not.
     func clickGridItem(
-        _ element: AnyObject, _ rect: ScreenRect, _ window: WindowInfo, _ token: WorkToken, native: Bool
+        _ element: AnyObject, _ rect: ScreenRect, _ window: WindowInfo, _ token: WorkToken, native: Bool,
+        _ aimedAt: (ScreenRect) -> Void
     ) -> String? {
         if ((try? ax.actions(of: element)) ?? []).contains(AXName.scrollToVisible) {
             if token.isCancelled {
@@ -633,6 +733,7 @@ extension MacDesktop {
             target = now
         }
 
+        aimedAt(target)
         let point = CGPoint(x: target.centerX, y: target.centerY)
         var accepted = [element]
         var parent = try? ax.element(kAXParentAttribute, of: element)

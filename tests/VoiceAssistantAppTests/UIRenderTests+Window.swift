@@ -9,8 +9,8 @@ import XCTest
 @testable import VoiceAssistantApp
 
 /// The window's pages (see `Renderer`), to compare with the Windows app's: the window at each page, Home with and
-/// without the permissions card, Settings with the AI brain downloading, ready and failed, and "What you can say" with
-/// searches. Reduce motion is on, so the pages show without their fades.
+/// without the permissions card, Settings with the AI brain downloading, ready and failed and with the microphone
+/// choices changed, and "What you can say" with searches. Reduce motion is on, so the pages show without their fades.
 extension UIRenderTests {
     @MainActor
     func testTheWindowAtHome() throws {
@@ -89,6 +89,67 @@ extension UIRenderTests {
             Renderer.render(
                 SettingsContent(model: ready).padding(24).frame(width: 670).background(Color(Theme.background)),
                 "settings-5-narrowest-window")
+
+            var microphone = AppSettings()
+            microphone.listenWith = .builtIn
+            microphone.headphonePress = .muteMicrophone
+            Renderer.render(Self.settings(rig.settings(microphone)), "settings-6-built-in-microphone-press-mutes")
+
+            // Settings › Speed with Fast mode, Right Shift to hold and the fast English model for commands.
+            var fast = AppSettings()
+            fast.speed = .fast
+            fast.holdToTalkKey = .rightShift
+            fast.commandRecognition = .fastEnglish
+            Renderer.render(Self.settings(rig.settings(fast)), "settings-7-speed-fast")
+        }
+    }
+
+    /// The real window as the compositor draws it, in Light and Dark appearance: the system's sidebar (Liquid Glass on
+    /// macOS 26 and later), the cards and the native controls, at Home with Accessibility missing after macOS asked
+    /// for it, on the board, in Settings and in What you can say. Only when the pictures are kept.
+    @MainActor
+    func testTheWindowInLightAndDarkAppearance() async throws {
+        guard Renderer.folder != nil else { return }
+        guard #available(macOS 14.4, *) else { throw XCTSkip("needs ScreenCaptureKit's own-window capture") }
+        let reduceMotion = Motion.reduceMotion
+        Motion.reduceMotion = { true }
+        defer { Motion.reduceMotion = reduceMotion }
+        let rig = PageRig()
+        defer { rig.folder.remove() }
+        let board = try rig.board()
+        try board.add(.reminders, "Call mom", due: rig.now.value.addingTimeInterval(25 * 60))
+        try board.add(.reminders, "Pay the rent", due: rig.now.value.addingTimeInterval(-10 * 60))
+        try board.add(.ideas, "A voice game for kids")
+        try board.add(.todo, "Book the dentist for Thursday morning")
+        rig.system.accessibility = false
+        rig.system.postEvents = false
+        rig.system.listen = false
+        let keys = KeyNames(dictation: "Right Option")
+        let home = rig.home(board: board, keys: keys)
+        home.allow(.accessibility)
+        for (minute, kind, message) in Self.session {
+            rig.now.update { $0 = PageRig.date("2026-11-26 16:0\(minute)") }
+            home.showStatus(AssistantStatus(mode: .paused, kind: kind, message: message))
+        }
+
+        let clock = Locked(rig.now.value.addingTimeInterval(-26 * 3600))
+        let history = HistoryStore(path: nil, keeps: true, clock: { clock.value })
+        for (minutes, app, text) in Self.dictations {
+            clock.update { $0 = $0.addingTimeInterval(TimeInterval(minutes * 60)) }
+            history.add(text, app: app)
+        }
+
+        for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            for page in [AppPage.home, .ideas, .history, .settings, .help] {
+                let model = WindowModel(
+                    home: home, settings: rig.settings(keys: keys), help: HelpModel(keys: keys),
+                    board: rig.ideas(board, keys: keys), history: HistoryModel(store: history, saveKeep: { _ in }))
+                model.show(page)
+                let window = MainWindow.makeWindow()
+                window.appearance = NSAppearance(named: appearance)
+                window.contentView = NSHostingView(rootView: MainWindowView(model: model))
+                try await WindowCapture.save(window, "window-modern-\(page)-\(suffix)")
+            }
         }
     }
 
@@ -105,6 +166,154 @@ extension UIRenderTests {
                 Renderer.render(Self.window(window), "help-\(index + 1)-search-\(search)")
             }
         }
+    }
+
+    /// Dictations for History: minutes after the one before, the app, and the text.
+    private static let dictations: [(Int, String, String)] = [
+        (0, "Notes", "Things to do today:\n- Order groceries.\n- Go on a walk.\n- Call mom."),
+        (95, "Mail", "Hey Tim,\n\nWould love to connect. Are you available on Friday at 4 PM?\n\nThanks,\nBen"),
+        (1300, "Slack", "Sounds good, see you at 5"),
+        (60, "Visual Studio Code", "Rename it to userName, then commit."),
+    ]
+
+    @MainActor
+    func testTheLiveAvatarPage() {
+        EmmaFaceLoader.shared.loadNow()
+        Self.withoutMotion {
+            let rig = PageRig()
+            defer { rig.folder.remove() }
+            let avatar = AvatarModel(
+                paths: rig.paths,
+                assistant: rig.assistant,
+                secrets: MemoryAvatarSecretStore(),
+                autoAnimate: false)
+            let window = WindowModel(
+                home: rig.home(board: nil),
+                settings: rig.settings(),
+                help: HelpModel(keys: KeyNames()),
+                board: rig.emptyIdeas(),
+                avatar: avatar)
+            window.show(.avatar)
+            var speakingFrame = AvatarExpressionFrame()
+            speakingFrame.jawOpen = 0.24
+            speakingFrame.mouthSmile = 0.35
+            speakingFrame.browInnerUp = 0.14
+            speakingFrame.headPitch = -0.02
+            speakingFrame.headYaw = 0.04
+            speakingFrame.gestureBeat = 0.56
+            speakingFrame.gestureOpenPalm = 0.62
+            speakingFrame.voiceEnergy = 0.38
+            XCTAssertEqual(avatar.settings.engineStyle, .photorealisticFace, "Emma is the default face")
+            avatar.setEngineStyle(.human3D)
+            avatar.applyExpressionForPreview(speakingFrame, turnState: .speaking)
+            Renderer.render(Self.window(window), "window-7-live-avatar-3d-human")
+
+            avatar.applyExpressionForPreview(AvatarExpressionFrame(), turnState: .offline)
+            avatar.setEngineStyle(.photorealisticFace)
+            avatar.setVoiceProvider(.openAIRealtime)
+            Renderer.render(Self.window(window), "window-8-live-avatar-photoreal-face")
+
+            Renderer.render(
+                AvatarCompanionView(model: avatar, onExpand: {}, onClose: {}).padding(12).background(Color(Theme.background)),
+                "avatar-companion-panel")
+
+            // Emma's mouth and eyes in a few states, on the floating companion's stage.
+            for (name, frame) in Self.emmaStates {
+                avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                Renderer.render(
+                    AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                    "avatar-emma-\(name)")
+            }
+
+            // Emma saying "Hello, I'm Jarvis", one picture per viseme, as the text lip-sync drives her.
+            // The 3D human follows the same visemes through its blendshapes.
+            if Renderer.folder != nil {
+                let frames = Self.lipSyncFrames("Hello, I'm Jarvis")
+                for (index, (label, frame)) in frames.enumerated() {
+                    avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                    Renderer.render(
+                        AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                        String(format: "avatar-emma-lipsync-%02d-%@", index, label))
+                }
+                avatar.setEngineStyle(.human3D)
+                for (label, frame) in frames where ["O", "PP", "I"].contains(label) {
+                    avatar.applyExpressionForPreview(frame, turnState: .speaking)
+                    Renderer.render(
+                        AvatarStageCard(model: avatar, compact: true).frame(width: 248, height: 268),
+                        "avatar-3d-lipsync-\(label)")
+                }
+                avatar.setEngineStyle(.photorealisticFace)
+            }
+        }
+    }
+
+    /// Expression frames at the middle of each viseme of `text`, spoken at an average pace with a voice that pauses
+    /// at its punctuation, through `TextLipSync` as the app runs it (60 samples a second).
+    private static func lipSyncFrames(_ text: String) -> [(String, AvatarExpressionFrame)] {
+        let secondsPerUnit = 0.075
+        let track = LipsyncEnglish.track(for: text)
+        let lead = 0.1
+        let length = lead + track.totalUnits * secondsPerUnit + 0.1
+        let envelope = (0..<Int(length * 100)).map { frame -> Float in
+            let units = (Double(frame) * 0.01 - lead) / secondsPerUnit
+            guard units >= 0, units < track.totalUnits else { return 0 }
+            let viseme = track.segments[track.index(at: units)].viseme
+            return viseme == .sil ? 0 : viseme.isVowel ? 0.22 : 0.09
+        }
+        var sync = TextLipSync()
+        sync.completeText(text)
+        sync.appendAudio(ScheduledSpeechAudio(start: 0, end: length, envelope: envelope))
+        sync.finishGeneration()
+
+        let centres = track.segments.filter { $0.viseme != .sil }
+            .map { ($0.viseme.code, lead + ($0.start + $0.duration / 2) * secondsPerUnit) }
+        var frames: [(String, AvatarExpressionFrame)] = []
+        var next = 0
+        var time = 0.0
+        while next < centres.count, time < length {
+            let sample = sync.sample(at: time)
+            if time + 0.5 / 60 >= centres[next].1, let sample {
+                let quiet = VisemeProsodyAnalyzer.VisemeSample(
+                    jawOpen: 0, mouthWide: 0, mouthFunnel: 0, mouthPucker: 0, lipPress: 0, browLift: 0.1,
+                    beatImpulse: 0, energy: sample.loudness * 0.6)
+                let mouth = VisemeArticulation.blend(sample, with: quiet)
+                var frame = AvatarExpressionFrame()
+                frame.jawOpen = mouth.jawOpen
+                frame.mouthWide = mouth.mouthWide
+                frame.mouthFunnel = mouth.mouthFunnel
+                frame.mouthPucker = mouth.mouthPucker
+                frame.lipPress = mouth.lipPress
+                frame.mouthSmile = 0.2
+                frame.voiceEnergy = mouth.energy
+                frame.visemes = sample.top(4)
+                frame.visemeConfidence = sample.confidence
+                frames.append((centres[next].0, frame))
+                next += 1
+            }
+            time += 1.0 / 60
+        }
+        return frames
+    }
+
+    /// Expression frames for Emma's renders: an open vowel, rounded lips, a sibilant, closed lips and a blink.
+    private static var emmaStates: [(String, AvatarExpressionFrame)] {
+        var open = AvatarExpressionFrame()
+        open.jawOpen = 0.7
+        open.voiceEnergy = 0.6
+        var round = AvatarExpressionFrame()
+        round.jawOpen = 0.35
+        round.mouthFunnel = 0.8
+        round.mouthPucker = 0.6
+        var spread = AvatarExpressionFrame()
+        spread.jawOpen = 0.08
+        spread.mouthWide = 0.8
+        var closed = AvatarExpressionFrame()
+        closed.jawOpen = 0.1
+        closed.lipPress = 0.7
+        var blink = AvatarExpressionFrame()
+        blink.eyeBlinkLeft = 1
+        blink.eyeBlinkRight = 1
+        return [("aa", open), ("o", round), ("ss", spread), ("pp", closed), ("blink", blink)]
     }
 
     /// A session's messages: minute, kind and text.

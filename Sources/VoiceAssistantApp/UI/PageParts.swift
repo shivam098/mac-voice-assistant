@@ -145,7 +145,7 @@ struct PlainTextBox: NSViewRepresentable {
         Coordinator(text: $text)
     }
 
-    /// Plain 13-point text in the theme's colour on the card, kept as typed.
+    /// Plain 13-point text in the system's label colour, which follows Light and Dark appearance, kept as typed.
     static func configure(_ box: NSTextView) {
         box.isRichText = false
         box.importsGraphics = false
@@ -161,7 +161,7 @@ struct PlainTextBox: NSViewRepresentable {
         box.isContinuousSpellCheckingEnabled = false
         box.isGrammarCheckingEnabled = false
         box.font = NSFont.systemFont(ofSize: 13)
-        box.textColor = NSColor(Color(Theme.text))
+        box.textColor = .labelColor
         box.drawsBackground = false
     }
 

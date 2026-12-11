@@ -17,14 +17,23 @@ extension InteractionController {
     /// before it asked never answers it. Safe to read from any thread.
     public var brainChanges: Int { brainActivity.count }
 
+    /// Fast mode (Settings › Speed).
+    var fast: Bool { options.speed == .fast }
+
+    /// What a message about something the brain couldn't do adds in Fast mode: Accurate may manage it.
+    var fastHint: String { fast ? " " + AssistantSpeed.fastModeHint : "" }
+
     var brainTakes: Bool {
         guard let availability = brain?.availability else { return false }
         return availability != .off && availability != .notInstalled
     }
 
-    enum StepResult {
+    enum StepResult: Equatable {
         case done
         case stop
+
+        /// Nothing in the newly opened window matched a blind click planned before it opened.
+        case notFoundOnNewScreen
 
         /// Asked a question or waiting for "yes": the plan stops without failing.
         case waiting
@@ -32,9 +41,12 @@ extension InteractionController {
 
     /// One plan as it runs, shared by its steps and by a step waiting for "yes".
     final class BrainRun {
+        let request: String
         var heard: String
-        let say: String
+        var say: String
         var started: Date
+        let browser: WebBrowser?
+        let onlyPages: Bool
 
         /// The place shown before the plan ran: the final message shows the place only if a step changed it.
         let placeBefore: String?
@@ -46,11 +58,36 @@ extension InteractionController {
         /// Characters (UTF-16 units) typed by this plan so far: more than the limit in all needs a "yes".
         var typedChars = 0
 
-        init(heard: String, say: String, started: Date, placeBefore: String?) {
+        /// Whether the immediately preceding step opened or focused an app or web page, so a blind step right after it
+        /// that misses can re-scan once without ever repeating an already-run action.
+        var changedWindow = false
+        var lastOpenedLink: WebLink?
+        var replanned = false
+        var stepsRun = 0
+        var replacementSteps: [BrainStep]?
+
+        /// The plan's steps as the checklist shows them (`onSteps`), from the first planned; `checklistBase` is where
+        /// the steps running now start in it (a new screen read again replaces the rest).
+        var checklist: [TaskStep] = []
+        var checklistBase = 0
+
+        /// The front window as the plan started, for the checklist to attach to.
+        var window: ScreenRect?
+
+        /// The checklist last sent was a finished one: the panel will go by itself.
+        var checklistEnded = false
+
+        init(
+            request: String = "", heard: String, say: String, started: Date, placeBefore: String?,
+            browser: WebBrowser? = nil, onlyPages: Bool = false
+        ) {
+            self.request = request
             self.heard = heard
             self.say = say
             self.started = started
             self.placeBefore = placeBefore
+            self.browser = browser
+            self.onlyPages = onlyPages
         }
     }
 
@@ -73,7 +110,10 @@ extension InteractionController {
     /// reported), or, with `onlyPages`, the plan opened no page (not reported: the caller carries on). Otherwise
     /// whether the plan ran to the end (or stopped to ask something). `onlyPages`: the request asked for a page ("open
     /// X in a new tab"), so only the steps that open one run.
-    func askBrain(_ request: String, _ heard: String, onlyPages: Bool = false) async throws -> Bool? {
+    func askBrain(
+        _ request: String, _ heard: String, onlyPages: Bool = false, in browser: WebBrowser? = nil,
+        pointOnly: Bool = false
+    ) async throws -> Bool? {
         guard let brain else { return nil }
         brainRequest = nil
         brainActivity.set(running: true)
@@ -84,7 +124,7 @@ extension InteractionController {
             report(
                 .info,
                 brain.availability == .ready ? "Thinking…" : "Waking up the AI brain (a few seconds the first time)…",
-                heard)
+                heard, phase: .thinking)
             let screen = try await describeScreen(request)
             trace(
                 "brain: screen of \(screen.scanned) windows, \(screen.items) items, \(screen.text.utf16.count) chars "
@@ -100,7 +140,7 @@ extension InteractionController {
 
                 if error is CancellationError || error is BrainPlanTimeout {
                     trace("brain: no answer in time")
-                    report(.warning, "The AI brain took too long. Try again, or say it another way.", heard)
+                    report(.warning, "The AI brain took too long. Try again, or say it another way." + fastHint, heard)
                     return nil
                 }
 
@@ -116,9 +156,11 @@ extension InteractionController {
                 plan = parsed
             case .failure(let unusable):
                 trace("brain: unusable reply (\(unusable.reason))")
-                report(.warning, "I couldn't work out how to do that. Try saying it another way.", heard)
+                report(.warning, "I couldn't work out how to do that. Try saying it another way." + fastHint, heard)
                 return nil
             }
+
+            lastTiming = CommandTiming(outcome: .plan, planMs: elapsed())
 
             var steps = BrainPlan.tidy(plan.steps)
             var say = plan.say
@@ -127,6 +169,11 @@ extension InteractionController {
                 ? " (\(plan.steps.count - steps.count) new-tab step dropped)"
                 : ""
             trace("brain: plan [\(tools)] in \(elapsed()) ms\(dropped)")
+            if pointOnly {
+                // "Show me …": the plan only says where to point; none of it runs.
+                return try await pointFromPlan(steps, say, heard)
+            }
+
             if onlyPages {
                 guard let pages = BrainPlan.onlyPages(steps) else {
                     // "A new GitHub tab" planned as switching to the GitHub app and clicking there: never what was
@@ -150,9 +197,12 @@ extension InteractionController {
                 unbind()
             }
 
-            let run = BrainRun(heard: heard, say: say, started: options.clock(), placeBefore: place)
+            let run = BrainRun(
+                request: request, heard: heard, say: say, started: options.clock(), placeBefore: place,
+                browser: browser, onlyPages: onlyPages)
             return try await runPlan(run, steps, 0, confirmedFirst: false)
         } catch is CancellationError where Task.isCancelled {
+            stopFollowingFocus()
             trace("brain: stopped")
             report(.info, "Stopped.", heard)
             return false
@@ -160,12 +210,17 @@ extension InteractionController {
     }
 
     /// The model's reply, or `BrainPlanTimeout` after `ControllerOptions.brainPlanLimit` (C#'s linked token that
-    /// cancels after 60 s).
+    /// cancels after 60 s). Fast mode asks for a shorter one.
     private func complete(_ brain: BrainModel, _ messages: [ChatTurn]) async throws -> String {
         // At most a day, which also stands for .infinity ("no limit"), so the sleep's nanoseconds stay in range.
         let limit = min(max(0, options.brainPlanLimit), 86_400)
+        let fast = self.fast
         return try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { try await brain.complete(messages) }
+            group.addTask {
+                fast
+                    ? try await brain.complete(messages, maxTokens: BrainPlan.fastMaxTokens)
+                    : try await brain.complete(messages)
+            }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
                 return nil
@@ -198,6 +253,7 @@ extension InteractionController {
         do {
             return try await runPlan(pending.run, pending.steps, pending.next, confirmedFirst: true)
         } catch is CancellationError where Task.isCancelled {
+            stopFollowingFocus()
             trace("brain: stopped")
             report(.info, "Stopped.", heard)
             return false
@@ -214,28 +270,159 @@ extension InteractionController {
             return !run.say.isEmpty
         }
 
-        for i in stride(from: start, to: steps.count, by: 1) {
+        // However the plan stops (cancelled between steps, a re-read screen that threw, a return below), the
+        // checklist ends, so it never stays on the screen.
+        run.checklistEnded = false
+        defer { endSteps(run) }
+        if run.checklist.isEmpty {
+            let platform = desktop.brainPlatform
+            run.checklist = steps.map { TaskStep(TaskStep.title(of: $0, platform)) }
+            run.checklistBase = 0
+            run.window = frontWindowRect()
+            sendSteps(run)
+        }
+
+        var currentSteps = steps
+        var index = start
+        var useConfirmedFirst = confirmedFirst
+        while index < currentSteps.count {
             try Task.checkCancellation()
             if options.clock().timeIntervalSince(run.started) > Self.brainRunLimit {
                 trace("brain: time limit")
+                stopFollowingFocus()
+                markStep(run, index, .failed)
                 report(.warning, "That was taking too long, so I stopped.", run.heard)
                 return false
             }
 
-            let result = try await runStep(run, steps, i, confirmed: confirmedFirst && i == start)
-            trace("brain: \(BrainPlan.nameOf(steps[i].tool)) \(result)")
-            if result == .stop {
+            let step = currentSteps[index]
+            markStep(run, index, .running)
+            let result: StepResult
+            do {
+                result = try await runStep(run, currentSteps, index, confirmed: useConfirmedFirst && index == start)
+            } catch {
+                stopFollowingFocus()
+                markStep(run, index, .failed)
+                throw error
+            }
+
+            useConfirmedFirst = false
+            trace("brain: \(BrainPlan.nameOf(step.tool)) \(result == .notFoundOnNewScreen ? .stop : result)")
+            if result == .notFoundOnNewScreen, let replacement = run.replacementSteps {
+                run.replacementSteps = nil
+                replaceSteps(run, from: index, with: replacement)
+                currentSteps = replacement
+                index = 0
+                continue
+            }
+
+            if result == .stop || result == .notFoundOnNewScreen {
+                stopFollowingFocus()
+                markStep(run, index, .failed)
                 return false
             }
 
             if result == .waiting {
+                markStep(run, index, .waiting)
                 return true
             }
+
+            markStep(run, index, .done)
+
+            run.stepsRun += 1
+            run.lastOpenedLink = Self.stepPageLink(step)
+            run.changedWindow = [.openApp, .focusWindow, .openUrl, .webSearch].contains(step.tool)
+
+            // When the model only emitted open_app because the app wasn't on screen yet, re-scan once so a trailing
+            // "and then …" action can run on the newly opened window.
+            if index == currentSteps.count - 1 && currentSteps.count == 1 && step.tool == .openApp
+                && Self.hasFollowUpClause(run.request),
+               let continuation = try await replanRemaining(run), !continuation.isEmpty {
+                replaceSteps(run, from: index + 1, with: continuation)
+                currentSteps = continuation
+                index = 0
+                continue
+            }
+
+            index += 1
         }
 
+        sendSteps(run, finished: true)
+
+        // A named destination was reported by the opener, not by the model guessing which browser took the page.
+        if run.browser != nil { return true }
         let moved = Self.differs(place, run.placeBefore)
         report(.success, run.say.isEmpty ? "Done." : run.say, run.heard, place: moved ? place : nil)
         return true
+    }
+
+    private static func hasFollowUpClause(_ request: String) -> Bool {
+        let lower = DotNet.lowerInvariant(request)
+        return DotNet.contains(lower, " and then ") || DotNet.contains(lower, " then ")
+            || DotNet.contains(lower, " and ")
+    }
+
+    /// Re-scans the newly opened screen at most once per request and asks the brain for the remaining steps, capped at
+    /// `BrainPlan.maxSteps - run.stepsRun`. Returns nil quietly when no brain reply is available, and in Fast mode,
+    /// which plans once.
+    private func replanRemaining(_ run: BrainRun) async throws -> [BrainStep]? {
+        guard let brain, !fast, !run.replanned, !run.onlyPages, !run.request.isEmpty else { return nil }
+        let remainingBudget = BrainPlan.maxSteps - run.stepsRun
+        guard remainingBudget > 0 else { return nil }
+        run.replanned = true
+        let screen = try await describeScreen(run.request)
+        let currentApp = desktop.foregroundWindow().map { brainAppName($0) } ?? "the app"
+        let prompt = "[Already opened \(currentApp), now in front; do only the remaining step(s)] \(run.request)"
+        let reply: String
+        do {
+            reply = try await complete(brain, BrainPrompt.messages(screen.text, prompt))
+        } catch is CancellationError where Task.isCancelled {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+
+        guard case .success(let parsed) = BrainPlan.parse(reply) else { return nil }
+        var fresh = BrainPlan.tidy(parsed.steps)
+        let front = desktop.foregroundWindow()
+        while let first = fresh.first {
+            if let front, (first.tool == .openApp || first.tool == .focusWindow),
+               windowScore(Self.first(first.target, first.text), front) >= NameMatcher.partial {
+                fresh.removeFirst()
+                continue
+            }
+
+            if let lastLink = run.lastOpenedLink, Self.stepPageLink(first) == lastLink {
+                fresh.removeFirst()
+                continue
+            }
+
+            break
+        }
+
+        if fresh.count > remainingBudget {
+            fresh = Array(fresh.prefix(remainingBudget))
+        }
+
+        if !parsed.say.isEmpty && !fresh.isEmpty {
+            run.say = parsed.say
+        }
+
+        let tools = fresh.map { BrainPlan.nameOf($0.tool) }.joined(separator: ", ")
+        trace("brain: replanned [\(tools)]")
+        return fresh
+    }
+
+    private static func stepPageLink(_ step: BrainStep) -> WebLink? {
+        switch step.tool {
+        case .openUrl:
+            return BrainSafety.normalizeUrl(first(step.target, step.text))
+        case .webSearch:
+            let (site, query) = step.text.isEmpty ? ("google", step.target) : (step.target, step.text)
+            return query.isEmpty ? nil : BrainSafety.searchUrl(site, query).url
+        default:
+            return nil
+        }
     }
 
     func runStep(_ run: BrainRun, _ steps: [BrainStep], _ index: Int, confirmed: Bool) async throws -> StepResult {
@@ -252,7 +439,7 @@ extension InteractionController {
                 return .stop
             }
 
-            return try await openPage(url, "Opening \(url.host)…", heard, last: index == steps.count - 1)
+            return try await openPage(url, "Opening \(url.host)…", heard, last: index == steps.count - 1, in: run.browser)
         case .webSearch:
             let (site, query) = step.text.isEmpty ? ("google", step.target) : (step.target, step.text)
             if query.isEmpty {
@@ -263,7 +450,7 @@ extension InteractionController {
             let search = BrainSafety.searchUrl(site, query)
             return try await openPage(
                 search.url, "Searching \(search.site) for “\(Self.short(query, 40))”…", heard,
-                last: index == steps.count - 1)
+                last: index == steps.count - 1, in: run.browser)
         case .click:
             return try await brainClick(run, steps, index, confirmed: confirmed)
         case .typeText:
@@ -357,7 +544,13 @@ extension InteractionController {
 
     /// Opens the page. Steps after it act on the browser, so if the browser didn't come to the front the plan stops
     /// there rather than clicking or typing in the window that's still in front.
-    func openPage(_ url: WebLink, _ message: String, _ heard: String, last: Bool) async throws -> StepResult {
+    func openPage(
+        _ url: WebLink, _ message: String, _ heard: String, last: Bool, in browser: WebBrowser? = nil
+    ) async throws -> StepResult {
+        if let browser {
+            return try await openWebPage(url, "Opened \(url.host) in \(browser.rawValue).", heard, in: browser)
+                ? .done : .stop
+        }
         let result = try await desktop.openURL(url)
         trace("brain: page \(result.success ? "opened" : "not opened")")
         if !result.success {
@@ -392,38 +585,22 @@ extension InteractionController {
         }
 
         let target = ElementTarget(name: name)
-        switch try await resolveClickable(window, target, minScore: NameMatcher.partial) {
+        switch try await resolveClickable(window, target, minScore: NameMatcher.partial, includeMenus: false) {
         case .single(let element):
-            let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
-
-            // After typing a message here, any click could send it. The file manager hides known extensions, so any
-            // file there could be a program.
-            let platform = desktop.brainPlatform
-            if !confirmed
-                && (TargetResolver.isDestructive(element.name) || BrainSafety.isSendLike(element.name, platform)
-                    || BrainSafety.runsProgram(element.name, platform)
-                    || BrainSafety.isShellItem(window, element.role, platform)
-                    || run.messageTypedIn.contains(window.handle)) {
-                onHighlight?(element.rect)
-                return askFirst(run, steps, index, window, "Click “\(label)”?")
-            }
-
-            return try await clickVerified(element, window, label, heard) ? .done : .stop
+            return try await runBrainClickElement(element, run, steps, index, window, confirmed: confirmed)
         case .ambiguous(let elements):
-            // The user picks with a number; the rest of the plan is dropped.
-            let numbered = elements.enumerated().map {
-                Choice(number: $0.offset + 1, kind: .element, window: window, element: $0.element)
-            }
-            offer(numbered, "Which “\(Self.short(name, 30))”? Say the number.", heard)
+            offerAmbiguousElements(elements, window, name, heard)
             return .waiting
         case .noMatch:
             break
         }
 
-        // Clicking a text box means putting the cursor in it.
+        // Clicking a text box means putting the cursor in it (checked before the app's menu bar, so "Search" or "Find"
+        // focuses the window's search box rather than invoking a menu command).
         let boxes = try await desktop.listTextBoxes(window)
         if case .single(let box) = TargetResolver.resolveElement(
             boxes, target, desktop.windowRect(window), minScore: NameMatcher.partial) {
+            try await pointBeforeActing(box.rect, PointerCue.caption(for: box))
             let focused = try await desktop.focusTextBox(box)
             if !focused.success {
                 report(.warning, focused.message, heard)
@@ -434,9 +611,80 @@ extension InteractionController {
             return .done
         }
 
+        let menus = try await desktop.listMenuItems(window)
+        if !menus.isEmpty {
+            if desktop.isCommandWindow(window) {
+                if case .noMatch = TargetResolver.resolveElement(menus, target, nil, minScore: NameMatcher.partial) {
+                } else {
+                    refuseCommandWindow(window, typing: false, heard)
+                    return .stop
+                }
+            } else {
+                switch TargetResolver.resolveElement(menus, target, nil, minScore: NameMatcher.partial) {
+                case .single(let item):
+                    return try await runBrainClickElement(item, run, steps, index, window, confirmed: confirmed)
+                case .ambiguous(let items):
+                    if let clipboard = items.first(where: { BrainSafety.isClipboardMenuItem($0.name) }) {
+                        let label = Self.short(NameMatcher.cleanElementName(clipboard.name), 40)
+                        trace("brain: refused clipboard menu item")
+                        report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
+                        return .stop
+                    }
+
+                    offerAmbiguousElements(items, window, name, heard)
+                    return .waiting
+                case .noMatch:
+                    break
+                }
+            }
+        }
+
+        if run.changedWindow && !run.replanned && !run.onlyPages && run.stepsRun < BrainPlan.maxSteps,
+           let replacement = try await replanRemaining(run), !replacement.isEmpty {
+            run.replacementSteps = replacement
+            return .notFoundOnNewScreen
+        }
+
         let app = appLabel(window, apps.findProfileForProcess(window.processName, window.title))
-        report(.warning, "I couldn't find “\(Self.short(name, 40))” in \(app).", heard)
+        report(.warning, "I couldn't find “\(Self.short(name, 40))” in \(app)." + fastHint, heard)
         return .stop
+    }
+
+    private func runBrainClickElement(
+        _ element: UiElement, _ run: BrainRun, _ steps: [BrainStep], _ index: Int, _ window: WindowInfo,
+        confirmed: Bool
+    ) async throws -> StepResult {
+        let heard = run.heard
+        let label = Self.short(NameMatcher.cleanElementName(element.name), 40)
+        if element.role == .menuItem && desktop.isCommandWindow(window) {
+            refuseCommandWindow(window, typing: false, heard)
+            return .stop
+        }
+
+        if element.role == .menuItem && BrainSafety.isClipboardMenuItem(element.name) {
+            trace("brain: refused clipboard menu item")
+            report(.warning, BrainSafety.clipboardMenuRefusal(label), heard)
+            return .stop
+        }
+
+        // After typing a message here, any click could send it. The file manager hides known extensions, so any
+        // file there could be a program.
+        let platform = desktop.brainPlatform
+        if !confirmed
+            && (TargetResolver.isDestructive(element.name) || BrainSafety.isSendLike(element.name, platform)
+                || BrainSafety.runsProgram(element.name, platform)
+                || BrainSafety.isShellItem(window, element.role, platform)
+                || (element.role == .menuItem && BrainSafety.isCloseOrRevertMenuItem(element.name))
+                || run.messageTypedIn.contains(window.handle)) {
+            if !element.rect.isEmpty {
+                onHighlight?(element.rect)
+                pointWithoutActing(element.rect, PointerCue.caption(for: element) + "?")
+            }
+
+            return askFirst(run, steps, index, window, "Click “\(label)”?")
+        }
+
+        return try await clickVerified(element, window, label, heard) ? .done : .stop
     }
 
     func brainType(_ run: BrainRun, _ steps: [BrainStep], _ index: Int, confirmed: Bool) async throws -> StepResult {
@@ -492,8 +740,8 @@ extension InteractionController {
             return .stop
         }
 
-        segments.removeAll()
-        segments.append(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"))
+        forgetPhrases()
+        noteSegment(try typeWithNewLines(text, profile?.newLineKeys ?? "Shift+Enter"), at: typingPlace)
 
         // Bound like "start typing" (without switching to typing), so "send", "scratch that" and "new line" act on it.
         target = window
@@ -503,6 +751,12 @@ extension InteractionController {
         needsLeadingSpace = !Self.endsWithWhiteSpace(text)
         endsSentence = Self.endsWithAny(text, ".!?")
         searchField = search
+        targetMultiLine = nil
+        targetEmail = false
+        targetChat = false
+        targetCode = false
+        noteTyped(text)
+        placeKnown = true
         run.typedChars += length
         if !search {
             run.messageTypedIn.insert(window.handle)
@@ -536,7 +790,20 @@ extension InteractionController {
             }
         }
 
-        let prepared = try await desktop.prepareTextTarget(window, profile: profile)
+        followFocus("Type here", window)
+        let prepared: TextTargetResult
+        do {
+            prepared = try await desktop.prepareTextTarget(window, profile: profile)
+        } catch {
+            stopFollowingFocus()
+            throw error
+        }
+
+        if !prepared.success || prepared.focusIsEditable == false {
+            // Nothing took the focus to type: a box is picked below (and pointed at then), or none is.
+            stopFollowingFocus()
+        }
+
         if !prepared.success {
             report(.warning, prepared.message, heard)
             return (false, nil)
@@ -587,6 +854,7 @@ extension InteractionController {
     }
 
     func focusBox(_ box: UiElement, _ heard: String) async throws -> (found: Bool, label: String?) {
+        try await pointBeforeActing(box.rect, PointerCue.caption(for: box))
         let focused = try await desktop.focusTextBox(box)
         if !focused.success {
             report(.warning, focused.message, heard)
@@ -680,8 +948,13 @@ extension InteractionController {
             }
         }
 
-        try desktop.pressKeys(toPress)
-        segments.removeAll()
+        if let caption = focusCaption(for: toPress) {
+            try pressFollowingFocus(toPress, caption, window)
+        } else {
+            try desktop.pressKeys(toPress)
+        }
+
+        forgetPhrases()
         typedTail = nil
         if Self.tabChangingChords(.windows).contains(chord) {
             unbind()
@@ -824,30 +1097,37 @@ extension InteractionController {
         }
 
         trace("brain: \(BrainPlan.nameOf(steps[index].tool)) waits for yes")
-        report(.warning, "\(question) Say “yes” to go ahead, or “no”.", run.heard)
+        report(.warning, "\(question) Say “yes” to go ahead, or “no”.", run.heard, phase: .confirming)
         return .waiting
     }
 
     /// The windows (front first) and, for a few of them, what can be clicked or typed into: the screen text the model
     /// plans from. Never logged. The C# reads the chosen windows at once; here they're read one after the other, in
-    /// the same order.
+    /// the same order. Fast mode reads less (`ScreenSummary.Limits.fast`), and the menu bar only when the request
+    /// names a menu.
     func describeScreen(_ request: String) async throws -> (text: String, scanned: Int, items: Int) {
+        let limits: ScreenSummary.Limits = fast ? .fast : .accurate
+        let readsMenus = !fast || ScreenSummary.namesMenu(request)
         let listed = try await desktop.listWindows()
-        var windows = Array(listed.prefix(ScreenSummary.maxWindows))
+        var windows = Array(listed.prefix(limits.maxWindows))
         if windows.isEmpty, let front = desktop.foregroundWindow() {
             // Platforms without a window list: at least the window in front.
             windows.append(DesktopWindow(window: front, show: .normal, rect: desktop.windowRect(front)))
         }
 
-        let toScan = ScreenSummary.chooseWindowsToScan(windows, request) { brainAppName($0) }
+        let toScan = ScreenSummary.chooseWindowsToScan(windows, request, limits: limits) { brainAppName($0) }
+        let frontHandle = windows.first?.window.handle
         var items: [Int: [UiElement]] = [:]
         for scanned in toScan {
             let clickable = try await desktop.listClickable(scanned.window)
             let boxes = try await desktop.listTextBoxes(scanned.window)
-            items[scanned.window.handle] = clickable + boxes
+            let menus = readsMenus && scanned.window.handle == frontHandle && !desktop.isCommandWindow(scanned.window)
+                ? try await desktop.listMenuItems(scanned.window)
+                : []
+            items[scanned.window.handle] = clickable + boxes + menus
         }
 
-        let text = ScreenSummary.format(windows, items, request) { brainAppName($0) }
+        let text = ScreenSummary.format(windows, items, request, limits: limits) { brainAppName($0) }
         return (text, toScan.count, items.values.reduce(0) { $0 + $1.count })
     }
 
@@ -868,4 +1148,4 @@ extension InteractionController {
 }
 
 /// The model gave no answer within `ControllerOptions.brainPlanLimit`.
-private struct BrainPlanTimeout: Error {}
+struct BrainPlanTimeout: Error {}

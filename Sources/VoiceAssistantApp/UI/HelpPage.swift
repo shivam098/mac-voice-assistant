@@ -17,41 +17,69 @@ enum HelpText {
             "\(otherKey) can be the key instead (Settings › Dictation key)",
             pasteLast.isEmpty ? "Esc → cancel" : "Esc → cancel  ·  \(pasteLast) → paste the last dictation again",
             "Say “comma”, “question mark”, “new line”; “um/uh” are removed",
-            "“…scratch that…” drops the phrase before it",
+            "“…scratch that…” drops the phrase before it · emails and spoken lists are laid out, and “3 pm… "
+                + "actually 4 pm” types 4 pm (Settings › Smart formatting)",
         ]
         if !keys.hotkeys.language.isEmpty {
             dictate.append(
                 "\(keys.hotkeys.language) → Hindi + English (typed in Roman letters); press again for English")
         }
 
+        let quick = keys.hotkeys.quickCapture
+        var board = [
+            "Tap \(key): “Add to my ideas, a voice game for kids”, tap again → filed on the board, not typed",
+            "\(key) dictation with no text box in focus (desktop, a list, a page), or that doesn't go in → saved to "
+                + "your Inbox: a task with a time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
+            "“Add renew passport to my to-do list” · “Add to brainstorming, pricing ideas”",
+            "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → “Reminder set for Thu 4 Dec, 5:00 PM”, and a "
+                + "reminder pops up then (Done · Snooze 10 min / 1 hour / tomorrow 9 AM · Open board)",
+            "Within 20 seconds: “Hey Jarvis, no, 6 pm” · “make it Friday” · “change it to tomorrow at 9” → the "
+                + "reminder moves",
+            "“Hey Jarvis, undo that” within 10 seconds of saving something removes it (or Undo last capture in the "
+                + "menu bar)",
+            "“Hey Jarvis, note down that the demo needs subtitles” → your Inbox",
+            "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
+            "“Hey Jarvis, mark renew passport as done”",
+            "“Hey Jarvis, what's on today” / “what's my day look like” → your daily brief, read aloud (also on Today, "
+                + "with Regenerate)",
+            "“Hey Jarvis, weekly review” (or Weekly review on the board) → sort the Inbox, check what's due, tidy "
+                + "Anytime and Someday, one key each (a weekly card for it: Settings › Idea board)",
+            "With the AI brain loaded, new Inbox notes get a suggestion (kind, when, a clearer title, a split or a "
+                + "duplicate) and Summarize sums up a brainstorm or Ideas & Brainstorms; nothing changes until you "
+                + "Accept",
+            "Times: in 10 minutes · in an hour · tonight · tomorrow at 9 · on Friday at 10 am · next Monday",
+        ]
+        board.insert(
+            (quick.isEmpty ? "Quick capture… in the menu bar" : "\(quick) (or Quick capture… in the menu bar)")
+                + " → type a note, a time like “tomorrow 5 pm” and Task / Idea / Brainstorm; ⏎ saves to your Inbox "
+                + "(or sets the reminder), ⌘⏎ to Today, Esc closes",
+            at: 2)
+
+        var commands = [
+            "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
+            "“Start typing” (TextEdit: the document; Copilot: the message box)",
+            "“Go to the search box” · “Go to the address bar” · “Search for weather in Bangalore”",
+            "“Open github.com in a new tab” uses your current browser. Name another: “Open YouTube in Edge” "
+                + "or “Open Instagram in Brave”.",
+            "“New tab”, “Refresh”, “Copy”, “Paste”, “Undo”, “Save”",
+            "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
+            "“Press enter / tab / escape / down …”",
+            "“Pause listening”",
+            "AirPods or Beats: press the stem or the Digital Crown → plays or pauses your music while Jarvis "
+                + "listens on (or mutes Jarvis: Settings › Microphone)",
+        ]
+        if !keys.holdToTalk.isEmpty {
+            commands.append(
+                "Hold \(keys.holdToTalk), say a command and let go → it runs at once, without “Hey Jarvis” or a "
+                    + "pause (Settings › Speed, where Fast makes the AI brain quicker too)")
+        }
+
         return [
             HelpSection(title: "Dictate anywhere", lines: dictate),
-            HelpSection(
-                title: "Idea board",
-                lines: [
-                    "Tap \(key): “Add to my ideas, a voice game for kids”, tap again → filed on the board, not typed",
-                    "\(key) dictation with no text box in focus (desktop, a list) → saved on the board: a task with a "
-                        + "time → Reminders, “I have to …” / “buy milk” → To-do, else Ideas",
-                    "“Add renew passport to my to-do list” · “Add to brainstorming, pricing ideas”",
-                    "“Hey Jarvis, remind me to call mom tomorrow at 5 pm” → a reminder pops up then",
-                    "“Hey Jarvis, note down that the demo needs subtitles” → Ideas",
-                    "“Hey Jarvis, show my ideas / reminders / to-do list / board”",
-                    "“Hey Jarvis, mark renew passport as done”",
-                    "Times: in 10 minutes · in an hour · tonight · tomorrow at 9 · on Friday at 10 am · next Monday",
-                ]),
+            HelpSection(title: "Idea board", lines: board),
             HelpSection(
                 title: "Voice commands (start with “Hey Jarvis”)",
-                lines: [
-                    "“Open TextEdit” · “Open Chrome” · “Open GitHub Copilot” · “Switch to Chrome”",
-                    "“Start typing” (TextEdit: the document; Copilot: the message box)",
-                    "“Go to the search box” · “Go to the address bar” · “Search for weather in Bangalore”",
-                    "“Open instagram.com” · “Open github.com in a new tab” → opens the page in the browser you're "
-                        + "using",
-                    "“New tab”, “Refresh”, “Copy”, “Paste”, “Undo”, “Save”",
-                    "“Go back” / “Previous page” · “Go forward” / “Next page” · “Go up” (Finder)",
-                    "“Press enter / tab / escape / down …”",
-                    "“Pause listening”",
-                ]),
+                lines: commands),
             HelpSection(
                 title: "While typing (red pill): pause briefly before each command",
                 lines: [
@@ -67,6 +95,8 @@ enum HelpText {
                     "“Click New on the left” · “Click Library” · “Select Bibhash Morang” (chat lists)",
                     "“Start typing in YouTube” · “Start typing in the message box”",
                     "“Show numbers” → say a number · “Hide numbers”",
+                    "Show me, without clicking: “Where is the Save button?” · “How do I archive this?” · “Show me "
+                        + "the Send button” · “Point to Subject” → the pointer and a glowing box show where",
                     "Delete / merge / sign out / pay → say “yes” to confirm",
                 ]),
             HelpSection(
@@ -78,6 +108,9 @@ enum HelpText {
                     "“Open Instagram in a new tab” → opens instagram.com in a new tab of the browser you're using",
                     "“Reply thanks to Rahul on WhatsApp” → types it, then asks “Send it?” → say “yes”",
                     "“How are you?” · “Tell me a joke” → answered on the pill",
+                    "Select text, then “Make this more formal” · “Fix the grammar” · “Translate it into Hindi” · "
+                        + "“Turn this into a bullet list” → rewritten in place (⌘Z undoes it); or tap \(key), say "
+                        + "it and tap again",
                     "Start each request with “Hey Jarvis” · it asks for “yes” before sending, deleting or closing "
                         + "anything · Esc stops it",
                 ]),
@@ -137,12 +170,16 @@ struct HelpPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Theme.heading("What you can say")
-            TextField(HelpModel.searchHelp, text: $model.filter)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-                .frame(width: 360)
-                .help(HelpModel.searchHelp)
-                .padding(.bottom, 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(HelpModel.searchHelp, text: $model.filter).textFieldStyle(.plain)
+            }
+            .font(.body)
+            .padding(EdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 9))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary))
+            .frame(width: 360)
+            .help(HelpModel.searchHelp)
+            .padding(.bottom, 14)
             ScrollView {
                 HelpSections(sections: model.sections)
             }
@@ -164,10 +201,7 @@ struct HelpSections: View {
 
             ForEach(sections, id: \.title) { section in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: section.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(Theme.text))
-                        .padding(.bottom, 8)
+                    Theme.title(section.title).padding(.bottom, 8)
                     ForEach(section.lines, id: \.self) { line in
                         Theme.label("•  " + line).padding(.bottom, 4)
                     }

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import ThumbFreeCore
+import ThumbFreeMac
 import VoiceAssistantCore
 
 /// What has the focus, the text before the cursor, the default button, and choosing the text box to type in
@@ -21,8 +22,17 @@ extension MacDesktop {
     /// something that positively doesn't take text (`isClearlyNotText`) is `.notText`. It's never `.elevated`: macOS
     /// has no windows that refuse this app's keys, as Windows' administrator windows do. While a password is being
     /// typed somewhere (secure input), `typeText` throws instead, as ThumbFree's typing does.
+    ///
+    /// Nothing focused in an app built on Chromium (Electron apps, browsers) whose window isn't described yet can't be
+    /// told from a focused box it doesn't describe: the app is asked to describe its pages (`wake`) and checked again
+    /// while it does, `wakeWait` at most, as VoiceOver would find it.
     public func checkFocusedField() -> AssistantFieldCheck {
         switch Background.wait(0.8, { [self] in fieldCheck() }) {
+        case .finished(.unknown):
+            switch Background.wait(Self.wakeWait + 0.8, { [self] in fieldCheckAfterWaking() }) {
+            case .finished(let check): return check
+            case .timedOut: return .unknown
+            }
         case .finished(let check): return check
         case .timedOut: return .unknown
         }
@@ -35,8 +45,102 @@ extension MacDesktop {
             return .notText
         }
 
+        guard let focused else {
+            // Nothing has the focus: in an app that describes its window (AppKit apps, Safari, and Chromium once it's
+            // been asked to) that's a window with no text box in front (the App Store, Notes with no note open, a page
+            // with no box chosen), so the text would be lost. Apps built on Chromium describe theirs only once asked,
+            // so until then it can't be told: their windows show a few empty groups (`fieldCheckAfterWaking`).
+            guard !shell, let app = workspace.frontmostApp(), app.processIdentifier != ownProcess,
+                  answersNothingFocused(app), describesItsWindow(app) else { return .unknown }
+            return .notText
+        }
+
         let result = check(focused)
-        return result == .safe && !shell && clearlyNotText(focused) ? .notText : result
+        guard result == .safe, !shell else { return result }
+        return clearlyNotText(focused) || readOnlyArea(focused) || pageFrame(focused) ? .notText : result
+    }
+
+    /// `fieldCheck` once more for an app built on Chromium with nothing focused: asked to describe its pages if this
+    /// desktop hasn't asked it yet (`wake`), and checked every 0.25 s until it's been `wakeWait` since it was asked.
+    /// `.unknown` for any other app, and when that time is up.
+    func fieldCheckAfterWaking() -> AssistantFieldCheck {
+        guard let front = workspace.frontmostApp(), let app = wakeable(front), !isShell(), focus() == nil,
+              answersNothingFocused(front) else { return .unknown }
+        let askedNow = wake(app)
+        guard let asked = woken.time(app.key) else { return .unknown }
+        while true {
+            let check = fieldCheck()
+            if check != .unknown {
+                log("focus checked \(milliseconds(since: asked)) ms after waking\(askedNow ? "" : " (asked before)")")
+                return check
+            }
+
+            if clock.now() + 0.25 > asked + Self.wakeWait {
+                return .unknown
+            }
+
+            clock.sleep(0.25)
+        }
+    }
+
+    /// In an app built on Chromium (`wakeAttribute`), the focus on its window or a pane (a window, group, scroll area,
+    /// split group or unknown element) that takes no text and isn't in an editor: nothing to type into. Elsewhere such
+    /// focus still gets the text (apps that draw their own text area, such as some terminals, leave the focus there).
+    func pageFrame(_ element: AnyObject) -> Bool {
+        guard let pid = try? ax.processIdentifier(of: element), let app = workspace.app(pid),
+              wakeAttribute(app) != nil, !editable(element), let role = try? ax.role(of: element),
+              AXRoles.pageFrames.contains(role) else { return false }
+        let settable = try? ax.isSettable(kAXValueAttribute, of: element)
+        return settable != true && (try? ax.element(AXName.editableAncestor, of: element)) == nil
+    }
+
+    /// The system and `app` both answer that nothing has the focus (no answer, or an error, isn't that).
+    func answersNothingFocused(_ app: RunningApp) -> Bool {
+        do {
+            return try ax.focusedElement() == nil
+                && ax.element(kAXFocusedUIElementAttribute, of: ax.application(app.processIdentifier)) == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// `app`'s front window describes what's in it: at least `describedElements` elements within three levels of its
+    /// content (its close, minimize and full-screen buttons aside). A Chromium window not yet asked shows about 4; an
+    /// App Store, Finder, Safari or Terminal window about 20 to 60 (measured).
+    func describesItsWindow(_ app: RunningApp) -> Bool {
+        guard let application = try? ax.application(app.processIdentifier),
+              let window = (try? ax.element(kAXFocusedWindowAttribute, of: application))
+                ?? (try? ax.elements(kAXWindowsAttribute, of: application))?.first
+        else { return false }
+
+        var budget = Self.describedElements
+        func walk(_ element: AnyObject, _ depth: Int) {
+            guard budget > 0 else { return }
+            budget -= 1
+            guard depth > 0, let children = try? ax.elements(kAXChildrenAttribute, of: element) else { return }
+            for child in children where budget > 0 {
+                walk(child, depth - 1)
+            }
+        }
+
+        let content = (try? ax.elements(kAXChildrenAttribute, of: window)) ?? []
+        for child in content where !((try? ax.subrole(of: child)).flatMap { $0 }?.hasSuffix("Button") ?? false) {
+            walk(child, 3)
+        }
+
+        return budget <= 0
+    }
+
+    static let describedElements = 10
+
+    /// A page being read or a label has the focus, not a box: typing there goes nowhere.
+    func readOnlyArea(_ element: AnyObject) -> Bool {
+        guard !editable(element), let role = try? ax.role(of: element), AXRoles.readOnlyAreas.contains(role) else {
+            return false
+        }
+
+        // An editable page (a rich-text editor's frame) is a box after all.
+        return (try? ax.element(AXName.editableAncestor, of: element)) == nil
     }
 
     /// True if the focused box's text ends in something other than white space; nil when its text can't be read (C#'s
@@ -56,11 +160,203 @@ extension MacDesktop {
         }
     }
 
+    /// The focused element, 1 s at most, so live typing can tell whether it still has the focus.
+    public func focusedBox() -> AnyObject? {
+        switch Background.wait(1, { [self] in FocusedElement(focus()) }) {
+        case .finished(let found): return found.element
+        case .timedOut: return nil
+        }
+    }
+
+    /// Whether `box` has the focus now (the same element, CFEqual), half a second at most: nil when that can't be told
+    /// in time, false when nothing has the focus.
+    public func isStillFocused(_ box: AnyObject) -> Bool? {
+        let start = FocusedElement(box)
+        switch Background.wait(0.5, { [self] in
+            guard let now = focus(), let then = start.element else { return false }
+            return ax.isSame(now, as: then)
+        }) {
+        case .finished(let same): return same
+        case .timedOut: return nil
+        }
+    }
+
+    // MARK: Whether typing went in
+
+    /// Terminals by bundle identifier: their text (an AXTextArea whose value can't be set) takes what's typed.
+    static let terminals: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview",
+        "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm",
+        "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio",
+    ]
+
+    /// How long after typing the focused element is watched for the text to show, at most. Pasting has waited 0.35 s
+    /// before it puts the pasteboard back (`PasteTyper.restoreDelay`), so an app that took the text shows it by then.
+    static let typingSettle: TimeInterval = 0.6
+
+    /// The longest text read whole for a fingerprint (UTF-16 units); a longer one gives its length and selection only.
+    static let maxFingerprinted = 200_000
+
+    /// The focused element before a dictation is typed (0.8 s at most): whether it positively takes text (an editable
+    /// box, or a terminal's text), and, when it doesn't, a fingerprint of its text (`fingerprint`). Nil when nothing
+    /// has the focus, for a password box, or with no answer.
+    public func typingProbe() -> TypingProbe? {
+        switch Background.wait(0.8, { [self] in FoundProbe(probe(focus())) }) {
+        case .finished(let found): return found.probe
+        case .timedOut: return nil
+        }
+    }
+
+    func probe(_ element: AnyObject?) -> TypingProbe? {
+        guard let element, let secure = try? ax.isSecure(element), !secure else { return nil }
+        let confirmed = editable(element) || terminalText(element)
+        return TypingProbe(element: element, confirmed: confirmed, fingerprint: confirmed ? nil : fingerprint(element))
+    }
+
+    /// A terminal's text area (Terminal's AXTextArea can't be set, but what's typed goes to the shell).
+    func terminalText(_ element: AnyObject) -> Bool {
+        guard (try? ax.role(of: element)) == kAXTextAreaRole, let pid = try? ax.processIdentifier(of: element),
+              let bundle = workspace.app(pid)?.bundleIdentifier else { return false }
+        return Self.terminals.contains(bundle)
+    }
+
+    /// The element's text as typing changes it, for comparing only: its length (kAXNumberOfCharactersAttribute), its
+    /// selection, and a hash of its value when that's no longer than `maxFingerprinted`; never the text itself. Nil
+    /// when neither its length nor its value can be read.
+    func fingerprint(_ element: AnyObject) -> String? {
+        let count = try? ax.number(kAXNumberOfCharactersAttribute, of: element)
+        var digest: Int?
+        if (count ?? 0) <= Self.maxFingerprinted, let value = try? ax.string(kAXValueAttribute, of: element),
+           value.utf16.count <= Self.maxFingerprinted {
+            digest = value.hashValue
+        }
+
+        guard count != nil || digest != nil else { return nil }
+        let selection = try? ax.range(kAXSelectedTextRangeAttribute, of: element)
+        return "\(count ?? -1) \(selection.map { "\($0.location),\($0.length)" } ?? "-") \(digest ?? 0)"
+    }
+
+    /// After typing at `before`'s element: true as soon as its fingerprint changes, false when it's the same after
+    /// `typingSettle`, nil when that can't be told: no fingerprint before or now, another element has the focus now
+    /// (the text may have gone there, such as a cell's editor), or no answer.
+    public func typingLanded(_ before: TypingProbe) -> Bool? {
+        guard let element = before.element, let print = before.fingerprint else { return nil }
+        let found = FocusedElement(element)
+        switch Background.wait(Self.typingSettle + 1, { [self] in landed(found, print) }) {
+        case .finished(let landed): return landed
+        case .timedOut: return nil
+        }
+    }
+
+    private func landed(_ found: FocusedElement, _ before: String) -> Bool? {
+        guard let element = found.element else { return nil }
+        let start = clock.now()
+        while true {
+            guard let now = focus(), ax.isSame(now, as: element), let after = fingerprint(element) else { return nil }
+            if after != before {
+                return true
+            }
+
+            if clock.now() + 0.05 > start + Self.typingSettle {
+                log("typing didn't change the focused element's text in \(milliseconds(since: start)) ms")
+                return false
+            }
+
+            clock.sleep(0.05)
+        }
+    }
+
+    /// PasteTyper's refusals while a password is being typed, or when that can't be told, also part way through.
+    public func refusedForPassword(_ error: Error) -> Bool {
+        guard let failure = TypingInterrupted.cause(error) as? PasteTyper.Failure else { return false }
+        return failure == .secureInput || failure == .secureInputUnknown
+    }
+
+    /// The text selected in the focused box (kAXSelectedTextAttribute, else its selected range of the value), 1.5 s at
+    /// most; nil when nothing is selected, and never from a password box.
+    public func selectedText() -> String? {
+        switch Background.wait(1.5, { [self] in selectedText(focus()) }) {
+        case .finished(let text): return text
+        case .timedOut: return nil
+        }
+    }
+
+    func selectedText(_ element: AnyObject?) -> String? {
+        guard let element, let secure = try? ax.isSecure(element), !secure else { return nil }
+        if let text = try? ax.string(kAXSelectedTextAttribute, of: element), !text.isEmpty {
+            return text
+        }
+
+        guard let range = try? ax.range(kAXSelectedTextRangeAttribute, of: element), range.location >= 0,
+              range.length > 0 else { return nil }
+        if let units = try? ax.utf16(kAXStringForRangeParameterizedAttribute, for: range, of: element), !units.isEmpty {
+            return TextUnits.text(units)
+        }
+
+        guard let value = try? ax.string(kAXValueAttribute, of: element) else { return nil }
+        let utf16 = value.utf16
+        guard range.location + range.length <= utf16.count else { return nil }
+        let start = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let end = utf16.index(start, offsetBy: range.length)
+        return String(utf16[start..<end])
+    }
+
+    /// The focused box as dictation's formatting needs it, by ThumbFreeMac's `FocusedField` rules (1.5 s at most):
+    /// whether it takes line breaks, whether it's a search box or in an email, chat or developer app's window, and the
+    /// text before the cursor.
+    /// Nil when nothing has the focus, for a password box, or when the app doesn't answer in time.
+    public func dictationTarget() -> DictationTarget? {
+        let window = foregroundWindow()
+        switch Background.wait(1.5, { [self] in dictationTarget(focus(), window) }) {
+        case .finished(let target): return target
+        case .timedOut: return nil
+        }
+    }
+
+    func dictationTarget(_ element: AnyObject?, _ window: WindowInfo?) -> DictationTarget? {
+        guard let element, let secure = try? ax.isSecure(element), !secure else { return nil }
+        let role = try? ax.role(of: element)
+        let subrole = try? ax.subrole(of: element)
+        let search = role == kAXSearchFieldSubrole || subrole == kAXSearchFieldSubrole || saysSearch(element)
+        return DictationTarget(
+            multiLine: search ? false : Self.takesLineBreaks(role: role), search: search,
+            textBefore: caretText(element)?.before, email: !search && DictationTargets.isEmail(window, brainPlatform),
+            chat: !search && DictationTargets.isChat(window, brainPlatform), code: DictationTargets.isCode(window))
+    }
+
+    /// AXTextArea takes line breaks, a text field or a combo box doesn't; other roles (a web page's editable area)
+    /// don't say.
+    static func takesLineBreaks(role: String?) -> Bool? {
+        if role == kAXTextAreaRole { return true }
+        if role == kAXTextFieldRole || role == kAXComboBoxRole { return false }
+        return nil
+    }
+
+    /// A label or identifier that says "search", as Windows checks a box's name and automation id: browsers' address
+    /// bars say so too ("Address and search bar", WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD).
+    func saysSearch(_ element: AnyObject) -> Bool {
+        let labels = [
+            kAXTitleAttribute, kAXDescriptionAttribute, AXName.placeholder, AXName.identifier, AXName.domIdentifier,
+        ]
+        return labels.contains { attribute in
+            (try? ax.string(attribute, of: element)).map { TextUnits.contains($0, "search") } ?? false
+        }
+    }
+
     /// The focused control's name, whether it takes text and is in a web page, and whether it's Chromium's address bar
     /// (C#'s `DescribeFocus`, 0.6 s at most); nil when it can't be told.
     public func describeFocus() -> FocusInfo? {
         switch Background.wait(0.6, { [self] in focusInfo(focus()) }) {
         case .finished(let info): return info
+        case .timedOut: return nil
+        }
+    }
+
+    /// The focused element's frame (`focus`), 0.1 s at most: the pointer follows keys that move the focus. Nil when
+    /// nothing has the focus, it has no frame, or no answer came in time. Any thread.
+    public func focusedFrame() -> ScreenRect? {
+        switch Background.wait(0.1, { [self] in focus().flatMap { try? ax.screenRect($0) } }) {
+        case .finished(let frame): return frame
         case .timedOut: return nil
         }
     }
@@ -504,5 +800,23 @@ enum TextUnits {
         return (0...(whole.count - wanted.count)).contains { start in
             whole[start..<(start + wanted.count)].elementsEqual(wanted)
         }
+    }
+}
+
+/// An Accessibility element carried to and from `Background`'s thread. AXUIElement is thread-safe; Swift can't tell.
+private struct FocusedElement: @unchecked Sendable {
+    let element: AnyObject?
+
+    init(_ element: AnyObject?) {
+        self.element = element
+    }
+}
+
+/// A typing probe handed back from the thread that read it, as `FocusedElement`.
+private struct FoundProbe: @unchecked Sendable {
+    let probe: TypingProbe?
+
+    init(_ probe: TypingProbe?) {
+        self.probe = probe
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import ThumbFreeCore
 import ThumbFreeMac
@@ -23,10 +24,19 @@ public protocol Microphone: AnyObject, Sendable {
     func start() async throws
 
     func stop() async
+
+    /// What gets a line for the status when the microphone in use changes for a reason worth saying (the built-in
+    /// microphone was asked for and isn't there). Set once, before the first `start`.
+    func setNotice(_ notice: @escaping @Sendable (String) -> Void)
 }
 
-/// The Mac's microphone, through ThumbFreeMac's `AudioCapture`, which follows the input chosen in System Settings
-/// (Windows uses settings.json's `microphoneDevice`). Audio stays in memory and is never written to disk.
+extension Microphone {
+    public func setNotice(_ notice: @escaping @Sendable (String) -> Void) {}
+}
+
+/// The Mac's microphone, through ThumbFreeMac's `AudioCapture`: the input chosen in System Settings, which it follows,
+/// or this Mac's built-in microphone (`MicrophoneSource`, settings.json's `listenWith`; Windows uses its
+/// `microphoneDevice`). Audio stays in memory and is never written to disk.
 public final class SystemMicrophone: Microphone, @unchecked Sendable {
     /// Why the microphone couldn't start.
     public enum Problem: Error, Equatable, Sendable {
@@ -38,11 +48,16 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
     private var running = false
     private var samplesHandler: (@Sendable ([Float]) -> Void)?
     private var failureHandler: (@Sendable (Error) -> Void)?
+    private var noticeHandler: (@Sendable (String) -> Void)?
+    private var routeNoted = false
+    private let source: MicrophoneSource
 
     /// Main thread only.
     private var capture: AudioCapture?
 
-    public init() {}
+    public init(source: MicrophoneSource = .selectedInput) {
+        self.source = source
+    }
 
     public var isRunning: Bool { lock.withLock { running } }
 
@@ -53,6 +68,10 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
             samplesHandler = samples
             failureHandler = failure
         }
+    }
+
+    public func setNotice(_ notice: @escaping @Sendable (String) -> Void) {
+        lock.withLock { noticeHandler = notice }
     }
 
     /// Starts the microphone. Without permission macOS would send silence, so this asks first, with macOS's own prompt
@@ -83,10 +102,32 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
 
     @MainActor
     private func makeCapture() -> AudioCapture {
-        let capture = AudioCapture()
+        let input: AudioCapture.Input
+        if source == .builtIn {
+            input = ChosenInput(source: source) { [weak self] route in self?.routeChanged(route) }
+        } else {
+            input = AudioCapture.EngineInput()
+        }
+
+        let capture = AudioCapture(input: ObservedInput(input, activity: .shared))
         capture.onChunk = { [weak self] chunk in self?.received(chunk.samples) }
         capture.onFailure = { [weak self] error in self?.failed(error) }
         return capture
+    }
+
+    /// The built-in microphone was asked for: the log says which microphone it listens with each time that changes,
+    /// and so does the status when it isn't the built-in one, and when it is again.
+    private func routeChanged(_ route: MicrophoneRoute) {
+        Log.info("microphone: " + (route.device.map { "built-in (\($0.name))" } ?? "selected input")
+            + (route.fallback.map { ", no built-in microphone: \($0)" } ?? ""))
+        let (notice, first) = lock.withLock { () -> ((@Sendable (String) -> Void)?, Bool) in
+            defer { routeNoted = true }
+            return (noticeHandler, !routeNoted)
+        }
+
+        if route.fallback != nil || !first {
+            notice?(route.description)
+        }
     }
 
     private func received(_ samples: [Float]) {
@@ -117,6 +158,37 @@ public final class SystemMicrophone: Microphone, @unchecked Sendable {
                 throw Problem.notAllowed
             }
         }
+    }
+}
+
+/// The microphone's input as `AudioCapture` starts it, and starts it again after a device or format change, noting
+/// each start and change in `InputActivity`: macOS calls the headphones' input-mute handler then, with no press.
+final class ObservedInput: AudioCapture.Input {
+    private let inner: AudioCapture.Input
+    private let activity: InputActivity
+
+    init(_ inner: AudioCapture.Input, activity: InputActivity) {
+        self.inner = inner
+        self.activity = activity
+    }
+
+    func start(
+        buffers: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+        changed: @escaping @MainActor @Sendable () -> Void
+    ) throws {
+        let activity = self.activity
+        activity.note("microphone start", microphone: true)
+        try inner.start(buffers: buffers, changed: {
+            activity.note("microphone input change")
+            changed()
+        })
+        // The input session goes active as the start ends.
+        activity.note("microphone start", microphone: true)
+        Log.info("microphone: input started")
+    }
+
+    func stop() {
+        inner.stop()
     }
 }
 
@@ -173,6 +245,33 @@ public protocol SpeechModel: AnyObject, Sendable {
     func close()
 }
 
+/// A model that hears words as they're said (Kroko, English dictation's Live): a session for each dictation.
+public protocol StreamingSpeechModel: SpeechModel {
+    func startSession() throws -> SpeechSession
+}
+
+/// One dictation heard as it's spoken (ThumbFreeSpeech's `StreamingRecognizer.Session`). `accept` and `finish` are
+/// called one at a time; what it has heard can be read from any thread.
+public protocol SpeechSession: AnyObject, Sendable {
+    /// The phrases that ended at a pause, punctuated, in order.
+    var finished: [String] { get }
+
+    /// The words of the phrase still being said (no punctuation yet).
+    var partial: String { get }
+
+    /// How much audio it has been given.
+    var acceptedSamples: Int { get }
+
+    /// Adds 16 kHz audio (100 ms at a time).
+    func accept(_ chunk: [Float])
+
+    /// Flushes the last words and returns every phrase of the dictation.
+    func finish() -> [String]
+
+    /// Stops without flushing. Safe to call twice.
+    func close()
+}
+
 /// Silero's voice activity detection (windows-voice-assistant `SpeechDetector`): speech, as opposed to music and
 /// noise.
 public protocol SpeechDetecting: AnyObject, Sendable {
@@ -186,6 +285,10 @@ public protocol SpeechDetecting: AnyObject, Sendable {
 /// (`WhisperSpeech`), fakes in tests. Loading blocks, so the host calls it off its own tasks' threads.
 public protocol SpeechEngine: AnyObject, Sendable {
     func loadModel(at path: String, options: WhisperOptions) throws -> SpeechModel
+
+    /// One of ThumbFree's dictation models (Parakeet, or the streaming one) from its folder, with `threads` decoding
+    /// threads.
+    func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel
 
     /// The same loaded model with other options, without a second copy in memory (C#'s `WithOptions`).
     func variant(of model: SpeechModel, options: WhisperOptions) throws -> SpeechModel
@@ -215,6 +318,17 @@ public final class WhisperSpeech: SpeechEngine, @unchecked Sendable {
         WhisperModel(try load(path, Self.recognizerOptions(options)))
     }
 
+    public func loadDictationModel(_ spec: ModelSpec, from directory: String, threads: Int) throws -> SpeechModel {
+        switch spec.engine {
+        case .parakeet:
+            return RecognizerModel(try ParakeetRecognizer.load(directory, threads: threads))
+        case .streaming:
+            return StreamingModel(try StreamingRecognizer.load(directory, threads: threads))
+        case .whisper:
+            throw SpeechError.invalidData("Whisper models load with loadModel.")
+        }
+    }
+
     /// The same loaded model with `options`, without loading it again (Whisper.net's `WithOptions`, ThumbFreeSpeech's
     /// `withOptions`): the standby check runs small.en with its own options and decoding state, sharing the model's
     /// weights, which are freed once both have closed.
@@ -239,6 +353,73 @@ public final class WhisperSpeech: SpeechEngine, @unchecked Sendable {
         RecognizerOptions(
             threads: options.threads, audioContextSize: options.audioContextSize, prompt: options.prompt,
             maxTokens: options.maxTokens, temperatureFallback: options.temperatureFallback)
+    }
+}
+
+/// One of ThumbFreeSpeech's recognizers as a `SpeechModel`: its text, and how long it took. It has no probability.
+final class RecognizerModel: SpeechModel, @unchecked Sendable {
+    private let recognizer: Recognizer
+
+    init(_ recognizer: Recognizer) {
+        self.recognizer = recognizer
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        let started = ProcessInfo.processInfo.systemUptime
+        let text = try recognizer.transcribe(samples, preview: false) ?? ""
+        return Transcription(text: text, elapsed: ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    func close() {
+        recognizer.close()
+    }
+}
+
+/// ThumbFreeSpeech's streaming recognizer (Kroko): a whole recording at once, or a session that hears it as it's
+/// spoken.
+final class StreamingModel: StreamingSpeechModel, @unchecked Sendable {
+    private let recognizer: StreamingRecognizer
+
+    init(_ recognizer: StreamingRecognizer) {
+        self.recognizer = recognizer
+    }
+
+    func transcribe(_ samples: [Float]) throws -> Transcription {
+        let started = ProcessInfo.processInfo.systemUptime
+        let text = try recognizer.transcribe(samples, preview: false) ?? ""
+        return Transcription(text: text, elapsed: ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    func startSession() throws -> SpeechSession { Session(try recognizer.startSession()) }
+
+    func close() {
+        recognizer.close()
+    }
+
+    private final class Session: SpeechSession, @unchecked Sendable {
+        private let session: StreamingRecognizer.Session
+        private let accepted = Locked(0)
+
+        init(_ session: StreamingRecognizer.Session) {
+            self.session = session
+        }
+
+        var finished: [String] { session.finished }
+
+        var partial: String { session.partial }
+
+        var acceptedSamples: Int { accepted.value }
+
+        func accept(_ chunk: [Float]) {
+            _ = session.accept(chunk)
+            accepted.update { $0 += chunk.count }
+        }
+
+        func finish() -> [String] { session.finish() }
+
+        func close() {
+            session.close()
+        }
     }
 }
 
@@ -306,6 +487,15 @@ public protocol ModelFiles: Sendable {
 
     /// Downloads `name`, reporting whole percents. Throws a `DownloadError`, or `CancellationError`.
     func download(_ name: String, progress: @escaping @Sendable (Int) -> Void) async throws
+
+    /// Whether every file of a ThumbFree model is on this Mac, in Voice Assistant's folder or ThumbFree's.
+    func isInstalled(_ spec: ModelSpec) -> Bool
+
+    /// The folder `spec` loads from.
+    func directory(of spec: ModelSpec) -> String
+
+    /// Downloads what's missing of `spec`, reporting whole percents. Throws a `DownloadError`, or `CancellationError`.
+    func download(_ spec: ModelSpec, progress: @escaping @Sendable (Int) -> Void) async throws
 }
 
 extension ModelDownloader: ModelFiles {
@@ -417,6 +607,10 @@ public struct HostParts: @unchecked Sendable {
     /// Seconds on a clock that doesn't jump, for the level meter and timings.
     public var clock: @Sendable () -> TimeInterval
 
+    /// The bundle identifier of a process ("com.google.Chrome"), which tells History a browser; nil when it can't be
+    /// read.
+    public var bundleIdentifier: @Sendable (_ processId: Int) -> String?
+
     public init(
         desktop: JarvisDesktop,
         discoverApps: (@Sendable () -> [AppEntry])? = nil,
@@ -426,7 +620,8 @@ public struct HostParts: @unchecked Sendable {
         brain: AssistantBrain? = nil,
         makeSounds: @escaping (_ enabled: Bool) -> CuePlayer = { SoundFeedback(enabled: $0) },
         copyText: @escaping @Sendable (String) -> Void = HostParts.copyToPasteboard,
-        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        bundleIdentifier: @escaping @Sendable (_ processId: Int) -> String? = HostParts.bundleIdentifier
     ) {
         self.desktop = desktop
         self.discoverApps = discoverApps
@@ -437,6 +632,12 @@ public struct HostParts: @unchecked Sendable {
         self.makeSounds = makeSounds
         self.copyText = copyText
         self.clock = clock
+        self.bundleIdentifier = bundleIdentifier
+    }
+
+    /// A running app's bundle identifier, from macOS.
+    public static let bundleIdentifier: @Sendable (Int) -> String? = { processId in
+        pid_t(exactly: processId).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
     }
 
     /// The general pasteboard, as Windows' `Clipboard.SetText`. Main thread.

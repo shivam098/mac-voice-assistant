@@ -13,6 +13,8 @@ import VoiceAssistantCore
 public final class LlamaBrain: BrainModel, @unchecked Sendable {
     public let files: BrainFiles
 
+    public var modelName: String { files.displayName }
+
     /// Seconds unused before the model is unloaded, to load again on the next request (settings.json's
     /// `brainKeepLoadedMinutes` × 60, an hour by default). 0 keeps it loaded.
     public let keepLoaded: TimeInterval
@@ -33,6 +35,8 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
     private var failure = ""
     private var server: (any ServerProcess)?
     private var client: LlamaServerClient?
+    private var promptCacheFolderInUse: String?
+    private var promptCacheRestored = false
     private var starting: BrainStart?
     private var lastUsed: TimeInterval
     private var preparing = false
@@ -47,6 +51,7 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
     private var idleTimer: DispatchSourceTimer?
     private var statusHandler: (@Sendable (BrainStatus) -> Void)?
     private var logHandler: (@Sendable (BrainLogLevel, String) -> Void)?
+    private var extraPrompts: [[ChatTurn]] = []
 
     // Only on `changes`.
     private var posted: BrainStatus?
@@ -113,6 +118,14 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         set { lock.withLock { statusHandler = newValue } }
     }
 
+    /// Other requests' fixed starts to put in the prompt cache after the plan's when warming up (Live Avatar's chat:
+    /// its instructions), each with a one-token reply. llama-server keeps them in memory beside the plan's, so their
+    /// first request doesn't read them either. Set before the first warm-up.
+    public var extraWarmUps: [[ChatTurn]] {
+        get { lock.withLock { extraPrompts } }
+        set { lock.withLock { extraPrompts = newValue } }
+    }
+
     /// Gets the brain's log lines ("brain: …"), on any thread: states, timings, token counts and kinds of errors, never
     /// words.
     public var onLog: (@Sendable (BrainLogLevel, String) -> Void)? {
@@ -175,6 +188,11 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
     /// The model's reply (`BrainModel`): waits for the request before it, loads the model if needed (a cancelled
     /// request doesn't stop the loading, so the next one is quick), then asks llama-server.
     public func complete(_ messages: [ChatTurn]) async throws -> String {
+        try await complete(messages, maxTokens: LlamaServerClient.maxTokens)
+    }
+
+    /// `complete`, with a reply of at most `maxTokens` (Fast mode's plans).
+    public func complete(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
         if let unavailableReason {
             throw BrainError(unavailableReason)
         }
@@ -189,7 +207,60 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             try await start.wait()
         }
 
-        return try await send(messages)
+        return try await sendReply(messages, maxTokens: maxTokens).content
+    }
+
+    /// The text rewritten as the instruction asks (`BrainModel`): the same model, server and queue as a plan, in free
+    /// text (`RewritePrompt`, no grammar) and with room for a few paragraphs.
+    public func rewrite(_ text: String, as instruction: String) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        let reply: LlamaReply
+        do {
+            reply = try await sendReply(
+                RewritePrompt.messages(text, instruction), grammar: nil, maxTokens: LlamaServerClient.rewriteMaxTokens)
+        } catch LlamaServerError.answered(400) {
+            // llama-server refuses a prompt longer than its context.
+            throw BrainRewriteTooLong()
+        }
+
+        if reply.finishReason == "length" {
+            log(.info, "brain: rewrite cut off at its limit")
+            throw BrainRewriteTooLong()
+        }
+
+        return reply.content
+    }
+
+    /// A free-text reply (`BrainModel`): the same model, server and queue as a plan, without the plan grammar.
+    public func converse(_ messages: [ChatTurn], maxTokens: Int) async throws -> String {
+        if let unavailableReason {
+            throw BrainError(unavailableReason)
+        }
+
+        try await requests.acquire()
+        defer {
+            lock.withLock { lastUsed = now() }
+            requests.release()
+        }
+
+        if let start = ensureStarted() {
+            try await start.wait()
+        }
+
+        return try await sendReply(messages, grammar: nil, maxTokens: maxTokens).content
     }
 
     /// "Hey Jarvis" on its own (`BrainModel`): a sleeping model starts loading, and fills its prompt cache, while the
@@ -204,7 +275,8 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         guard starts else { return }
         log(.info, "brain: loading ahead of a request")
         runInBackground { [self] in
-            await self.warmUpNow()
+            // The request is coming: only the plan's prompt, so it doesn't wait for the others'.
+            await self.warmUpNow(extras: false)
             self.lock.withLock { self.preparing = false }
         }
     }
@@ -307,18 +379,21 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         let started = now()
         do {
             let port = try Self.freePort()
+            let cacheFolder = promptCacheFolder()
 
             // The key keeps other programs (and web pages) off the server; the environment keeps it off command lines.
             let key = Self.newKey()
             let server = try launcher.launch(ServerCommand(
                 executable: files.serverPath,
-                arguments: LlamaServerClient.serverArguments(modelPath: files.modelPath, port: port),
+                arguments: LlamaServerClient.serverArguments(
+                    modelPath: files.modelPath, port: port, promptCacheFolder: cacheFolder),
                 environment: [LlamaServerClient.keyVariable: key],
                 workingDirectory: (files.serverPath as NSString).deletingLastPathComponent))
             let client = LlamaServerClient(address: Self.address(port), key: key, http: http)
             lock.withLock {
                 self.server = server
                 self.client = client
+                promptCacheFolderInUse = cacheFolder
             }
 
             do {
@@ -332,12 +407,19 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             }
 
             try Task.checkCancellation()
-            lock.withLock { lastUsed = now() }
+
+            // The instructions and examples every plan starts with, as an earlier start read them.
+            let restored = await restorePromptCache()
+            lock.withLock {
+                promptCacheRestored = restored
+                lastUsed = now()
+            }
+
             setState(.ready)
             let elapsed = Int(((now() - started) * 1000).rounded())
             log(
                 .info,
-                "brain: \(BrainFiles.modelName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
+                "brain: \(files.displayName) ready in \(elapsed) ms (llama.cpp \(BrainFiles.llamaBuild), "
                     + "\(Self.architecture))")
         } catch is CancellationError {
             stopServer()
@@ -351,12 +433,14 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
         }
     }
 
-    private func send(_ messages: [ChatTurn]) async throws -> String {
+    private func sendReply(
+        _ messages: [ChatTurn], grammar: String? = BrainPrompt.grammar, maxTokens: Int = LlamaServerClient.maxTokens
+    ) async throws -> LlamaReply {
         let (client, server) = lock.withLock { (self.client, self.server) }
         guard let client else { throw BrainError("The AI brain isn't running.") }
         let reply: LlamaReply
         do {
-            reply = try await client.complete(messages)
+            reply = try await client.complete(messages, grammar: grammar, maxTokens: maxTokens)
         } catch let error as LlamaServerError {
             if case .answered(let status) = error {
                 log(.warning, "brain: server answered \(status)")
@@ -381,18 +465,117 @@ public final class LlamaBrain: BrainModel, @unchecked Sendable {
             log(.info, timings.logLine)
         }
 
-        return reply.content
+        return reply
     }
 
-    private func warmUpNow() async {
+    /// Fills the prompt cache with the plan's instructions and examples (`LlamaServerClient.warmUpMessages`), then,
+    /// with `extras`, `extraWarmUps`. The server's start restored the plan's from the copy an earlier start saved on
+    /// disk when there is one (about 10 ms rather than seconds of reading); otherwise it's saved there now.
+    func warmUpNow(extras: Bool = true) async {
         guard unavailableReason == nil, files.isInstalled, !lock.withLock({ isShutDown }) else { return }
         do {
-            _ = try await complete(LlamaServerClient.warmUpMessages)
-            log(.info, "brain: warmed up")
+            try await requests.acquire()
+            defer {
+                lock.withLock { lastUsed = now() }
+                requests.release()
+            }
+
+            if let start = ensureStarted() {
+                try await start.wait()
+            }
+
+            let restored = lock.withLock { promptCacheRestored }
+            _ = try await sendReply(LlamaServerClient.warmUpMessages, maxTokens: LlamaServerClient.warmUpMaxTokens)
+            if !restored {
+                await savePromptCache()
+            }
+
+            log(.info, restored ? "brain: warmed up (prompt cache restored)" : "brain: warmed up")
         } catch is CancellationError {
+            return
         } catch {
             log(.warning, "brain: warm-up failed: \(Self.kind(of: error))")
+            return
         }
+
+        for turns in extras ? extraWarmUps : [] {
+            guard !Task.isCancelled else { return }
+            _ = try? await converse(turns, maxTokens: LlamaServerClient.warmUpMaxTokens)
+        }
+    }
+
+    // MARK: The prompt cache on disk
+
+    /// Where llama-server keeps the slot's prompt cache between starts: prompt-cache/ in the brain's folder. Nil for a
+    /// llama-server chosen in settings (it may not know `--slot-save-path`), or when the folder can't be made: the
+    /// cache then lives only as long as the server.
+    private func promptCacheFolder() -> String? {
+        guard !files.serverChosen else { return nil }
+        let folder = (files.folder as NSString).appendingPathComponent("prompt-cache")
+        do {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            return folder
+        } catch {
+            return nil
+        }
+    }
+
+    /// The saved prompt cache's file name: it holds the model's own reading of the warm-up prompt, so it names the
+    /// model (file and size), llama.cpp's build and the prompt, and any change to them gives another file.
+    var promptCacheFile: String {
+        let size = (try? FileManager.default.attributesOfItem(atPath: files.modelPath)[.size] as? NSNumber)??.int64Value
+        let model = (files.modelPath as NSString).lastPathComponent
+        let prompt = LlamaServerClient.warmUpMessages.map { "\($0.role)\u{1}\($0.content)" }.joined(separator: "\u{2}")
+        let identity = [model, String(size ?? 0), BrainFiles.llamaBuild, prompt].joined(separator: "\u{0}")
+        return "plan-\(Self.fnv1a(identity)).bin"
+    }
+
+    /// Restores the plan's prompt cache saved by an earlier start; false when there's none or the server refused it.
+    private func restorePromptCache() async -> Bool {
+        let (client, folder) = lock.withLock { (self.client, self.promptCacheFolderInUse) }
+        guard let client, let folder else { return false }
+        let name = promptCacheFile
+        guard FileManager.default.fileExists(atPath: (folder as NSString).appendingPathComponent(name)) else {
+            return false
+        }
+
+        let started = now()
+        do {
+            try await client.slot(.restore, filename: name)
+            log(.info, "brain: prompt cache restored in \(Int(((now() - started) * 1000).rounded())) ms")
+            return true
+        } catch {
+            log(.warning, "brain: prompt cache not restored: \(Self.kind(of: error))")
+            try? FileManager.default.removeItem(atPath: (folder as NSString).appendingPathComponent(name))
+            return false
+        }
+    }
+
+    /// Saves the plan's prompt cache for the next start, in place of any saved for another model or prompt.
+    private func savePromptCache() async {
+        let (client, folder) = lock.withLock { (self.client, self.promptCacheFolderInUse) }
+        guard let client, let folder else { return }
+        let name = promptCacheFile
+        do {
+            try await client.slot(.save, filename: name)
+            let stale = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            for file in stale where file.hasPrefix("plan-") && file.hasSuffix(".bin") && file != name {
+                try? FileManager.default.removeItem(atPath: (folder as NSString).appendingPathComponent(file))
+            }
+        } catch {
+            log(.warning, "brain: prompt cache not saved: \(Self.kind(of: error))")
+        }
+    }
+
+    /// FNV-1a, 64 bits, in hex: a stable name for the same text on every start.
+    static func fnv1a(_ text: String) -> String {
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+
+        return String(format: "%016llx", hash)
     }
 
     private func runDownload(_ total: Int64) async {

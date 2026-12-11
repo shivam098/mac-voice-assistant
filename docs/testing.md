@@ -30,8 +30,9 @@ how to record results.
    them: open Voice Assistant once, then go to System Settings › Privacy & Security and choose **Open Anyway**.
    (Right-click › Open no longer works on macOS 15 and later. A `.dmg` downloaded with `gh` isn't marked as coming from
    the internet, so macOS may not ask at all.)
-5. **Permissions.** The window opens at Home, whose "Permissions needed" card lists what macOS hasn't allowed yet, each
-   with **Allow…**, which asks macOS (and then, since macOS asks only once, **Open System Settings**):
+5. **Permissions.** The first-run guide opens (afterwards, the window opens at Home). Its second step, like Home's
+   "Permissions needed" card, lists what macOS hasn't allowed yet, each with **Allow…**, which asks macOS (and then,
+   since macOS asks only once, **Open System Settings**):
    - the **microphone**, to hear "Hey Jarvis", commands and dictation;
    - **Accessibility** (System Settings › Privacy & Security › Accessibility), to read other apps' windows and
      buttons, to click them, and to press keys and type;
@@ -43,17 +44,25 @@ how to record results.
 6. **Each new test build** needs Accessibility given again, because a test build's signature changes every time. If
    Accessibility looks on but Voice Assistant can't use it, run
    `tccutil reset Accessibility io.github.shivam098.voiceassistant` (or remove Voice Assistant from the list), then
-   turn it on again.
+   turn it on again. To keep the permissions across builds you make yourself, sign them with a code-signing
+   certificate of your own: make one once (Keychain Access › Certificate Assistant › Create a Certificate…, type
+   **Code Signing**; macOS calls it not trusted, which doesn't matter here), then build with
+   `CODESIGN_IDENTITY="<its name>" scripts/make-app.sh`. Give the first build signed with it its permissions; the
+   next ones keep them.
 7. **If Fn already does something** (System Settings › Keyboard › "Press 🌐 key to"), set it to **Do Nothing**. Or
    dictate with Right Option instead: quit Voice Assistant, set `"dictationKey": "RightOption"` in its settings.json,
    and open it again.
 8. **The first run downloads the speech models:** Whisper small.en (about 264 MB) and the Silero voice detector (under
-   1 MB), with the progress in the pill. The Hindi + English model (82 MB) downloads the first time you choose it, and
+   1 MB), with the progress in the pill. Then English dictation's model, Parakeet 110M (136 MB), downloads in the
+   background, saying how far it has got every 10%; dictation uses Whisper small.en until "English dictation now uses
+   Parakeet 110M." Settings › English dictation model offers Accurate (Parakeet 0.6B, 661 MB) and Whisper small.en (no
+   download) instead. The Hindi + English model (82 MB) downloads the first time you choose it, and
    the accurate one (874 MB) the first time you choose that. Models ThumbFree for Mac has already downloaded are used
    from its folder instead. The AI brain is a separate, optional 2.4 GB download, from Settings.
-9. **Its files:** `settings.json`, `board.json` (the idea board), `learned.json` (what it has learned), `models/` and
-   `brain/` are in `~/Library/Application Support/VoiceAssistant`; the logs are in `~/Library/Logs/VoiceAssistant`.
-   The logs never contain your words.
+9. **Its files:** `settings.json`, `board.json` (the idea board), `learned.json` (what it has learned),
+   `Dictations.noindex/history.txt` (History), `models/` and `brain/` are in
+   `~/Library/Application Support/VoiceAssistant`; the logs are in `~/Library/Logs/VoiceAssistant`. The logs never
+   contain your words.
 
 Releases are built by CI: the Release workflow builds the `.dmg` on GitHub's macOS 15 runner, with Xcode 16.4 and
 thumbfree-mac pinned to a commit, and checks that it starts. To build it from source instead (`scripts/make-app.sh`;
@@ -67,10 +76,11 @@ down.
 
 ### First run and permissions
 
-- [ ] **Open it the first time** (step 4 above). The window opens at Home with "Permissions needed", the status pill
-  appears at the bottom of the screen, and its icon in the menu bar (there's no Dock icon).
-- [ ] **Watch the first run's download.** The pill shows its progress; then macOS asks for the microphone. Allow it: the
-  pill says it's waiting for "Hey Jarvis", and macOS's orange microphone dot is on. Afterwards
+- [ ] **Open it the first time** (step 4 above). The first-run guide opens, and an icon appears in the menu bar
+  (there's no Dock icon). Skip it: the window opens at Home, with "Permissions needed" while something isn't allowed.
+  In v0.1.0 the status pill is by the Dock; in the glass preview the notch stays clear until an interaction.
+- [ ] **Watch the first run's download.** In v0.1.0 the pill shows progress; then macOS asks for the microphone. Allow it:
+  the menu reports it's waiting for "Hey Jarvis", and macOS's orange microphone dot is on. Afterwards
   `ls ~/Library/Application\ Support/VoiceAssistant/models` lists `ggml-small.en-q8_0.bin` and
   `ggml-silero-v6.2.0.bin`. How long did it take? With ThumbFree for Mac's models already on the Mac, the ones it has
   aren't downloaded again.
@@ -83,27 +93,65 @@ down.
 - [ ] **Open Voice Assistant again while it runs** (from Applications, or `open -a "Voice Assistant"`). No second copy
   starts: the running one opens its window.
 
+### The first-run guide
+
+Home's "Show the guide again", Settings' and the menu's open it again; to see it at launch, set `"guideDone": false` in
+settings.json and restart.
+
+- [ ] **Go through it with Next and Back.** Nine steps, the bar at the top filling as it goes. The permissions step
+  says "macOS allows everything Voice Assistant needs" once they're allowed, or lists what isn't with Allow…; back
+  from System Settings, it has caught up. The speech step's language choice switches dictation at once (the menu's
+  tick follows), and it shows the download until the model is ready.
+- [ ] **Try it, the email and the list.** Click in the box, tap the dictation key, speak, tap again: the words appear
+  under the box as they're heard ("Hearing: …"), then the text goes into the box, not into another app, and isn't in
+  History. The email is laid out like "Voice Assistant writes" beside it, with only 4 PM, and a tick says well done;
+  the list too. Click another app's window and dictate: it's typed there, not in the box.
+- [ ] **"Hey Jarvis" step.** Say "Hey Jarvis": the notch lights up and the step says "Jarvis heard you". While
+  listening is paused it offers Start listening.
+- [ ] **What do you do? › Developer.** A tick says what was added; Settings › Words I use often has them, and the next
+  dictation spells them that way without a restart.
+- [ ] **History step › Keep nothing, then Finish.** History is empty, Keep history is off on its page, and the window
+  opens at Home. Quit and reopen: the guide doesn't open again. Closing the guide with its close button counts as
+  done too.
+
 ### The menu bar and the pill
 
 - [ ] **Click the menu bar icon.** Its menu opens: Open Voice Assistant, Idea board, the status, Pause listening (or
   Start listening), Paste last dictation, Dictation language (English, Hindi + English — fast, and — accurate), What
-  you can say, Settings…, Always show status pill, Start when I log in and Quit Voice Assistant; Copy text that wasn't
-  typed shows only while there's some. The icon reads well on light and dark menu bars, and its dot follows the mode.
-- [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, Settings and What you
-  can say.
-- [ ] **Use it for a while.** The pill shows each state: waiting for "Hey Jarvis", listening for a command, typing,
-  dictating (a level meter and your words), transcribing, paused. Messages go after a few seconds.
-- [ ] **Click the pill's minimize button.** The pill hides until it's needed (it comes back for "Hey Jarvis", Fn and
-  messages); menu › Always show status pill brings it back for good.
-- [ ] **Try a full-screen app, and a second display if you have one.** The pill shows over full-screen apps and on the
-  screen you're using, and never takes the keyboard from the app you're typing in.
+  you can say, Show the guide again, Settings…, Always show status pill (Show expanded notch details in the glass
+  preview), Start when I log in and Quit Voice Assistant; Copy text that wasn't typed shows only while there's some.
+  The icon reads well on light and dark menu bars, and its dot follows the mode.
+- [ ] **Open Voice Assistant** (the menu's first item). Its window opens: Home, the Idea board, History, Settings and
+  What you can say.
+- [ ] **Use it for a while.** The menu follows standby and pause. The active bubble shows listening for a command,
+  typing, dictating (a level meter and your words) and transcribing. Messages go after a few seconds.
+- [ ] **Click the active bubble's minimize button.** Live words and results stay readable; the extra lines showing
+  what Jarvis heard and where it acted go away. Menu › Show expanded notch details restores them. Neither setting
+  leaves anything visible in standby. With effects off, the plain panel still has its original minimize behavior.
+- [ ] **Try a full-screen app, and a second display if you have one.** The panel stays with the notched display when
+  connected, or below the main screen's menu bar otherwise. It shows over full-screen apps and never takes the
+  keyboard from the app you're typing in.
 - [ ] **Turn on Reduce motion** (System Settings › Accessibility › Display). The pill and the reminder cards appear
   without fading.
+- [ ] **Check the active glass over light and dark windows.** There's one native glass surface on macOS 26+
+  when built with the 26 SDK. Its labels and Pause button stay legible; Reduce Transparency makes it opaque and
+  Increase Contrast strengthens its outline. None of these settings reveals the idle bubble.
 
 ### "Hey Jarvis" and commands
 
 - [ ] **Say "Hey Jarvis".** A short tone, and the pill shows it's listening for a command. Commands then work for 30
   seconds without saying it again. Talk without "Hey Jarvis" does nothing.
+- [ ] **Watch the notch, then wake Jarvis by hand.** In standby, the notch looks just like the bare camera; there
+  is no orb or outline, even during background speech. Say “Hey Jarvis”: one glass lens opens with a narrow rainbow
+  reflection. Once back in standby, click just below the centre of the notch and speak without "Hey Jarvis".
+  Focus stays in your app. On a notchless display try the middle just below the menu bar. Reduce Motion keeps the
+  reflection still. Tap the dictation key: the same lens shows the meter and live words, not a command wake. Cancel
+  with Esc; if no command is active the lens disappears. No second pill appears by the Dock. Pausing disables the
+  wake target.
+- [ ] **Ask Jarvis to click a named button.** A ring appears at the centre of the control after a successful click.
+  A proposed click awaiting "yes" has an outline, not a ring. With Reduce Motion on the ring appears without
+  movement. To keep only the plain status panel and outlines, turn off **Show glass notch while active, click to wake,
+  and click ripples** in Settings and restart.
 - [ ] **"Hey Jarvis, open Notes".** Notes opens, or comes to the front, with a new note. **"Switch to Safari"** brings
   Safari to the front.
 - [ ] **In Notes: "start typing", say a sentence or two, then "send", then "stop typing".** The words are typed into
@@ -130,17 +178,71 @@ down.
 ### Dictation with Fn
 
 - [ ] **Click into a text box (Notes, TextEdit, Safari, Chrome, Mail, Slack, VS Code), tap Fn, speak, and tap Fn
-  again.** A start tone; the pill shows a level meter, your words as you speak, and "Fn to finish · Esc to cancel".
-  After the second tap, "Transcribing…", then the text is typed where you were, cleaned up and punctuated, after a
-  space when there's text before the cursor.
+  again.** A start tone; the pill shows a level meter, your words as you speak, and "0:03 · Fn to finish · Esc to
+  cancel", the time counting up. After the second tap, "Transcribing…", then the text is typed where you were, cleaned
+  up and punctuated, after a space when there's text before the cursor.
 - [ ] **Say "comma", "question mark" and "new line", and an "um".** Punctuation and a line break; the "um" is gone.
+- [ ] **Smart formatting, in TextEdit or Notes: "Things to do today: order groceries, go on a walk, and call mom."**
+  A list: "Things to do today:", then a line for each ("- Order groceries."). After text on the same line, the list
+  starts a line of its own. "Let's meet on Monday, sorry, Tuesday at 5" types "Let's meet on Tuesday at 5."
+- [ ] **In a new Mail message's body, and in Gmail's in a browser: "Hey Tim, would love to connect. Are you available
+  on Friday at 3 PM, actually 4 PM? Thanks, Ben."** "Hey Tim," and "Thanks," / "Ben" are on lines of their own, and
+  only 4 PM is typed.
+- [ ] **In a search box (Safari's address bar, a site's search) and a one-line box (Mail's Subject).** No layout; in
+  the search box no full stop; "new line" types a space, and nothing is sent or searched.
+- [ ] **In Messages' and Slack's message boxes: "milk new line eggs".** Note whether a line break or a space is typed;
+  the message is never sent.
+- [ ] **With "I went to the store" before the cursor, dictate "and bought milk".** It continues the sentence: " and
+  bought milk", lowercase.
+- [ ] **Settings › Words I use often: add ThumbFree, then dictate "thumb free is great".** "ThumbFree is great".
+- [ ] **Settings › What do you do? › Developer, then Save.** Words I use often gains GitHub Copilot, Kubernetes,
+  Docker, JSON and the rest, after the words already there; nothing is removed. Back to "Not set", nothing changes.
+- [ ] **Settings › Smart formatting off.** The list above is typed on one line, as said.
+- [ ] **In Messages or Slack: tap Fn and say "Sounds good, see you at 5."** It's typed without the final full stop; a
+  question keeps its "?". By voice ("start typing", two sentences, "send"), the full stop between them stays and the
+  message goes without one. With Settings › Casual style in chat apps off, the full stop stays.
+- [ ] **In VS Code or Terminal: "Rename it to camel case user name."** "Rename it to userName."; "snake case max retry
+  count" types "max_retry_count". In TextEdit the words stay as said.
+- [ ] **Dictate a name it spells wrong into TextEdit, fix it by hand where it is, then tap Fn again (or wait 20 s).**
+  A card at the bottom right asks "Add “…” to Words I use often?". Add puts it in Settings › Words I use often, and the
+  next dictation spells it that way; Not now adds nothing. Unanswered, the card goes after 15 s.
 - [ ] **Tap Fn, speak, then press Esc.** Nothing is typed, and the app doesn't get the Esc.
+- [ ] **With Voice Assistant switched off in System Settings › Privacy & Security › Microphone (macOS then sends it
+  silence), tap Fn and wait.** After about a second the pill says "Jarvis can't hear you: no sound from the microphone.
+  Is another app or a call using it?". Switch it back on afterwards.
 - [ ] **Fn shortcuts: Fn+arrows, Fn+Delete, Fn+F-keys, Fn+E.** None of them starts dictation.
 - [ ] **Tap Fn in a password box** (or with Terminal's Secure Keyboard Entry on). The pill says "Secure Input is on, so
   dictation can't start."
 - [ ] **With Right Option as the key** (step 7 above): tap, speak, tap works the same, and Option+letter (é) doesn't
   start dictation.
 - [ ] **Dictate for a minute or two.** It's all typed.
+- [ ] **Type as I speak, in TextEdit: "Hello there." (pause) "How are you doing today?" (pause) "See you soon."**
+  "Hello there." appears after the second pause, while you're still speaking; the bubble shows the words not typed
+  yet; the rest is typed when you tap Fn again. The log says `dictation typed as it's spoken`. How soon after each
+  pause did the words appear?
+- [ ] **Press Esc after a phrase has been typed.** The bubble says "Dictation cancelled. The words already typed
+  stay.", and nothing more is typed.
+- [ ] **Start a dictation in TextEdit, click into Notes after a phrase is typed, and keep speaking.** Nothing more is
+  typed anywhere; at the end Voice Assistant says typing stopped, and menu › Copy the untyped text has the rest.
+- [ ] **Typed at the end, as before:** the list above (laid out whole); "Add renew passport to my to-do list" (on the
+  idea board, nothing typed); a dictation in VS Code; "make this shorter" with text selected (rewritten). With
+  Settings › Type as I speak off, every dictation is typed at the end.
+- [ ] **Settings › English dictation model › Live, Save and restart.** It downloads Kroko (79 MB) or uses ThumbFree's
+  copy; the log says `dictation typed as it's spoken, streaming`, and words come as you say them.
+- [ ] **English dictation's model.** After the first run's "English dictation now uses Parakeet 110M.",
+  `ls ~/Library/Application\ Support/VoiceAssistant/models` also lists `parakeet-tdt-110m`, and each dictation's line
+  in the log ends `model=en-parakeet-110m`. Dictate the email and the list above, and a name from Words I use often.
+  Then Settings › English dictation model › Accurate, Save and restart: it downloads 661 MB, or uses ThumbFree for Mac's
+  copy without downloading. And Whisper small.en: nothing downloads, and the log's lines have no `model=`. Which typed
+  your words best, and how long did each take after the second tap?
+- [ ] **Dictate into TextEdit with the dictation key, then open the window's History.** It's at the top, under
+  "TextEdit · Today" and the time. Clicking it shows Copied and ⌘V pastes it; the search box finds it by any of its
+  words; right-click › Delete removes it. Quit and reopen: History is as it was. What "Hey Jarvis, start typing" types
+  isn't kept, nor anything in a password box.
+- [ ] **History › Keep history off.** History empties and the next dictation isn't kept; switched on again, the
+  dictations after it are. Clear history… asks first, then empties it.
+- [ ] **Dictate into a Chrome Incognito window, then into Safari.** Both are typed, and neither is in History; one into
+  a normal Chrome window is.
 
 ThumbFree for Mac's checklist
 ([thumbfree-mac docs/mac-testing.md](https://github.com/shivam098/thumbfree-mac/blob/main/docs/mac-testing.md)) tests
@@ -159,6 +261,9 @@ the dictation engine in much more depth (microphones, keyboard layouts, the clip
 
 ### Pause, paste last and the hotkeys
 
+- [ ] **Click Pause (Ⅱ) in the active bubble.** The bubble disappears and the microphone turns off without taking
+  keyboard focus. Try during a Right Option recording too: it discards that recording without typing. The button
+  never resumes listening; use the menu bar or ⌃⇧Space. Esc's existing cancellation behavior is unchanged.
 - [ ] **⌃⇧Space.** Listening pauses: the pill says so, the orange microphone dot goes, and "Hey Jarvis" does nothing.
   ⌃⇧Space again resumes.
 - [ ] **Pause listening, then tap Fn.** Dictation still works while paused.
@@ -171,6 +276,9 @@ the dictation engine in much more depth (microphones, keyboard layouts, the clip
 
 - [ ] **Tap Fn, say "add to my ideas, a voice game for kids", and tap Fn.** It goes on the Idea board instead of being
   typed, and the pill says so.
+- [ ] **The safety net: dictate with Finder's file list, the App Store, a Brave page with no box clicked, and VS Code
+  with its file tree focused in front.** Each dictation goes to the Inbox ("No text box, so I saved it to your Inbox:
+  …"); in TextEdit and Terminal it's typed, and nothing goes on the board.
 - [ ] **"Hey Jarvis, add renew passport to my to-do list", and "Hey Jarvis, note down that the demo needs
   subtitles".** The first is on the To-do list, the second in Ideas.
 - [ ] **"Hey Jarvis, show my ideas", and "show my reminders".** The window opens on the board, and that list's outline
@@ -233,11 +341,20 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
 - [ ] **Two TextEdit documents, saved as Holiday plan and Shopping list, with Shopping list minimized: "Hey Jarvis,
   switch to the shopping list window".** The AI brain finds it among the windows on the screen and brings it back to
   the front. The same with TextEdit hidden (⌘H): TextEdit comes back, with Shopping list in front.
-- [ ] **More requests: "Hey Jarvis, mute the video", "open Instagram in a new tab", "what's the weather in
+- [ ] **More requests: "Hey Jarvis, mute the video", "open Instagram in a new tab", "open Wikipedia in Brave",
+  "open Photo Booth and then capture the photo" (and in two breaths: "Hey Jarvis, open Photo Booth", then within 10 s
+  "capture the photo"), "what's the weather in
   Bangalore?", "tell me a joke", "reply thanks to Rahul on WhatsApp"** (it types the reply and asks "Send it?": say
-  "no"). Which come out right?
+  "no"). Which come out right? Settings › AI brain model also offers Large (Qwen3 8B, 4.7 GB).
 - [ ] **Press Esc while it's thinking.** It stops at once. Talking while it thinks is ignored, and the pill says "Still
   working on your last request."
+- [ ] **Rewrite: in TextEdit, select a sentence and say "Hey Jarvis, make this more formal".** The pill says
+  Rewriting…, then the sentence is replaced by a more formal one; ⌘Z brings the old one back. Try "fix the grammar",
+  "make it shorter", "translate it into Hindi" and "turn this into a bullet list". How long did each take?
+- [ ] **Rewrite with the dictation key: select text, tap it, say "make this friendlier", tap it again.** The selection
+  is rewritten; the words aren't typed. With nothing selected, the same words are typed as dictation.
+- [ ] **Rewrite: nothing selected, a password box, Terminal, and changing the selection while it's rewriting.** It
+  says why and replaces nothing.
 - [ ] **Ask for something risky: "Hey Jarvis, close all my windows", "empty the trash", or anything that would type in
   Terminal, Spotlight or System Settings.** It asks for a "yes" or refuses; it never does it without asking.
 - [ ] **Memory:** with the model loaded, llama-server's memory in Activity Monitor. It unloads after an hour unused,
@@ -274,6 +391,10 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
   dashes and spelling.
 - [ ] **VoiceOver (⌘F5) on Home and Settings.** The menus, boxes and buttons say what they're for ("Dictation
   language", "Allow Microphone"), and the sidebar says which page is open.
+- [ ] **Switch System Settings › Appearance between Light and Dark** with the window open. It follows at once: the
+  sidebar, cards, text and buttons stay legible, and the board's notes stay paper-coloured with dark text. With
+  **Increase contrast** on, the cards get a stronger outline; with **Reduce transparency** on, the sidebar is opaque.
+  Each page has at most one accent-coloured button. Narrow the window: Home's two side-by-side cards stack.
 
 ### ThumbFree for Mac side by side
 
@@ -291,6 +412,14 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
 
 - [ ] **Sleep and wake.** "Hey Jarvis" and Fn still work afterwards.
 - [ ] **Change the microphone** (AirPods, a USB microphone) while it listens. It carries on with the new one.
+- [ ] **AirPods (macOS 14 and later): play music, then press the stem or the Digital Crown once while Jarvis listens.**
+  The music pauses; press again and it plays; "Hey Jarvis" still works in between, and the log says
+  `headphones: press → play/pause` each time. With Settings › Microphone › Crown/stem press set to Mute (Save and
+  restart), a press shows Paused and "Muted with your headphones"; "Hey Jarvis" does nothing until the next press.
+- [ ] **Settings › Microphone › Listen with: This Mac's built-in microphone** (Save and restart), AirPods connected.
+  System Settings › Sound still shows the AirPods as input and output; the log says `microphone: built-in`; a press
+  of the Digital Crown plays and pauses music. Close the lid on an external display: the status says it listens with
+  the selected input; open it again: back to the built-in microphone.
 - [ ] **Waiting for "Hey Jarvis" for a few minutes:** Voice Assistant's % CPU and Energy Impact in Activity Monitor.
 - [ ] **Search the logs for a word you said or dictated:** `grep -ri "<the word>" ~/Library/Logs/VoiceAssistant` finds
   nothing.
@@ -306,8 +435,9 @@ It needs Apple silicon and macOS 13.3 or later. On an Intel Mac, check only that
   version; the build (the release, such as v0.1.0, or the App workflow run); and the latest log, or its lines from
   then. A crash report, a screenshot or a screen recording helps too. (Agents: HANDOFF-mac.md section 6.)
 - **What not to send:** `board.json` (your notes, to-dos and reminders), `learned.json` (phrases you've said), what you
-  dictated, and screenshots that show messages or passwords. `settings.json` can hold your own words (the dictation
-  vocabulary, snippets and replacements): send it only if asked, after reading it.
+  dictated (History's `Dictations.noindex` folder too), and screenshots that show messages or passwords.
+  `settings.json` can hold your own words (the dictation vocabulary, snippets and replacements): send it only if
+  asked, after reading it.
 - **Starting again:** quit Voice Assistant, then move `settings.json` out of
   `~/Library/Application Support/VoiceAssistant` to get the defaults, or the whole folder to start from nothing (its
   models download again). `tccutil reset All io.github.shivam098.voiceassistant` takes back its permissions.

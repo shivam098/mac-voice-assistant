@@ -1,6 +1,7 @@
 import XCTest
 import ThumbFreeMac
 import VoiceAssistantCore
+import VoiceAssistantMac
 @testable import VoiceAssistantApp
 
 /// settings.json as Windows reads and writes it. Windows has no tests of AppSettings; these hold the Mac to what the C#
@@ -167,14 +168,82 @@ final class SettingsTests: XCTestCase {
           "addressBarKeys": "Cmd\u002BL"
         }
       ],
-      "dictationKey": "Fn"
+      "wakeAndClickEffects": true,
+      "dictationKey": "Fn",
+      "smartFormatting": true,
+      "casualChatStyle": true,
+      "keepHistory": true,
+      "guideDone": false,
+      "englishDictationModel": "Standard",
+      "liveTyping": true,
+      "brainModel": "Standard",
+      "quickCaptureHotkey": "Ctrl\u002BShift\u002BN",
+      "weeklyReviewReminder": false,
+      "weeklyReviewTime": "Friday 5:00 PM",
+      "headphonePress": "PlayPause",
+      "listenWith": "SelectedInput",
+      "speed": "Accurate",
+      "holdToTalkKey": "RightCommand",
+      "commandRecognition": "Whisper"
     }
     """#
 
-    /// Windows' file as the Mac writes it back: the same, with the Mac's dictation key added at the end.
+    /// The file's last keys with their defaults: the headphones' press and the microphone to listen with.
+    /// The Mac's last keys, as it writes their defaults: the headphones' press and the microphone, then Settings › Speed's,
+    /// whose hold-to-talk key is Right Command in a new install's file and Off in one from before it (or Windows').
+    static func lastKeys(hold: String = "RightCommand") -> String {
+        "\n  \"headphonePress\": \"PlayPause\",\n  \"listenWith\": \"SelectedInput\","
+            + "\n  \"speed\": \"Accurate\",\n  \"holdToTalkKey\": \"\(hold)\",\n  \"commandRecognition\": \"Whisper\"\n}"
+    }
+
+    /// Windows' file as the Mac writes it back: the same, with the Mac's settings (its display effects, the dictation
+    /// key, smart formatting, English dictation's model, quick capture, the weekly review's reminder, the headphones'
+    /// press, the microphone, Speed's, with hold-to-talk off) added at the end.
     static func withDictationKey(_ windowsFile: String, _ key: String = "Fn") -> String {
         XCTAssertTrue(windowsFile.hasSuffix("\n}"))
-        return String(windowsFile.dropLast(2)) + ",\n  \"dictationKey\": \"\(key)\"\n}"
+        return String(windowsFile.dropLast(2)) + ",\n  \"wakeAndClickEffects\": true,\n  \"dictationKey\": \"\(key)\","
+            + "\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true,\n  \"keepHistory\": true,"
+            + "\n  \"guideDone\": false,\n  \"englishDictationModel\": \"Standard\","
+            + "\n  \"liveTyping\": true,\n  \"brainModel\": \"Standard\","
+            + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+            + "\n  \"weeklyReviewReminder\": false,\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys(hold: "Off")
+    }
+
+    func testSpeedHoldToTalkAndCommandRecognitionReadInAnyCaseAndWriteBack() throws {
+        XCTAssertEqual(try AppSettings.parse(#"{}"#)?.speed, .accurate)
+        XCTAssertEqual(try AppSettings.parse(#"{"speed": " fast "}"#)?.speed, .fast)
+        XCTAssertEqual(try AppSettings.parse(#"{"speed": null}"#)?.speed, .accurate)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"speed": "Turbo"}"#))
+        XCTAssertThrowsError(try AppSettings.parse(#"{"speed": 1}"#))
+        XCTAssertEqual(AppSettings().holdToTalkKey, .rightCommand, "a new install's")
+        XCTAssertEqual(try AppSettings.parse(#"{}"#)?.holdToTalkKey, .off, "a file from before: an update never turns it on")
+        XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": null}"#)?.holdToTalkKey, .off)
+        XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": "rightshift"}"#)?.holdToTalkKey, .rightShift)
+        XCTAssertEqual(try AppSettings.parse(#"{"holdToTalkKey": "Off"}"#)?.holdToTalkKey, .off)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"holdToTalkKey": "Right Command"}"#))
+        XCTAssertEqual(try AppSettings.parse(#"{}"#)?.commandRecognition, .whisper)
+        XCTAssertEqual(
+            try AppSettings.parse(#"{"commandRecognition": "FASTENGLISH"}"#)?.commandRecognition, .fastEnglish)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"commandRecognition": "Parakeet"}"#))
+
+        let folder = TempFolder()
+        defer { folder.remove() }
+        let path = folder.file("settings.json")
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .rightCommand, "a new install")
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .rightCommand, "its file says so")
+        TestFiles.write(path, #"{"speed": "Fast"}"#)
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path).holdToTalkKey, .off, "an existing file without the key")
+
+        var settings = AppSettings()
+        settings.speed = .fast
+        settings.holdToTalkKey = .rightControl
+        settings.commandRecognition = .fastEnglish
+        try settings.save(to: path)
+        XCTAssertEqual(try AppSettings.loadForEdit(from: path), settings)
+        XCTAssertTrue(
+            TestFiles.text(path).hasSuffix(
+                ",\n  \"speed\": \"Fast\",\n  \"holdToTalkKey\": \"RightControl\","
+                    + "\n  \"commandRecognition\": \"FastEnglish\"\n}"))
     }
 
     func testTheMacsDefaultsAreWindowsWithMacHotkeysAppsAndTheDictationKey() throws {
@@ -326,10 +395,18 @@ final class SettingsTests: XCTestCase {
         let path = folder.file("settings.json")
         TestFiles.write(path, "null")
 
-        XCTAssertEqual(try AppSettings.loadForEdit(from: path), AppSettings())
+        XCTAssertEqual(try AppSettings.loadForEdit(from: path), Self.existingUsersDefaults)
         XCTAssertEqual(TestFiles.text(path), "null")
-        XCTAssertEqual(AppSettings.loadOrCreate(from: path), AppSettings())
-        XCTAssertEqual(TestFiles.text(path), try AppSettings().fileText())
+        XCTAssertEqual(AppSettings.loadOrCreate(from: path), Self.existingUsersDefaults)
+        XCTAssertEqual(TestFiles.text(path), try Self.existingUsersDefaults.fileText())
+    }
+
+    /// The defaults for a settings.json that exists but gives none (unreadable, or `null`): an existing user's, so
+    /// hold-to-talk stays off; only a new install, whose file is created, gets Right Command.
+    static var existingUsersDefaults: AppSettings {
+        var settings = AppSettings()
+        settings.holdToTalkKey = .off
+        return settings
     }
 
     func testAFileThatCantBeReadGivesTheDefaultsAndIsLeftAlone() throws {
@@ -344,7 +421,9 @@ final class SettingsTests: XCTestCase {
         let file = "{\n  \"threads\": 4,\n  \"hotkey\": Ctrl+Alt+Space\n}"
         TestFiles.write(path, file)
 
-        XCTAssertEqual(AppSettings.loadOrCreate(from: path), AppSettings())
+        let loaded = AppSettings.loadOrCreate(from: path)
+        XCTAssertEqual(loaded, Self.existingUsersDefaults)
+        XCTAssertEqual(loaded.holdToTalkKey, .off, "a broken file never turns hold-to-talk on")
         XCTAssertEqual(TestFiles.text(path), file)
         let warning = "WARN settings unreadable, using defaults: JSON mistake near line 3"
         XCTAssertEqual(TestFiles.lastLogLine(folder.file("logs")), warning)
@@ -380,7 +459,15 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(try AppSettings.loadForEdit(from: path), settings)
         XCTAssertEqual(AppSettings.loadOrCreate(from: path).dictationKey, .rightOption)
-        XCTAssertTrue(TestFiles.text(path).hasSuffix(",\n  \"dictationKey\": \"RightOption\"\n}"))
+        XCTAssertTrue(
+            TestFiles.text(path).hasSuffix(
+                ",\n  \"dictationKey\": \"RightOption\",\n  \"smartFormatting\": true,\n  \"casualChatStyle\": true"
+                    + ",\n  \"keepHistory\": true,\n  \"guideDone\": false,"
+                    + "\n  \"englishDictationModel\": \"Standard\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys(hold: "Off")))
         XCTAssertFalse(TestFiles.exists(path + ".tmp"))
     }
 
@@ -429,6 +516,73 @@ final class SettingsTests: XCTestCase {
                 XCTAssertThrowsError(try AppSettings.parse(file), file)
             }
         }
+    }
+
+    func testTheEnglishDictationModelIsOneOfFourInAnyCase() throws {
+        let cases: [(String, EnglishDictationModel?)] = [
+            (#"{}"#, .standard),
+            (#"{"englishDictationModel": "Accurate"}"#, .accurate),
+            (#"{"englishDictationModel": " live "}"#, .live),
+            (#"{"englishDictationModel": "WHISPER"}"#, .whisper),
+            (#"{"englishDictationModel": null}"#, .standard),
+            (#"{"englishDictationModel": "Parakeet"}"#, nil),
+            (#"{"englishDictationModel": 2}"#, nil),
+        ]
+        for (file, expected) in cases {
+            if let expected {
+                XCTAssertEqual(try AppSettings.parse(file)?.englishDictationModel, expected, file)
+            } else {
+                XCTAssertThrowsError(try AppSettings.parse(file), file)
+            }
+        }
+
+        var settings = AppSettings()
+        settings.englishDictationModel = .accurate
+        XCTAssertTrue(
+            try settings.fileText().hasSuffix(
+                ",\n  \"englishDictationModel\": \"Accurate\",\n  \"liveTyping\": true,"
+                    + "\n  \"brainModel\": \"Standard\","
+                    + "\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys()))
+
+        var largeBrain = AppSettings()
+        largeBrain.brainModel = .large
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "Large"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": "qwen3-8b"}"#)?.brainModel, .large)
+        XCTAssertEqual(try AppSettings.parse(#"{"brainModel": null}"#)?.brainModel, .standard)
+        XCTAssertThrowsError(try AppSettings.parse(#"{"brainModel": "Unknown"}"#))
+        XCTAssertTrue(
+            try largeBrain.fileText().hasSuffix(
+                ",\n  \"brainModel\": \"Large\",\n  \"quickCaptureHotkey\": \"Ctrl\\u002BShift\\u002BN\","
+                    + "\n  \"weeklyReviewReminder\": false,"
+                    + "\n  \"weeklyReviewTime\": \"Friday 5:00 PM\"," + Self.lastKeys()))
+        XCTAssertEqual(BrainFiles(tier: .large).displayName, "Qwen3 8B")
+        XCTAssertTrue(BrainFiles(tier: .large).modelPath.hasSuffix("/Qwen3-8B-Q4_K_M.gguf"))
+    }
+
+    /// The headphones' press and the microphone to listen with: one of their names, case aside; null is the default.
+    func testTheHeadphonePressAndTheMicrophoneAreNamedChoices() throws {
+        XCTAssertEqual(try AppSettings.parse("{}")?.headphonePress, .playPause)
+        XCTAssertEqual(try AppSettings.parse("{}")?.listenWith, .selectedInput)
+        XCTAssertEqual(
+            try AppSettings.parse(#"{"headphonePress": " mutemicrophone "}"#)?.headphonePress, .muteMicrophone)
+        XCTAssertEqual(try AppSettings.parse(#"{"headphonePress": null}"#)?.headphonePress, .playPause)
+        XCTAssertEqual(try AppSettings.parse(#"{"listenWith": "BUILTIN"}"#)?.listenWith, .builtIn)
+        XCTAssertEqual(try AppSettings.parse(#"{"listenWith": null}"#)?.listenWith, .selectedInput)
+        for file in [#"{"headphonePress": "Mute"}"#, #"{"headphonePress": 1}"#, #"{"listenWith": "AirPods"}"#] {
+            XCTAssertThrowsError(try AppSettings.parse(file), file)
+        }
+
+        var settings = AppSettings()
+        settings.headphonePress = .muteMicrophone
+        settings.listenWith = .builtIn
+        let text = try settings.fileText()
+        XCTAssertEqual(try AppSettings.parse(text), settings)
+        XCTAssertTrue(
+            text.hasSuffix(
+                ",\n  \"headphonePress\": \"MuteMicrophone\",\n  \"listenWith\": \"BuiltIn\",\n  \"speed\": \"Accurate\","
+                    + "\n  \"holdToTalkKey\": \"RightCommand\",\n  \"commandRecognition\": \"Whisper\"\n}"))
     }
 
     /// Windows' default replacements ignore case (StringComparer.OrdinalIgnoreCase); a file's don't, as .NET reads it.

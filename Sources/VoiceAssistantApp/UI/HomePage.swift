@@ -56,17 +56,17 @@ public final class HomeModel: ObservableObject {
     /// Opens the window at the board ("Open board": the whole board).
     public var openBoard: @MainActor (BoardList?) -> Void = { _ in }
 
+    /// "Show the guide again".
+    public var showGuide: @MainActor () -> Void = {}
+
     public let keys: KeyNames
     private let assistant: AssistantControls
     private let board: BoardStore?
-    private let checks: Permissions
+    private let requests: PermissionRequests
     private let dictationKeyOn: Bool
     private let clock: () -> Date
     private let timeZone: TimeZone
     private var lines = 0
-    /// What macOS has been asked for here (Accessibility, Input Monitoring): it shows its prompt once, so their
-    /// buttons open System Settings after.
-    private var asked: Set<Permissions.Kind> = []
 
     /// - Parameters:
     ///   - board: Where the reminders are; nil shows none.
@@ -81,7 +81,7 @@ public final class HomeModel: ObservableObject {
         self.assistant = assistant
         self.board = board
         self.keys = keys
-        checks = permissions
+        requests = PermissionRequests(permissions)
         self.dictationKeyOn = dictationKeyOn
         self.clock = clock
         self.timeZone = timeZone
@@ -121,7 +121,7 @@ public final class HomeModel: ObservableObject {
         let colour: Colour
         switch update.kind {
         case .error: colour = Theme.danger
-        case .warning: colour = Colour(0x8A5A00)
+        case .warning: colour = Theme.warning
         case .info, .success: colour = Theme.text
         }
 
@@ -157,10 +157,11 @@ public final class HomeModel: ObservableObject {
     }
 
     /// The next four open reminders by time, those without one last: "⏰ today 5:00 PM   Call mom", red once due
-    /// (Windows' `RefreshReminders`).
+    /// (Windows' `RefreshReminders`). Archived ones are left out, as the board's Today and Upcoming leave them out.
     public func refreshReminders() {
         let now = clock()
-        let open: [BoardItem] = (board?.items ?? []).filter { $0.list == .reminders && !$0.done }
+        let open: [BoardItem] = (board?.entries ?? [])
+            .filter { $0.item.list == .reminders && !$0.isClosed }.map(\.item)
         let byTime: [BoardItem] = DotNet.orderBy(open) { (item: BoardItem) -> Date in item.due ?? Date.distantFuture }
         var next: [Line] = []
         for (index, item) in byTime.prefix(4).enumerated() {
@@ -179,39 +180,12 @@ public final class HomeModel: ObservableObject {
 
     /// Reads again what macOS allows: when the window comes forward, and after a button here.
     public func refreshPermissions() {
-        permissions = Self.permissionRows(checks, key: keys.dictation, dictationKeyOn: dictationKeyOn, asked: asked)
+        permissions = requests.rows(key: keys.dictation, dictationKeyOn: dictationKeyOn)
     }
 
-    /// A permission's button, as ThumbFree's menu does it: macOS's own prompt where it can still ask, which also lists
-    /// Voice Assistant in System Settings (an app nothing has asked for isn't in the list), and System Settings at the
-    /// switch when that didn't allow it. The microphone's prompt comes the first time only; Accessibility's and Input
-    /// Monitoring's are asked once here, then their buttons open System Settings.
+    /// A permission's button (`PermissionRequests.allow`).
     public func allow(_ kind: Permissions.Kind) {
-        if kind == .microphone {
-            guard checks.status(.microphone) == .notDetermined else {
-                checks.openSettings(.microphone)
-                return
-            }
-
-            checks.request(.microphone) { [weak self] _ in self?.refreshPermissions() }
-            return
-        }
-
-        let pane: Permissions.Kind = kind == .inputMonitoring ? .inputMonitoring : .accessibility
-        guard !asked.contains(pane) else {
-            checks.openSettings(pane)
-            return
-        }
-
-        asked.insert(pane)
-        checks.request(pane) { [weak self] status in
-            guard let self else { return }
-            if status != .granted {
-                self.checks.openSettings(pane)
-            }
-
-            self.refreshPermissions()
-        }
+        requests.allow(kind) { [weak self] in self?.refreshPermissions() }
     }
 
     /// The status card for `mode`, naming the dictation key `key` (Windows' `ShowMode`).
@@ -300,6 +274,57 @@ public final class HomeModel: ObservableObject {
     }
 }
 
+/// Asking macOS for a permission, as Home's and the first-run guide's buttons do, as ThumbFree's menu does it: macOS's
+/// own prompt where it can still ask, which also lists Voice Assistant in System Settings (an app nothing has asked
+/// for isn't in the list), and System Settings at the switch when that didn't allow it. The microphone's prompt comes
+/// the first time only; Accessibility's and Input Monitoring's are asked once here, then their buttons open System
+/// Settings.
+@MainActor
+public final class PermissionRequests {
+    public let checks: Permissions
+
+    /// What macOS has been asked for here (Accessibility, Input Monitoring): it shows its prompt once, so their
+    /// buttons open System Settings after.
+    public private(set) var asked: Set<Permissions.Kind> = []
+
+    public init(_ checks: Permissions) {
+        self.checks = checks
+    }
+
+    /// What macOS hasn't allowed yet, each with its button (`HomeModel.permissionRows`).
+    public func rows(key: String, dictationKeyOn: Bool) -> [PermissionRow] {
+        HomeModel.permissionRows(checks, key: key, dictationKeyOn: dictationKeyOn, asked: asked)
+    }
+
+    /// A permission's button; `answered` runs once macOS has answered its prompt.
+    public func allow(_ kind: Permissions.Kind, answered: @escaping @MainActor () -> Void) {
+        if kind == .microphone {
+            guard checks.status(.microphone) == .notDetermined else {
+                checks.openSettings(.microphone)
+                return
+            }
+
+            checks.request(.microphone) { _ in answered() }
+            return
+        }
+
+        let pane: Permissions.Kind = kind == .inputMonitoring ? .inputMonitoring : .accessibility
+        guard !asked.contains(pane) else {
+            checks.openSettings(pane)
+            return
+        }
+
+        asked.insert(pane)
+        checks.request(pane) { [weak self] status in
+            if status != .granted {
+                self?.checks.openSettings(pane)
+            }
+
+            answered()
+        }
+    }
+}
+
 /// A permission macOS hasn't given yet, as Home's card lists it.
 public struct PermissionRow: Equatable, Identifiable, Sendable {
     public var id: Permissions.Kind { kind }
@@ -331,51 +356,71 @@ struct HomePage: View {
     }
 }
 
-/// Home's cards, 24 points in from the page's edges.
+/// Home's cards: what macOS hasn't allowed yet; the status with the page's one prominent action; the dictation language
+/// and what's coming up, side by side when the page is wide enough; the quick start; and this session's activity. At
+/// most 920 points wide, in the middle of the page.
 struct HomeContent: View {
     @ObservedObject var model: HomeModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Theme.heading("Voice Assistant")
+        VStack(alignment: .leading, spacing: 16) {
+            Text(verbatim: "Home").font(.largeTitle.weight(.bold))
             if !model.permissions.isEmpty {
                 PermissionsCard(rows: model.permissions) { model.allow($0) }
             }
 
             status
-            language
-            upcoming
-            tips
-            activity
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    language.card(fillsHeight: true)
+                    upcoming.card(fillsHeight: true)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 16) {
+                    language.card()
+                    upcoming.card()
+                }
+            }
+
+            tips.card()
+            activity.card()
         }
-        .padding(24)
+        .padding(EdgeInsets(top: 20, leading: 28, bottom: 28, trailing: 28))
+        .frame(maxWidth: 920, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 
     private var status: some View {
         let line = model.modeLine
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Circle()
-                    .fill(Color(line.colour))
-                    .frame(width: 14, height: 14)
-                    .padding(.trailing, 10)
-                    .animation(Motion.animation(220), value: line.colour)
-                Text(line.title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color(Theme.text))
-                Spacer(minLength: 12)
-                Button(line.toggle) { model.toggleListening() }.buttonStyle(ThemeButtonStyle.primary)
+        let tint = Theme.adaptive(line.colour)
+        return HStack(alignment: .center, spacing: 14) {
+            Image(systemName: Self.symbol(model.mode))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(tint.opacity(0.15)))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: line.title).font(.title2.weight(.semibold))
+                Text(verbatim: line.hint)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Theme.label(line.hint, colour: Theme.muted).padding(EdgeInsets(top: 6, leading: 24, bottom: 0, trailing: 0))
+            Spacer(minLength: 12)
+            Button(line.toggle) { model.toggleListening() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
         }
-        .themeCard()
+        .animation(Motion.animation(220), value: model.mode)
+        .card(padding: 18)
     }
 
     private var language: some View {
         let choice = Binding<Int>(get: { model.languageIndex }, set: { (index: Int) in model.chooseLanguage(index) })
-        return VStack(alignment: .leading, spacing: 0) {
-            Self.title("Dictation language")
+        return VStack(alignment: .leading, spacing: 10) {
+            Self.title("Dictation language", symbol: "character.bubble")
             Picker("Dictation language", selection: choice) {
                 ForEach(HomeModel.languages.indices, id: \.self) { (index: Int) in
                     Text(verbatim: HomeModel.languages[index]).tag(index)
@@ -383,100 +428,261 @@ struct HomeContent: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .font(.system(size: 13))
-            .frame(width: 320, alignment: .leading)
-            .padding(.bottom, 4)
-            Theme.label(model.languageHint, size: 12, colour: Theme.muted)
+            .fixedSize()
+            Text(verbatim: model.languageHint)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .themeCard()
     }
 
     private var upcoming: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Text(verbatim: "Coming up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(Theme.text))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                Self.title("Coming up", symbol: "bell")
                 Spacer(minLength: 12)
-                Button("Open board") { model.showBoard() }.buttonStyle(ThemeButtonStyle.standard)
+                Button("Open board") { model.showBoard() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
-            .padding(.bottom, 8)
+
             if model.upcoming.isEmpty {
-                Theme.label(HomeModel.noReminders, size: 12, colour: Theme.muted)
+                Text(verbatim: HomeModel.noReminders)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             ForEach(model.upcoming) { line in
-                Theme.label(line.text, colour: line.colour).padding(.bottom, 4)
+                ReminderRow(line: line)
             }
         }
-        .themeCard()
     }
 
     private var tips: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Self.title("Quick start")
-            ForEach(model.tips, id: \.self) { tip in
-                Theme.label("•  " + tip)
+        let tips = model.tips
+        return VStack(alignment: .leading, spacing: 12) {
+            Self.title("Quick start", symbol: "sparkles")
+            Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
+                ForEach(Array(stride(from: 0, to: tips.count, by: 2)), id: \.self) { (first: Int) in
+                    GridRow {
+                        TipTile(symbol: Self.tipSymbol(first), text: tips[first])
+                        if first + 1 < tips.count {
+                            TipTile(symbol: Self.tipSymbol(first + 1), text: tips[first + 1])
+                        } else {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        }
+                    }
+                }
             }
+
+            Button("Show the guide again") { model.showGuide() }
+                .buttonStyle(.link)
         }
-        .themeCard()
     }
 
     private var activity: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Self.title("Recent activity")
+        VStack(alignment: .leading, spacing: 8) {
+            Self.title("Recent activity", symbol: "clock.arrow.circlepath")
             if model.activity.isEmpty {
-                Theme.label(HomeModel.noActivity, size: 12, colour: Theme.muted)
+                Text(verbatim: HomeModel.noActivity).font(.callout).foregroundStyle(.secondary)
             }
 
-            ForEach(model.activity) { line in
-                Theme.label(line.text, size: 12, colour: line.colour)
-                    .padding(.bottom, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(model.activity.enumerated()), id: \.element.id) { index, line in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if index > 0 {
+                            Divider()
+                        }
+
+                        ActivityRow(line: line).padding(.vertical, 7)
+                    }
                     .modifier(FadeInOnAppear(milliseconds: 220))
+                }
             }
         }
-        .themeCard()
     }
 
-    /// A card's title: 15 points, semibold, 8 above what follows.
-    static func title(_ text: String) -> some View {
-        Text(verbatim: text)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(Color(Theme.text))
-            .padding(.bottom, 8)
+    /// A card's title, its symbol in the accent colour.
+    static func title(_ text: String, symbol: String) -> some View {
+        Label {
+            Text(verbatim: text).font(.title3.weight(.semibold))
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.tint)
+        }
+    }
+
+    /// The status's symbol for `mode`: the microphone while it waits for "Hey Jarvis", a waveform while it listens for
+    /// a command, a keyboard while typing, the microphone struck through while paused.
+    static func symbol(_ mode: InteractionMode) -> String {
+        switch mode {
+        case .standby: return "mic.fill"
+        case .command: return "waveform"
+        case .dictation: return "keyboard"
+        case .paused: return "mic.slash.fill"
+        }
+    }
+
+    /// A quick-start tip's symbol, in `HomeModel.tips`' order: dictating, a voice command, the idea board, a reminder.
+    static func tipSymbol(_ index: Int) -> String {
+        let symbols = ["keyboard", "mic", "lightbulb", "alarm"]
+        return symbols.indices.contains(index) ? symbols[index] : "sparkles"
+    }
+
+    /// A line's two parts either side of the three spaces between them ("16:02   Opened Chrome."); without them, no
+    /// first part.
+    static func parts(_ text: String) -> (first: String, rest: String) {
+        guard let gap = text.range(of: "   ") else { return ("", text) }
+        return (String(text[..<gap.lowerBound]), String(text[gap.upperBound...]))
     }
 }
 
-/// The Mac's addition to Home: what macOS hasn't allowed yet, each with a button that asks for it or opens System
-/// Settings where it's switched on.
+/// One of Home's next reminders: what, then when (from "⏰ today 5:00 PM   Call mom"), in red once it's due.
+struct ReminderRow: View {
+    let line: HomeModel.Line
+
+    var body: some View {
+        let parts = HomeContent.parts(line.text)
+        let when = parts.first.hasPrefix("⏰ ") ? String(parts.first.dropFirst(2)) : parts.first
+        let due = line.colour == Theme.danger
+        let tint: Color = due ? Color(nsColor: .systemRed) : .secondary
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: due ? "alarm.fill" : "alarm").foregroundStyle(tint).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: parts.rest).font(.body).fixedSize(horizontal: false, vertical: true)
+                if !when.isEmpty {
+                    Text(verbatim: when).font(.callout).foregroundStyle(tint)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A quick-start tip: its symbol in the accent colour and its text, on a tile.
+struct TipTile: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(verbatim: text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.045)))
+    }
+}
+
+/// A line of this session's activity: a symbol for an error or a warning, the time, and what happened. The words keep
+/// the label colour, so the symbol says what kind of line it is and the text stays as legible as the rest.
+struct ActivityRow: View {
+    let line: HomeModel.Line
+
+    var body: some View {
+        let parts = HomeContent.parts(line.text)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            symbol.frame(width: 16).accessibilityHidden(true)
+            Text(verbatim: parts.first).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            Text(verbatim: parts.rest).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var symbol: some View {
+        switch line.colour {
+        case Theme.danger:
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(Color(nsColor: .systemRed))
+        case Theme.warning:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color(nsColor: .systemOrange))
+        default:
+            Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// The Mac's addition to Home: what macOS hasn't allowed yet, each with the one button that asks for it or opens System
+/// Settings where it's switched on, and what to do when it's on there but this copy of the app still can't use it.
 struct PermissionsCard: View {
     static let intro =
         "macOS asks for these once; after that they're switched on in System Settings › Privacy & Security."
+
+    /// macOS keeps a permission for the copy of the app it was given to: a new build's signature differs, so System
+    /// Settings can show Voice Assistant switched on while this copy is refused.
+    static let newCopy =
+        "Already switched on there? A new copy of Voice Assistant needs it again: select Voice Assistant in the list, "
+        + "click −, then click + and add this copy."
 
     let rows: [PermissionRow]
     let allow: (Permissions.Kind) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HomeContent.title("Permissions needed").padding(.bottom, -4)
-            Theme.label(Self.intro, size: 12, colour: Theme.muted).padding(.bottom, 10)
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Theme.title("Permissions needed")
+                    Text(verbatim: Self.intro)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.bottom, 8)
             ForEach(rows) { row in
-                HStack(spacing: 12) {
+                Divider()
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: Self.symbol(row.kind))
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: row.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color(Theme.text))
-                        Theme.label(row.reason, size: 12, colour: Theme.muted)
+                        Text(verbatim: row.name).font(.headline)
+                        Text(verbatim: row.reason)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Spacer(minLength: 12)
                     Button(row.button) { allow(row.kind) }
-                        .buttonStyle(ThemeButtonStyle.standard)
+                        .buttonStyle(.bordered)
                         .accessibilityLabel(Text(verbatim: row.buttonLabel))
                 }
-                .padding(.bottom, 10)
+                .padding(.vertical, 10)
+            }
+
+            if rows.contains(where: { $0.button == PermissionRow.openSettings }) {
+                Divider()
+                Label {
+                    Text(verbatim: Self.newCopy)
+                } icon: {
+                    Image(systemName: "info.circle")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
             }
         }
-        .themeCard(Theme.accentSoft)
+        .card(padding: 18)
+    }
+
+    /// A permission's symbol.
+    static func symbol(_ kind: Permissions.Kind) -> String {
+        switch kind {
+        case .microphone: return "mic.fill"
+        case .inputMonitoring: return "keyboard"
+        default: return "accessibility"
+        }
     }
 }
