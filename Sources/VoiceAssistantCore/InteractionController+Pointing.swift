@@ -72,7 +72,8 @@ extension InteractionController {
     /// a cue is sent only while its follow is the latest (`FocusGeneration`).
     func followFocus(_ caption: String, _ window: WindowInfo?, alreadyThere: Bool = false) {
         stopFollowingFocus()
-        guard let onPointer else { return }
+        // A follow that would start after Esc (the command's task is cancelled already) shows nothing.
+        guard !Task.isCancelled, let onPointer else { return }
         let watch = FocusWatch(
             desktop: desktop, window: window, caption: caption, alreadyThere: alreadyThere,
             generation: focusGeneration, follow: focusGeneration.next(), pointer: onPointer)

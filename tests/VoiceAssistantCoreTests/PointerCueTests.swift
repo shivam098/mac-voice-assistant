@@ -429,6 +429,20 @@ final class PointerCueTests: XCTestCase {
         XCTAssertEqual(cues.all, [])
     }
 
+    /// Keys sent after Esc (the command's task is cancelled, but the keys were on their way) get no pointer.
+    func testKeysAfterEscGetNoPointer() async throws {
+        desktop.foreground = browser
+        // The cursor is in the address bar already: a live follow would point there at the end of its wait.
+        desktop.focus(addressBar, keysMoveItTo: addressBar)
+        let command = Task { [controller] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            controller!.followFocus("Go to the address bar", browser, alreadyThere: true)
+        }
+        await command.value
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(cues.all, [])
+    }
+
     /// When nothing took the focus to type, "start typing" picks the box itself (and points at it then) or asks
     /// which: the old focus, unchanged, is never pointed at as "Type here".
     func testStartTypingWithoutATextFocusPointsOnlyAtTheBoxItPicks() async throws {
